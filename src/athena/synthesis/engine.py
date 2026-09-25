@@ -46,6 +46,11 @@ from athena.synthesis.models import (  # noqa: F401 — compatibility re-exports
     RegressionCase,
     SyntheticCapability,
 )
+from athena.synthesis.oracle_receipts import (
+    OracleOrigin,
+    issue_oracle_receipt,
+    matching_receipt,
+)
 from athena.synthesis.child_runtime import ChildRuntime, _namespace_python_paths  # noqa: F401 (patch-seam re-export)
 from athena.synthesis.helpers import (  # noqa: F401 — compatibility re-exports
     _candidate_ready,
@@ -282,6 +287,90 @@ class SynthesisEngine:
         """Bind durable proof persistence for event-derived metrics."""
         self._proof_sink = proof_sink
 
+    def record_verified_oracle_receipt(self, cap, case, result, certificate) -> None:
+        """Record an oracle receipt from a valid verification certificate.
+
+        The certificate is issued by the governed verification path. This
+        method reconciles it with the exact generated candidate and observed
+        result; model-authored validation fields never reach this authority.
+        """
+        record = certificate.to_record() if hasattr(certificate, "to_record") else dict(certificate)
+        valid = certificate.valid() if hasattr(certificate, "valid") else False
+        if not valid or record.get("passed") is not True:
+            raise ValueError("oracle receipt requires a valid passing verification certificate")
+        expected = {
+            "capability_family": cap.family_id,
+            "capability_revision": cap.revision,
+            "code_hash": self._code_hash_after_static_validation(cap.code),
+            "input_schema_hash": hashlib.sha256(
+                json.dumps(
+                    dict(cap.input_schema),
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest(),
+            "result_digest": hashlib.sha256(
+                json.dumps(
+                    result,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    ensure_ascii=False,
+                    default=str,
+                ).encode()
+            ).hexdigest(),
+        }
+        if any(record.get(key) != value for key, value in expected.items()):
+            raise ValueError("verification certificate is not bound to this oracle result")
+        origin = OracleOrigin(str(record.get("source_origin") or ""))
+        if origin is OracleOrigin.OPERATOR_ASSERTION:
+            raise ValueError("operator assertions require the operator evidence path")
+        source_id = str(record.get("source_id") or "")
+        source_revision = str(record.get("source_revision") or "")
+        receipt = issue_oracle_receipt(
+            cap,
+            case,
+            origin=origin,
+            source_id=source_id,
+            source_revision=source_revision,
+            result=result,
+            expected_implementation_hash=expected["code_hash"],
+        )
+        if receipt not in cap.oracle_receipts:
+            cap.oracle_receipts = (*cap.oracle_receipts, receipt)
+        cases = list(cap.validation_cases or [])
+        details = list(cap.validation.get("details") or ())
+        verified_cases = 0
+        for index, detail in enumerate(details):
+            if index >= len(cases) or not isinstance(detail, dict) or detail.get("passed") is not True:
+                continue
+            if matching_receipt(cap, cases[index], detail.get("value"), receipt):
+                detail["semantic_verification"] = True
+                detail["verification_category"] = "behavioral_oracle"
+                detail["verification_source"] = receipt.origin.value
+                detail["oracle_receipt_id"] = receipt.receipt_id
+                verified_cases += 1
+        if verified_cases:
+            semantic = dict(cap.validation.get("semantic_verification") or {})
+            semantic.update(
+                {
+                    "verified_cases": verified_cases,
+                    "unverified_cases": max(len(details) - verified_cases, 0),
+                    "promotion_required": True,
+                    "status": "verified",
+                    "authority": "service_issued_receipt",
+                }
+            )
+            cap.validation["semantic_verification"] = semantic
+            cap.validation["details"] = details
+            cap.validation["oracle_receipts"] = [
+                item.to_record() for item in cap.oracle_receipts
+            ]
+            cap.lifecycle_state = "VALIDATED" if cap.validation.get("all_passed") else "REJECTED"
+
+    def _code_hash_after_static_validation(self, code: str) -> str:
+        result = self._source_validator.validate(code, tier="task")
+        return hashlib.sha256(result.code.encode()).hexdigest()
+
     async def observe_event(self, event) -> None:
         await ProofLedger(self).observe_event(event)
 
@@ -416,6 +505,8 @@ class SynthesisEngine:
         active_revision: int | None = None,
         supersedes: tuple[str, ...] = (),
         superseded_by: str | None = None,
+        representative_inputs: list[dict] | None = None,
+        predecessor_snapshot: dict | None = None,
     ) -> SyntheticCapability:
         """Create (but do not yet trust) a synthetic capability.
 
@@ -450,6 +541,12 @@ class SynthesisEngine:
             superseded_by=superseded_by,
             effective_effects=_GENERATED_EFFECTIVE_AUTHORITY,
             id_generated=capability_id is None,
+            representative_inputs=[
+                dict(item) for item in (representative_inputs or [])[:32]
+            ],
+            predecessor_snapshot=(
+                dict(predecessor_snapshot) if predecessor_snapshot is not None else None
+            ),
         )
         if capability_id is None:
             cap.id = (

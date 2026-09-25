@@ -36,6 +36,10 @@ from athena.execution.dependencies import environment_fingerprint
 from athena.reality import RealityGate
 from athena.shadow.engine import ShadowEngine
 from athena.synthesis.engine import SynthesisEngine, _remember_live_failure, _risk_tier
+from athena.synthesis.helpers import _promotion_proof_error
+from athena.affordances.validation import ValidationTier
+from athena.synthesis.oracle_receipts import OracleOrigin
+from athena.verification.certificate import VerificationCertificate
 from athena.synthesis.runtime import GeneratedHostError, GeneratedToolHost
 from athena.research.models import EvidenceObject, SourceRecord
 from athena.research.store import ResearchStore
@@ -43,6 +47,27 @@ from athena.state.database import Database
 
 GOOD_CODE = "def run(args):\n    return {'echo': args.get('msg', '')}\n"
 BAD_CODE = "def run(args):\n    raise RuntimeError('boom')\n"
+
+
+def _trusted_receipt(engine: SynthesisEngine, cap, case, result) -> None:
+    certificate = VerificationCertificate.issue(
+        {
+            "passed": True,
+            "capability_family": cap.family_id,
+            "capability_revision": cap.revision,
+            "code_hash": engine._code_hash_after_static_validation(cap.code),
+            "input_schema_hash": hashlib.sha256(
+                json.dumps(cap.input_schema, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+            "result_digest": hashlib.sha256(
+                json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+            "source_origin": OracleOrigin.TRUSTED_REPOSITORY_TEST.value,
+            "source_id": "tests/test_synthesis.py::trusted_oracle",
+            "source_revision": "test-revision",
+        }
+    )
+    engine.record_verified_oracle_receipt(cap, case, result, certificate)
 
 
 @pytest.mark.parametrize(
@@ -525,6 +550,41 @@ async def test_generated_validation_labels_smoke_as_unverified_semantics():
 
 
 @pytest.mark.asyncio
+async def test_model_authored_assertion_cannot_certify_wrong_implementation():
+    engine = SynthesisEngine()
+    cap = _make_cap(engine, code="def run(args):\n    return {'echo': 'wrong'}\n", name="false_oracle")
+    case = {
+        "args": {"msg": "wrong"},
+        "expect_output": {"echo": "wrong"},
+        "source": "trusted_repository_test",
+        "independent": True,
+        "behavioral_oracle": {"receipt_id": "forged"},
+    }
+
+    result = await engine.validate(cap, [case])
+
+    assert result.validation["all_passed"] is True
+    assert result.validation["semantic_verification"]["status"] == "execution_only"
+    assert result.validation["details"][0]["verification_source"] == "model_authored_draft"
+    assert result.validation["details"][0]["oracle_receipt_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_service_oracle_receipt_certifies_exact_candidate_revision():
+    engine = SynthesisEngine()
+    cap = _make_cap(engine, name="trusted_oracle")
+    case = {"args": {"msg": "expected"}, "expect_output": {"echo": "expected"}}
+    _trusted_receipt(engine, cap, case, {"echo": "expected"})
+
+    result = await engine.validate(cap, [case])
+
+    assert result.validation["semantic_verification"]["status"] == "verified"
+    detail = result.validation["details"][0]
+    assert detail["oracle_receipt_id"].startswith("oracle:")
+    assert detail["verification_source"] == "trusted_repository_test"
+
+
+@pytest.mark.asyncio
 async def test_replayed_live_failure_without_oracle_is_not_marked_resolved():
     engine = SynthesisEngine()
     cap = _make_cap(engine, name="unoracled_regression")
@@ -615,6 +675,92 @@ async def test_generated_reuse_proof_requires_successful_contract(tmp_path, monk
     assert cap.uses == 3
     assert cap.successes == 2
     assert cap.reuse_count == 1
+
+
+@pytest.mark.asyncio
+async def test_revision_holdout_rejects_predecessor_regression():
+    engine = SynthesisEngine()
+    predecessor = engine.synthesize(
+        name="holdout_predecessor",
+        description="returns stable value",
+        code="def run(args):\n    return {'value': 1}\n",
+        input_schema={"type": "object"},
+        task_id="task-holdout",
+    )
+    successor = engine.synthesize(
+        name="holdout_successor",
+        description="regresses the accepted value",
+        code="def run(args):\n    return {'value': 2}\n",
+        input_schema={"type": "object"},
+        task_id="task-holdout",
+        family_id=predecessor.family_id,
+        revision=2,
+        predecessor_snapshot={
+            "name": predecessor.name,
+            "description": predecessor.description,
+            "code": predecessor.code,
+            "runtime": predecessor.runtime,
+            "input_schema": dict(predecessor.input_schema),
+            "output_schema": dict(predecessor.output_schema or {}),
+            "validation_cases": [{"args": {}, "expect_output": {"value": 1}}],
+            "revision": predecessor.revision,
+            "family_id": predecessor.family_id,
+        },
+    )
+
+    from athena.synthesis.holdout import compare_revision_against_predecessor
+
+    result = await compare_revision_against_predecessor(engine, successor)
+
+    assert result["predecessor_passed"] == 1
+    assert result["successor_passed"] == 0
+    assert result["regressions"]
+    assert successor.validation["all_passed"] is False
+    assert successor.lifecycle_state == "REJECTED"
+
+
+@pytest.mark.asyncio
+async def test_task_benefit_metrics_require_canonical_measurement():
+    engine = SynthesisEngine()
+    cap = _make_cap(engine, name="benefit_metric")
+    cap = await engine.validate(cap, [{"args": {"msg": "fixture"}}])
+    engine.register_ephemeral(CapabilityRegistry(), cap)
+    await engine.observe_event(
+        make_event(
+            "CapabilityCompleted",
+            {"call_id": "benefit-call", "capability_id": cap.id},
+            task_id="task-benefit",
+        )
+    )
+    await engine.observe_event(
+        make_event(
+            "VerificationCompleted",
+            {
+                "passed": True,
+                "accepted_requirements": 2,
+                "failed_actions_avoided": 1,
+                "necessary_capability": True,
+                "turns_saved": 3,
+                "latency_saved_ms": 125.5,
+                "metric_provenance": {
+                    "turns_saved": "service_measured",
+                    "latency_saved_ms": "service_measured",
+                },
+            },
+            task_id="task-benefit",
+        )
+    )
+
+    assert cap.accepted_requirements == 2
+    assert cap.failed_actions_avoided == 1
+    assert cap.necessary_capability_uses == 1
+    assert cap.turns_saved == 3
+    assert cap.latency_saved_ms == 125.5
+    assert cap.validation.get("accepted_requirements") is None
+    proof = engine.proof_for(cap.id)
+    assert proof is not None
+    assert proof["observed_task_benefit"]["accepted_requirements"] == 2
+    assert proof["observed_task_benefit"]["status"] == "verified"
 
 
 @pytest.mark.asyncio
@@ -1254,7 +1400,9 @@ async def test_to_skill_candidate_requires_diverse_repeated_success():
     engine = SynthesisEngine()
     registry = CapabilityRegistry()
     cap = _make_cap(engine)
-    await engine.validate(cap, [{"args": {}, "expect_output": {"echo": ""}}])
+    case = {"args": {}, "expect_output": {"echo": ""}}
+    _trusted_receipt(engine, cap, case, {"echo": ""})
+    await engine.validate(cap, [case])
     engine.register_ephemeral(registry, cap)
 
     assert engine.to_skill_candidate(cap.id) is None  # zero uses
@@ -1287,3 +1435,22 @@ async def test_to_skill_candidate_requires_diverse_repeated_success():
     generated = candidate.draft.metadata["athena"]["generated_capability"]
     assert generated["capability_id"] == cap.id
     assert generated["revision"] == cap.revision
+
+
+@pytest.mark.asyncio
+async def test_model_authored_semantic_count_cannot_satisfy_promotion_gate():
+    engine = SynthesisEngine()
+    cap = _make_cap(engine, name="promotion_false_oracle")
+    case = {"args": {}, "expect_output": {"echo": ""}}
+    await engine.validate(cap, [case])
+    cap.uses = cap.successes = 2
+    cap.task_context_signatures = {"context-a", "context-b"}
+    cap.input_signatures = {"input-a", "input-b"}
+    cap.environment_fingerprints = {"env-a", "env-b"}
+    cap.downstream_verifications = 2
+    cap.validation["tier"] = ValidationTier.PROJECT.value
+
+    error = _promotion_proof_error(cap, ValidationTier.PROJECT)
+
+    assert error is not None
+    assert "independent semantic verification" in error

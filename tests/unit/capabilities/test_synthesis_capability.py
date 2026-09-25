@@ -22,6 +22,32 @@ from athena.protocol.events import make_event
 from athena.protocol.tasks import AutonomyLevel, WorkspaceSpec
 from athena.state.database import Database
 from athena.synthesis.engine import SynthesisEngine
+from athena.synthesis.oracle_receipts import OracleOrigin
+from athena.verification.certificate import VerificationCertificate
+
+
+def _trusted_receipt(engine: SynthesisEngine, cap, case, result) -> None:
+    """Issue a receipt through the same certificate contract as verification."""
+    import hashlib
+
+    certificate = VerificationCertificate.issue(
+        {
+            "passed": True,
+            "capability_family": cap.family_id,
+            "capability_revision": cap.revision,
+            "code_hash": engine._code_hash_after_static_validation(cap.code),
+            "input_schema_hash": hashlib.sha256(
+                json.dumps(cap.input_schema, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+            "result_digest": hashlib.sha256(
+                json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+            "source_origin": OracleOrigin.TRUSTED_REPOSITORY_TEST.value,
+            "source_id": "tests/test_synthesis_capability.py::trusted_oracle",
+            "source_revision": "test-revision",
+        }
+    )
+    engine.record_verified_oracle_receipt(cap, case, result, certificate)
 
 
 async def _record_passing_verifications(
@@ -117,6 +143,9 @@ async def test_model_can_create_task_local_tool(tmp_path):
         "task-1",
         ["call-1", "call-2", "call-3"],
     )
+    cap = engine.synthetic_for(generated_id)
+    case = {"args": {"msg": "hello"}, "expect_output": {"echo": "hello"}}
+    _trusted_receipt(engine, cap, case, {"echo": "hello"})
 
     promoted = await capability.invoke(
         CapabilityRequest(
@@ -502,6 +531,8 @@ async def test_synthesis_promotion_is_policy_checked(tmp_path):
         "task-4",
         [f"promotion-proof-{index}" for index in range(3)],
     )
+    cap = engine.synthetic_for(generated_id)
+    _trusted_receipt(engine, cap, {"args": {}, "expect_output": {"ok": True}}, {"ok": True})
     result = await dispatcher.dispatch(
         CapabilityRequest(
             capability_id="synthesis",
@@ -810,6 +841,8 @@ async def test_promoted_capability_usage_proof_survives_restart(tmp_path):
         "task-proof",
         [f"proof-seed-{index}" for index in range(3)],
     )
+    cap = engine.synthetic_for(generated_id)
+    _trusted_receipt(engine, cap, {"args": {"ok": True}, "expect_output": {"ok": True}}, {"ok": True})
     promoted = await capability.invoke(
         CapabilityRequest(
             capability_id="synthesis",
@@ -909,6 +942,8 @@ async def test_promotion_persistence_failure_keeps_task_overlay_live(tmp_path, m
         "task-promotion-failure",
         [f"promotion-failure-use-{index}" for index in range(3)],
     )
+    cap = engine.synthetic_for(capability_id)
+    _trusted_receipt(engine, cap, {"args": {"ok": True}, "expect_output": {"ok": True}}, {"ok": True})
 
     async def fail_save(*args, **kwargs):
         del args, kwargs
@@ -977,6 +1012,8 @@ async def test_candidate_can_be_rehydrated_and_promoted_after_restart(tmp_path):
         )
     )
     capability_id = json.loads(created.output)["capability_id"]
+    cap = engine.synthetic_for(capability_id)
+    _trusted_receipt(engine, cap, {"args": {"value": 1}, "expect_output": {"value": 1}}, {"value": 1})
     executor = fabric.executor_for(capability_id, task_id="task-candidate")
     for value in (10, 11, 12):
         result = await executor.invoke(
@@ -1089,6 +1126,9 @@ async def test_generated_tool_unfamiliar_failure_repair_and_restart_reuse_qualif
     )
     assert created.status is CapabilityResultStatus.OK, created.error
     first_id = json.loads(created.output)["capability_id"]
+    first_cap = engine.synthetic_for(first_id)
+    first_case = {"args": {"kind": "known"}, "expect_output": {"value": 1}}
+    _trusted_receipt(engine, first_cap, first_case, {"value": 1})
     first_executor = fabric.executor_for(first_id, task_id="task-generated-qualification")
     first_call_ids = []
     for index, (session_id, kind) in enumerate(
@@ -1178,6 +1218,13 @@ async def test_generated_tool_unfamiliar_failure_repair_and_restart_reuse_qualif
     )
     assert repaired.status is CapabilityResultStatus.OK, repaired.error
     repaired_id = json.loads(repaired.output)["capability_id"]
+    repaired_cap = engine.synthetic_for(repaired_id)
+    _trusted_receipt(
+        engine,
+        repaired_cap,
+        {"args": {"kind": "changed"}, "expect_output": {"value": 1}},
+        {"value": 1},
+    )
     assert repaired_id != first_id
     assert json.loads(repaired.output)["proof"]["supersedes"] == [first_id]
 

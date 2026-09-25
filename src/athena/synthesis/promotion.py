@@ -30,6 +30,7 @@ from athena.synthesis.helpers import (
     _input_signature,
     _promotion_proof_error,
 )
+from athena.synthesis.oracle_receipts import OracleReceipt
 
 
 _logger = logging.getLogger(__name__)
@@ -148,6 +149,10 @@ class Promotion:
             validation=proof,
             runtime=generated.runtime,
             validation_cases=[dict(case) for case in generated.validation_cases],
+            oracle_receipts=tuple(
+                OracleReceipt.from_record(receipt)
+                for receipt in (proof.get("oracle_receipts") or ())
+            ),
             required_dependencies=generated.required_dependencies,
             required_capabilities=generated.required_capabilities,
             evidence_dependencies=generated.evidence_dependencies,
@@ -162,6 +167,12 @@ class Promotion:
             downstream_verifications=int(proof.get("downstream_verifications") or 0),
             latency_saved_ms=float(proof.get("latency_saved_ms") or 0.0),
             turns_saved=int(proof.get("turns_saved") or 0),
+            accepted_requirements=int(proof.get("accepted_requirements") or 0),
+            failed_actions_avoided=int(proof.get("failed_actions_avoided") or 0),
+            necessary_capability_uses=int(proof.get("necessary_capability_uses") or 0),
+            benefit_observations=[
+                dict(item) for item in (proof.get("benefit_observations") or [])
+            ][-64:],
             uses=int(usage.get("uses", 0)),
             successes=int(usage.get("successes", generated.success_count)),
             failures=int(usage.get("failures", generated.failure_count)),

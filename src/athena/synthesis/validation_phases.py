@@ -256,11 +256,15 @@ class EvidenceValidationPhase:
         semantic_cases = 0
         for index, detail in enumerate(details):
             evidence = _verification_evidence(
-                context.cases[index] if index < len(context.cases) else {}
+                context.cases[index] if index < len(context.cases) else {},
+                capability=cap,
+                result=detail.get("value"),
+                receipts=tuple(cap.oracle_receipts),
             )
             detail["verification_category"] = evidence["category"]
             detail["verification_source"] = evidence["source"]
             detail["semantic_verification"] = evidence["independent"] is True
+            detail["oracle_receipt_id"] = evidence.get("receipt_id")
             if detail["semantic_verification"] and detail.get("passed") is True:
                 semantic_cases += 1
         derived_cases = derive_proof_cases(cap.input_schema, cap.effective_effects)
@@ -290,12 +294,14 @@ class EvidenceValidationPhase:
             "negative_cases": list(context.negative_details),
             "live_failure_cases": list(context.historical_failures),
             "regression_cases": list(context.historical_failures),
+            "oracle_receipts": [receipt.to_record() for receipt in cap.oracle_receipts],
             "semantic_verification": {
                 "verified_cases": semantic_cases,
                 "total_cases": total,
                 "unverified_cases": max(total - semantic_cases, 0),
                 "promotion_required": True,
                 "status": "verified" if semantic_cases else "execution_only",
+                "authority": "service_issued_receipt",
             },
         }
         cap.validation["derived_proof_corpus"] = {

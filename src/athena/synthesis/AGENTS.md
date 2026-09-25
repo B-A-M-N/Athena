@@ -18,6 +18,10 @@ silently bypass verification.
 - Generated records remain reproducible, scoped, and tied to their dependency lock.
 - Promotion requires the durable verification/proof contract.
 - Runtime execution re-enters canonical capability dispatch and preserves failure semantics.
+- Model-authored expectations remain task-local draft evidence; promotion
+  requires immutable service-issued oracle receipts bound to exact revisions,
+  result digests, and source provenance. Held-out successor comparison and
+  canary rollback are evidence mechanics, not a second promotion authority.
 
 ## Verification
 

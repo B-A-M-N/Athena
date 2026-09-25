@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from athena.affordances.validation import ValidationTier  # noqa: F401
 from athena.schema import validate_schema
+from athena.synthesis.oracle_receipts import OracleReceipt, matching_receipt
 from athena.synthesis.runtime import GeneratedToolHost
 
 if TYPE_CHECKING:
@@ -30,7 +31,27 @@ _GENERATED_EFFECTIVE_AUTHORITY = frozenset(
 _MISSING = object()
 
 
-def _verification_evidence(case: Mapping[str, object]) -> dict[str, object]:
+def _matching_oracle_receipt(
+    case: Mapping[str, object],
+    *,
+    capability: object,
+    result: object,
+    receipts: tuple[OracleReceipt, ...],
+) -> OracleReceipt | None:
+    """Return a service receipt that proves this exact candidate and case."""
+    for receipt in receipts:
+        if matching_receipt(capability, case, result, receipt):
+            return receipt
+    return None
+
+
+def _verification_evidence(
+    case: Mapping[str, object],
+    *,
+    capability: object,
+    result: object,
+    receipts: tuple[OracleReceipt, ...],
+) -> dict[str, object]:
     """Describe what a validation fixture actually proves.
 
     Running a generated program and checking its output schema is contract
@@ -38,33 +59,29 @@ def _verification_evidence(case: Mapping[str, object]) -> dict[str, object]:
     receipt so callers can permit task-local smoke tests without mistaking
     them for proof suitable for promotion.
     """
-    if isinstance(case.get("behavioral_oracle"), Mapping):
+    receipt = _matching_oracle_receipt(
+        case,
+        capability=capability,
+        result=result,
+        receipts=receipts,
+    )
+    if receipt is not None:
         return {
             "category": "behavioral_oracle",
             "independent": True,
-            "source": "recorded_independent_oracle",
-        }
-    if "expect_output" in case:
-        return {
-            "category": "exact_output",
-            "independent": True,
-            "source": str(case.get("oracle_source") or "fixture_assertion"),
-        }
-    if case.get("expect_output_contains") is not None:
-        return {
-            "category": "output_assertion",
-            "independent": True,
-            "source": str(case.get("oracle_source") or "fixture_assertion"),
-        }
-    if case.get("invariants") or case.get("verification_requirements"):
-        return {
-            "category": "independent_invariant",
-            "independent": True,
-            "source": "service_verification_requirement",
+            "source": receipt.origin.value,
+            "receipt_id": receipt.receipt_id,
+            "source_id": receipt.source_id,
+            "source_revision": receipt.source_revision,
         }
     if any(
-        case.get(key) is not None
+        key in case
         for key in (
+            "expect_output",
+            "expect_output_contains",
+            "invariants",
+            "verification_requirements",
+            "behavioral_oracle",
             "trusted_reference",
             "reference_output",
             "reference_implementation",
@@ -72,14 +89,16 @@ def _verification_evidence(case: Mapping[str, object]) -> dict[str, object]:
         )
     ):
         return {
-            "category": "trusted_reference_or_downstream",
-            "independent": True,
-            "source": "declared_independent_oracle",
+            "category": "model_authored_assertion",
+            "independent": False,
+            "source": "model_authored_draft",
+            "receipt_id": None,
         }
     return {
         "category": "execution_only",
         "independent": False,
         "source": "process_and_contract",
+        "receipt_id": None,
     }
 
 
@@ -139,8 +158,7 @@ def _candidate_ready(cap: SyntheticCapability) -> bool:
     """Require proof scaled to the capability's actual effect risk."""
     if cap.validation.get("all_passed") is not True or cap.failures != 0:
         return False
-    semantic = cap.validation.get("semantic_verification") or {}
-    if semantic.get("verified_cases", 0) < 1:
+    if not _validated_oracle_receipt(cap):
         return False
     risk_tier = _risk_tier(cap)
     minimum_uses = {"low": 3, "medium": 4, "high": 5}[risk_tier]
@@ -166,8 +184,7 @@ def _promotion_proof_error(
     risk_tier = _risk_tier(cap)
     if cap.validation.get("all_passed") is not True:
         return "target-tier behavioral validation did not pass"
-    semantic = cap.validation.get("semantic_verification") or {}
-    if semantic.get("verified_cases", 0) < 1:
+    if not _validated_oracle_receipt(cap):
         return "promotion requires at least one independent semantic verification case"
     if cap.failures:
         return "unresolved live failures remain"
@@ -212,6 +229,19 @@ def _promotion_proof_error(
     if tier is ValidationTier.USER and len(cap.environment_fingerprints) < 2:
         return "user promotion requires portability across two environments"
     return None
+
+
+def _validated_oracle_receipt(cap: SyntheticCapability) -> bool:
+    """Reconcile persisted receipts against the exact validation evidence."""
+    cases = list(cap.validation_cases or [])
+    details = list(cap.validation.get("details") or ())
+    for index, detail in enumerate(details):
+        if index >= len(cases) or not isinstance(detail, Mapping) or detail.get("passed") is not True:
+            continue
+        for receipt in cap.oracle_receipts:
+            if matching_receipt(cap, cases[index], detail.get("value"), receipt):
+                return True
+    return False
 
 
 def _input_signature(arguments: object) -> str:

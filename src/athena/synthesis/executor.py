@@ -194,6 +194,8 @@ class GeneratedExecutor:
         input_signature = _input_signature(request.arguments)
         repeated_input = input_signature in cap.input_signatures
         cap.input_signatures.add(input_signature)
+        if len(cap.representative_inputs) < 32 and not repeated_input:
+            cap.representative_inputs.append(dict(request.arguments or {}))
         cap.task_context_signatures.add(
             _input_signature(
                 {

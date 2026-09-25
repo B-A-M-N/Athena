@@ -70,7 +70,27 @@ def build_candidate(
             )
     else:
         compatibility = "backward_compatible"
-    requested_cases = [dict(case) for case in args.get("validation_cases") or []]
+    # Requested fixtures remain useful for task-local execution, but every
+    # origin/provenance claim is normalized to model authorship. Independent
+    # authority can only enter through the service-issued receipt seam.
+    requested_cases = [
+        {
+            **{
+                key: value
+                for key, value in case.items()
+                if key
+                not in {
+                    "behavioral_oracle",
+                    "independent",
+                    "oracle_receipt",
+                    "oracle_source",
+                    "provenance",
+                }
+            },
+            "source": "model_authored_draft",
+        }
+        for case in args.get("validation_cases") or []
+    ]
     if operation == "repair":
         assert target_cap is not None  # guarded by the predecessor resolution above
         inherited_cases = [
@@ -232,5 +252,24 @@ def build_candidate(
             else None
         ),
         supersedes=(target_id,) if target_id else (),
+        representative_inputs=(
+            list(target_cap.representative_inputs)
+            if operation in {"repair", "migrate_contract"} and target_cap is not None
+            else []
+        ),
+        predecessor_snapshot=(
+            {
+                "capability_id": target_cap.id,
+                "family_id": target_cap.family_id,
+                "revision": target_cap.revision,
+                "code": target_cap.code,
+                "runtime": target_cap.runtime,
+                "input_schema": dict(target_cap.input_schema),
+                "output_schema": dict(target_cap.output_schema or {}),
+                "validation_cases": [dict(case) for case in target_cap.validation_cases or []],
+            }
+            if operation in {"repair", "migrate_contract"} and target_cap is not None
+            else None
+        ),
     )
     return cap, validation_cases, compatibility

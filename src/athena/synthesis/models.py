@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from athena.affordances.models import DependencyRequirement, EvidenceDependency
+from athena.synthesis.oracle_receipts import OracleReceipt
 
 _GENERATED_EFFECTIVE_AUTHORITY = frozenset(
     {
@@ -38,16 +39,22 @@ class SyntheticCapability:
     successes: int = 0
     failures: int = 0
     validation_cases: list[dict] | None = None
+    oracle_receipts: tuple[OracleReceipt, ...] = ()
     required_dependencies: tuple[DependencyRequirement, ...] = ()
     required_capabilities: tuple[str, ...] = ()
     evidence_dependencies: tuple[EvidenceDependency, ...] = ()
     input_signatures: set[str] = field(default_factory=set)
+    representative_inputs: list[dict] = field(default_factory=list)
     task_context_signatures: set[str] = field(default_factory=set)
     environment_fingerprints: set[str] = field(default_factory=set)
     reuse_count: int = 0
     downstream_verifications: int = 0
     latency_saved_ms: float = 0.0
     turns_saved: int = 0
+    accepted_requirements: int = 0
+    failed_actions_avoided: int = 0
+    necessary_capability_uses: int = 0
+    benefit_observations: list[dict] = field(default_factory=list)
     # This is calculated by Athena's sandbox contract, not trusted from the
     # generated source or its declared effects.
     effective_effects: frozenset[str] = _GENERATED_EFFECTIVE_AUTHORITY
@@ -62,6 +69,7 @@ class SyntheticCapability:
     dependency_lock: dict = field(default_factory=dict)
     last_used_at: str | None = None
     id_generated: bool = False
+    predecessor_snapshot: dict | None = None
 
 
 @dataclass(frozen=True)

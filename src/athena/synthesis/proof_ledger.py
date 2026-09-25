@@ -68,6 +68,46 @@ class ProofLedger:
             if cap is None:
                 continue
             cap.downstream_verifications += 1
+            accepted = max(0, int(payload.get("accepted_requirements") or 0))
+            avoided = max(0, int(payload.get("failed_actions_avoided") or 0))
+            necessary = payload.get("necessary_capability") is True
+            metric_provenance = payload.get("metric_provenance")
+            metric_provenance = (
+                dict(metric_provenance) if isinstance(metric_provenance, dict) else {}
+            )
+            turns_saved = (
+                max(0, int(payload.get("turns_saved") or 0))
+                if metric_provenance.get("turns_saved") == "service_measured"
+                else 0
+            )
+            latency_saved = (
+                max(0.0, float(payload.get("latency_saved_ms") or 0.0))
+                if metric_provenance.get("latency_saved_ms") == "service_measured"
+                else 0.0
+            )
+            if accepted:
+                cap.accepted_requirements += accepted
+            if avoided:
+                cap.failed_actions_avoided += avoided
+            if necessary:
+                cap.necessary_capability_uses += 1
+            if turns_saved:
+                cap.turns_saved += turns_saved
+            if latency_saved:
+                cap.latency_saved_ms += latency_saved
+            if accepted or avoided or necessary or turns_saved or latency_saved:
+                cap.benefit_observations.append(
+                    {
+                        "task_id": task_id,
+                        "accepted_requirements": accepted,
+                        "failed_actions_avoided": avoided,
+                        "necessary_capability": necessary,
+                        "turns_saved": turns_saved,
+                        "latency_saved_ms": latency_saved,
+                        "metric_provenance": metric_provenance,
+                    }
+                )
+                cap.benefit_observations = cap.benefit_observations[-64:]
             if cap not in changed:
                 changed.append(cap)
         return tuple(changed)
@@ -224,6 +264,7 @@ class ProofLedger:
         )
         return {
             **dict(cap.validation),
+            "oracle_receipts": [receipt.to_record() for receipt in cap.oracle_receipts],
             "lifecycle_state": cap.lifecycle_state,
             "quality_score": round(
                 (validation_quality + live_quality) / (2 if cap.uses else 1),
@@ -252,14 +293,23 @@ class ProofLedger:
             "downstream_verifications": cap.downstream_verifications,
             "latency_saved_ms": round(cap.latency_saved_ms, 2),
             "turns_saved": cap.turns_saved,
+            "accepted_requirements": cap.accepted_requirements,
+            "failed_actions_avoided": cap.failed_actions_avoided,
+            "necessary_capability_uses": cap.necessary_capability_uses,
+            "benefit_observations": cap.benefit_observations[-64:],
             # Zero is not evidence that a savings metric was observed. Keep
             # the provenance explicit so promotion/ranking cannot mistake
             # unmeasured fields for a benchmark supplied by the caller.
             "metric_provenance": {
                 "reuse_count": "canonical_generated_invocation",
                 "downstream_verifications": "canonical_passing_verification",
-                "latency_saved_ms": "not_measured",
-                "turns_saved": "not_measured",
+                "latency_saved_ms": (
+                    "service_measured" if cap.latency_saved_ms else "not_measured"
+                ),
+                "turns_saved": "service_measured" if cap.turns_saved else "not_measured",
+                "accepted_requirements": "canonical_verification_event",
+                "failed_actions_avoided": "canonical_verification_event",
+                "necessary_capability_uses": "canonical_verification_event",
             },
             "evidence_summary": {
                 "execution_success": {
@@ -291,6 +341,10 @@ class ProofLedger:
                     "status": "verified" if cap.downstream_verifications else "unverified",
                     "latency_saved_ms": round(cap.latency_saved_ms, 2),
                     "turns_saved": cap.turns_saved,
+                    "accepted_requirements": cap.accepted_requirements,
+                    "failed_actions_avoided": cap.failed_actions_avoided,
+                    "necessary_capability_uses": cap.necessary_capability_uses,
+                    "observations": cap.benefit_observations[-64:],
                 },
             },
             "validation_strength": cap.validation.get("tier", "unknown"),
@@ -311,6 +365,7 @@ class ProofLedger:
         cap = self._e._synthetic.get(cap_id)
         if cap is None:
             return None
+        proof = self._e._proof_record(cap)
         return {
             "id": cap.id,
             "runtime": cap.runtime,
@@ -327,7 +382,11 @@ class ProofLedger:
             ],
             "code_hash": hashlib.sha256(cap.code.encode()).hexdigest(),
             "lifecycle_state": cap.lifecycle_state,
-            "quality_score": self._e._proof_record(cap).get("quality_score", 0.0),
+            "quality_score": proof.get("quality_score", 0.0),
+            "observed_task_benefit": dict(
+                (proof.get("evidence_summary") or {}).get("observed_task_benefit") or {}
+            ),
+            "metric_provenance": dict(proof.get("metric_provenance") or {}),
             "last_used_at": cap.last_used_at,
             "supersedes": list(cap.supersedes),
             "family_id": cap.family_id,

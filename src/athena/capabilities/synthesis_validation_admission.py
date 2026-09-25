@@ -41,6 +41,15 @@ async def validate_and_admit(
     )
     evidence = await capability._engine.evidence_status(cap, capability._research)
     cap.validation["evidence"] = evidence
+    if getattr(cap, "predecessor_snapshot", None):
+        from athena.synthesis.holdout import compare_revision_against_predecessor
+
+        await compare_revision_against_predecessor(
+            capability._engine,
+            cap,
+            workspace=getattr(context, "workspace", None),
+            task_id=request.task_id,
+        )
     cap.validation["compatibility"] = compatibility
     if evidence["status"] != "CURRENT":
         return _result(
