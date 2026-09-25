@@ -32,6 +32,7 @@ from athena.protocol.tasks import (
     WorkspaceSpec,
 )
 from athena.reality.candidate_verification import CandidateVerificationService
+from athena.strategy import MUTATION, resolve_turn_intent
 from athena.reality.completion import CompletionJournal
 from athena.verification import VerificationPlanner
 
@@ -214,6 +215,26 @@ class RealityCoordinator:
             )
         except (OSError, RuntimeError, TypeError, ValueError, AttributeError) as exc:
             _logger.warning("candidate impact analysis failed: %s", exc)
+
+        # A mutation objective must have an actual candidate diff. Passing
+        # tests on an unchanged clone are not proof that requested work was
+        # performed; admitting that state would let a malformed write batch
+        # produce a false COMPLETE and an empty commit.
+        if resolve_turn_intent(task.objective).kind == MUTATION and not changed_resources:
+            await self._gate.deactivate_branch(task.id)
+            await self._discard_branch(
+                branch,
+                reason="mutation objective produced no candidate changes",
+            )
+            return RealityCompletionResult(
+                decision=TerminationDecision(
+                    terminal=True,
+                    status=TaskStatus.PARTIAL,
+                    reason="mutation objective produced no candidate changes",
+                    unresolved=("mutation_changes",),
+                ),
+                branch_id=branch.id,
+            )
 
         criteria = await self._criteria_for(
             task,
@@ -839,12 +860,30 @@ class RealityCoordinator:
         """
         branch = self._gate.active_branch(task_id)
         if branch is not None:
-            try:
-                await self._shadow.discard(branch, reason=f"task {task_id} {terminal_status.value}")
-                await self._gate.deactivate_branch(task_id)
-            except Exception as exc:  # noqa: BLE001
-                _logger.warning("discard incomplete branch %s failed: %s", branch.id, exc)
-                return TaskStatus.RECOVERY_REQUIRED
+            # An unknown provider outcome is not proof that the candidate is
+            # invalid. Retain its workspace and mutation evidence for the
+            # recovery operator instead of deleting the only recoverable
+            # artifact. Ordinary terminal failures/cancellations remain
+            # fail-closed and are discarded below.
+            if terminal_status is TaskStatus.RECOVERY_REQUIRED:
+                try:
+                    from athena.shadow.engine import BranchStatus
+
+                    branch.status = BranchStatus.RECOVERY_REQUIRED
+                    branch.commit_state = "RECOVERY_REQUIRED"
+                    branch.error = f"task {task_id} requires candidate recovery"
+                    self._shadow._persist_branches()
+                    await self._gate.deactivate_branch(task_id)
+                except Exception as exc:  # noqa: BLE001
+                    _logger.warning("retain recovery branch %s failed: %s", branch.id, exc)
+                    return TaskStatus.RECOVERY_REQUIRED
+            else:
+                try:
+                    await self._shadow.discard(branch, reason=f"task {task_id} {terminal_status.value}")
+                    await self._gate.deactivate_branch(task_id)
+                except Exception as exc:  # noqa: BLE001
+                    _logger.warning("discard incomplete branch %s failed: %s", branch.id, exc)
+                    return TaskStatus.RECOVERY_REQUIRED
 
         if self._gate.checkpoint_id(task_id) is not None:
             try:

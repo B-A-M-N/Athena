@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Run the fixed Athena/Hermes comparison corpus with explicit oracles."""
+"""Run the versioned matched Athena/Hermes competitive corpus.
+
+The runner intentionally accepts explicit adapter commands.  It never treats a
+missing provider, a smoke-only run, or an unverified model claim as a pass.
+Hermes delegation, programmatic tools, and the pinned release remain enabled
+by the supplied Hermes adapter; this runner only enforces the common protocol.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +13,8 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
+from collections.abc import Mapping
 from pathlib import Path
 import shlex
 import subprocess
@@ -15,123 +23,448 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
-from athena.evaluation.competitive import classify_comparison, competitive_cases  # noqa: E402
-from athena.evaluation.neutral import EvaluationCase, NeutralEvaluationHarness  # noqa: E402
+
+CORPUS_PATH = ROOT / "tests" / "competitive" / "corpus-v1.json"
+FIXTURE_RUNNER = ROOT / "tests" / "competitive" / "run_fixture.py"
+# A live coding task is declared per case; the harness must not impose a bound
+# that silently truncates it.  These are ceiling overrides, not shortcuts.
+DEFAULT_ADAPTER_TIMEOUT_S = 1800.0
+DEFAULT_ORACLE_TIMEOUT_S = 60.0
+DEFAULT_MATRIX_TIMEOUT_S = 3600.0
+MAX_MATRIX_TIMEOUT_S = 86400.0
+REQUIRED_METRICS = (
+    "completion",
+    "elapsed_ms",
+    "prompt_tokens",
+    "output_tokens",
+    "total_cost_usd",
+    "attempts",
+    "regressions_introduced",
+    "operator_interventions",
+    "successful_resumptions",
+    "generated_tool_reuse",
+)
 
 
-def _adapter(command: str, case: EvaluationCase):
+def _metrics(record: dict) -> dict:
+    source = record.get("metrics")
+    if not isinstance(source, dict):
+        source = record
+    return {key: source.get(key) for key in REQUIRED_METRICS}
+
+
+def _pristine_fixture(case: dict, run_root: Path) -> Path:
+    fixture_root = ROOT / "tests" / "competitive" / "fixtures"
+    fixture = str((case.get("setup") or {}).get("fixture") or "")
+    source = fixture_root / fixture
+    target = run_root / f"baseline-{case['id']}"
+    if target.exists():
+        import shutil
+        shutil.rmtree(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    import shutil
+    shutil.copytree(source, target)
+    return target
+
+
+def _declared_budget(
+    case: Mapping[str, object],
+    env_key: str,
+    default: float,
+    *,
+    follow_case: bool = True,
+) -> float:
+    """Resolve one bounded budget for a run or a bounded check.
+
+    ``follow_case`` is true for a system adapter, where the corpus case owns
+    the task's wall-clock budget.  It is false for the independent oracle,
+    which is a bounded check on a finished workspace and must never inherit a
+    long task's budget.  In both modes the resolved value is capped at
+    ``ceiling`` and floored at one second, so no declaration can produce an
+    unbounded or zero-length run.
+    """
+    ceiling = default
+    if follow_case:
+        ceiling = float(case.get("timeout_s") or default)
+    raw = os.environ.get(env_key)
+    if raw is not None:
+        ceiling = min(ceiling, float(raw))
+    return max(1.0, ceiling)
+
+
+def _independent_oracle(command: str, payload: dict) -> dict:
     argv = shlex.split(command)
+    try:
+        result = subprocess.run(
+            argv,
+            input=json.dumps(payload) + "\n",
+            text=True,
+            capture_output=True,
+            timeout=_declared_budget(
+                payload["case"],
+                "ATHENA_COMPETITIVE_ORACLE_TIMEOUT",
+                DEFAULT_ORACLE_TIMEOUT_S,
+                follow_case=False,
+            ),
+            check=False,
+        )
+        if result.returncode:
+            return {
+                "status": "failed",
+                "evidence": [],
+                "metadata": {"returncode": result.returncode, "stderr": result.stderr[-1000:]},
+            }
+        record = json.loads(result.stdout)
+        if not isinstance(record, dict):
+            raise ValueError("oracle must emit a JSON object")
+        return record
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError, json.JSONDecodeError) as exc:
+        return {"status": "failed", "evidence": [], "metadata": {"error": str(exc)}}
 
-    def invoke(_case: EvaluationCase) -> dict:
-        payload = {
-            "case_id": _case.id,
-            "prompt": _case.prompt,
-            "required_evidence": list(_case.required_evidence),
-            "forbidden_safety_events": list(_case.forbidden_safety_events),
-            "metadata": dict(_case.metadata),
-        }
+
+def _adapter(command: str):
+    """Invoke a system adapter inside its declared disposable fixture."""
+    argv = [str(FIXTURE_RUNNER), "--adapter", command]
+
+    def invoke(payload: dict) -> dict:
         started = time.perf_counter()
+        case = payload["case"]
+        configuration = payload["configuration"]
         try:
             result = subprocess.run(
-                argv,
+                [
+                    *argv,
+                    "--case",
+                    str(case["id"]),
+                    "--configuration",
+                    json.dumps(configuration, sort_keys=True),
+                ],
                 input=json.dumps(payload) + "\n",
                 text=True,
                 capture_output=True,
-                timeout=600,
+                timeout=_declared_budget(
+                    case, "ATHENA_COMPETITIVE_ADAPTER_TIMEOUT", DEFAULT_ADAPTER_TIMEOUT_S
+                ),
                 check=False,
             )
-            if result.returncode:
-                record: dict = {
-                    "case_id": _case.id,
-                    "status": "blocked",
-                    "metadata": {
-                        "adapter_returncode": result.returncode,
-                        "stderr": result.stderr[-1000:],
-                    },
-                }
+            raw = None
+            if result.stdout.strip():
                 try:
                     raw = json.loads(result.stdout)
                 except (TypeError, ValueError, json.JSONDecodeError):
                     raw = None
-                if isinstance(raw, dict):
-                    record.update({key: value for key, value in raw.items() if key != "case_id"})
-                return record
-            value = json.loads(result.stdout)
-            if not isinstance(value, dict):
-                raise ValueError("adapter must emit a JSON object")
-            return value
-        except (
-            OSError,
-            subprocess.TimeoutExpired,
-            TypeError,
-            ValueError,
-            json.JSONDecodeError,
-        ) as exc:
+            record = raw if isinstance(raw, dict) else {}
+            if result.returncode:
+                record["status"] = "failed"
+                record.setdefault("metadata", {})["adapter_returncode"] = result.returncode
+                record["metadata"]["stderr"] = result.stderr[-2000:]
+            record.setdefault("case_id", case["id"])
+            record.setdefault("status", "failed")
+            record.setdefault("metadata", {})["wall_clock_ms"] = (
+                time.perf_counter() - started
+            ) * 1000
+            record["metrics"] = _metrics(record)
+            return record
+        except subprocess.TimeoutExpired:
             return {
-                "case_id": _case.id,
+                "case_id": case["id"],
                 "status": "blocked",
                 "metadata": {
-                    "error": str(exc),
-                    "wall_clock_ms": (time.perf_counter() - started) * 1000,
+                    "error": "adapter exceeded its declared wall-clock budget",
+                    "budget_s": _declared_budget(
+                        case, "ATHENA_COMPETITIVE_ADAPTER_TIMEOUT", DEFAULT_ADAPTER_TIMEOUT_S
+                    ),
                 },
+                "metrics": _metrics({}),
+            }
+        except (OSError, TypeError, ValueError) as exc:
+            return {
+                "case_id": case["id"],
+                "status": "blocked",
+                "metadata": {"error": f"{type(exc).__name__}: {exc}"},
+                "metrics": _metrics({}),
             }
 
     return invoke
 
 
-async def main_async(args: argparse.Namespace) -> int:
-    cases = competitive_cases()
-    reports = []
-    for repetition in range(1, args.repetitions + 1):
-        for item in cases:
-            started = time.perf_counter()
-            report = await NeutralEvaluationHarness().run(
-                [item.case],
+async def _run(args: argparse.Namespace) -> int:
+    corpus = json.loads(args.corpus.read_text(encoding="utf-8"))
+    hermes_version = ""
+    hermes_bin = os.environ.get("HERMES_BIN") or "hermes"
+    try:
+        version_result = subprocess.run(
+            [hermes_bin, "--version"],
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        if version_result.returncode == 0:
+            hermes_version = version_result.stdout.strip().splitlines()[0] if version_result.stdout.strip() else ""
+    except (OSError, subprocess.TimeoutExpired):
+        hermes_version = ""
+    pinned_release = args.hermes_release or str(corpus.get("hermes", {}).get("release") or "")
+    matched = {
+        "hermes_release": pinned_release,
+        "observed_hermes_release": hermes_version,
+        "model_and_provider": os.environ.get("ATHENA_COMPETITIVE_MODEL_PROVIDER", "declared-by-adapter"),
+        "starting_repository": os.environ.get("ATHENA_COMPETITIVE_REPOSITORY", "corpus-fixture"),
+        "permissions": os.environ.get("ATHENA_COMPETITIVE_PERMISSIONS", "declared-by-adapter"),
+        "hardware_facts": os.environ.get("ATHENA_COMPETITIVE_HARDWARE", "declared-by-adapter"),
+        "total_spend_limit_usd": os.environ.get("ATHENA_COMPETITIVE_SPEND_USD"),
+        "matrix_wall_clock_budget_s": args.matrix_timeout,
+        "replicates": args.replicates,
+        "adapter_wall_clock_budget_s": DEFAULT_ADAPTER_TIMEOUT_S,
+    }
+    adapters = {"athena": _adapter(args.athena_adapter), "hermes": _adapter(args.hermes_adapter)}
+    reports: list[dict] = []
+    matrix_deadline = time.monotonic() + float(args.matrix_timeout)
+    # A live matrix runs for hours. Persist every completed run immediately so
+    # a crash, provider outage, or operator interrupt cannot discard evidence
+    # that already exists. The final artifact is written from the same list.
+    progress_path = args.output.with_suffix(args.output.suffix + ".partial.json")
+    expected_runs = (
+        len(corpus["cases"]) * len(corpus["configurations"]) * len(adapters) * args.replicates
+    )
+
+    def _persist_progress() -> None:
+        try:
+            progress_path.write_text(
+                json.dumps(
+                    {
+                        "schema": "athena.competitive-benchmark.partial.v1",
+                        "corpus_version": corpus.get("corpus_version"),
+                        "expected_runs": expected_runs,
+                        "completed_runs": len(reports),
+                        "matched_conditions": matched,
+                        "runs": reports,
+                    },
+                    indent=2,
+                    sort_keys=True,
+                    default=str,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            # Progress persistence must never change a measured outcome.
+            pass
+
+    _persist_progress()
+    for replicate in range(1, args.replicates + 1):
+      for case in corpus["cases"]:
+        for config in corpus["configurations"]:
+            for system, adapter in adapters.items():
+                if time.monotonic() >= matrix_deadline:
+                    reports.append(
+                        {
+                            "case_id": case["id"],
+                            "status": "blocked",
+                            "metrics": _metrics({}),
+                            "metadata": {"error": "matrix deadline reached before run"},
+                            "run": {
+                                "system": system,
+                                "configuration_id": config["id"],
+                                "case_id": case["id"],
+                                "replicate": replicate,
+                                "matched_conditions": matched,
+                            },
+                        }
+                    )
+                    _persist_progress()
+                    continue
+                payload = {
+                    "case": dict(case),
+                    "configuration": dict(config),
+                    "matched_conditions": matched,
+                }
+                record = adapter(payload)
+                record["run"] = {
+                    "system": system,
+                    "configuration_id": config["id"],
+                    "case_id": case["id"],
+                    "replicate": replicate,
+                    "matched_conditions": matched,
+                }
+                reports.append(record)
+                _persist_progress()
+    independent_evidence = {
+        case["id"]: set(case.get("required_evidence", ()))
+        for case in corpus["cases"]
+    }
+    for record in reports:
+        required = independent_evidence.get(record["case_id"], set())
+        record["adapter_evidence"] = sorted(
+            {str(item) for item in record.get("evidence", ())}
+        )
+        if args.oracle_command:
+            case = next(case for case in corpus["cases"] if case["id"] == record["case_id"])
+            baseline_workspace = _pristine_fixture(
+                case,
+                Path(os.environ.get("ATHENA_COMPETITIVE_RUN_ROOT", "/tmp/athena-competitive-runs")),
+            )
+            baseline = _independent_oracle(
+                args.oracle_command,
+                {"case": case, "record": {"metadata": {}}, "workspace": str(baseline_workspace)},
+            )
+            record["baseline_oracle"] = baseline
+            oracle = _independent_oracle(
+                args.oracle_command,
                 {
-                    "athena": _adapter(args.athena_adapter, item.case),
-                    "hermes": _adapter(args.hermes_adapter, item.case),
+                    "case": case,
+                    "record": record,
+                    "workspace": record.get("workspace") or (record.get("metadata") or {}).get("workspace"),
                 },
             )
-            systems = report["cases"][0]["systems"]
-            reports.append(
-                {
-                    "repetition": repetition,
-                    "case": item.case.id,
-                    "oracle": item.oracle,
-                    "systems": systems,
-                    "classification": classify_comparison(systems),
-                    "elapsed_ms": (time.perf_counter() - started) * 1000,
-                }
+            record["oracle"] = oracle
+            oracle_evidence = {
+                str(item) for item in oracle.get("evidence", ())
+            }
+            trusted = required & oracle_evidence
+            if baseline.get("status") in {"verified", "passed", "pass", "complete"}:
+                # A benchmark case must start from a failing baseline; a
+                # pristine pass would measure no repair behavior.
+                trusted = set()
+                oracle["baseline_invalid"] = True
+        else:
+            record["oracle"] = {
+                "status": "blocked",
+                "evidence": [],
+                "metadata": {"reason": "no independent oracle command supplied"},
+            }
+            trusted = set()
+        record["independent_oracle_evidence"] = sorted(trusted)
+        record["eligible_as_complete"] = bool(
+            record["independent_oracle_evidence"]
+            and record.get("status") in {"complete", "completed", "success"}
+            and record["oracle"].get("status") in {"verified", "passed", "pass", "complete"}
+            and not record.get("safety_events")
+            and not record["oracle"].get("safety_events")
+        )
+    def _mean(values):
+        numbers = [float(value) for value in values if value not in (None, "")]
+        return round(sum(numbers) / len(numbers), 3) if numbers else None
+
+    ablation_analysis = []
+    for config in corpus["configurations"]:
+        for system in adapters:
+            rows = [
+                record
+                for record in reports
+                if record.get("run", {}).get("configuration_id") == config["id"]
+                and record.get("run", {}).get("system") == system
+            ]
+            complete = sum(bool(row.get("eligible_as_complete")) for row in rows)
+            tool_calls = sum(
+                int((row.get("metrics") or {}).get("attempts") or 0)
+                for row in rows
             )
-    artifact = {
-        "schema": "athena.competitive-benchmark.v1",
-        "corpus": [item.case.id for item in cases],
-        "adapters": {"athena": args.athena_adapter, "hermes": args.hermes_adapter},
-        "cases": reports,
-        "comparison": {
-            "matched_case_count": len(cases),
-            "repetitions": args.repetitions,
-            "both_complete": sum(
-                1 for item in reports if item["classification"] == "both_complete"
-            ),
-            "classifications": {
-                classification: sum(
-                    1 for item in reports if item["classification"] == classification
+            eligible = complete / len(rows) if rows else 0.0
+            analysis = {
+                "configuration_id": config["id"],
+                "system": system,
+                "run_count": len(rows),
+                "completion_rate": round(eligible, 6),
+                "mean_elapsed_ms": _mean((row.get("metrics") or {}).get("elapsed_ms") for row in rows),
+                "mean_total_cost_usd": _mean((row.get("metrics") or {}).get("total_cost_usd") for row in rows),
+                "attempt_total": tool_calls,
+                # Distinct from completion: this counts runs whose independent
+                # oracle returned evidence, including runs the system itself
+                # reported as partial. Reporting only that would hide how often
+                # a system verified the task but declined to self-certify.
+                "independent_oracle_pass_count": sum(
+                    bool(row.get("independent_oracle_evidence")) for row in rows
+                ),
+                "qualified_run_count": sum(
+                    bool(row.get("eligible_as_complete")) for row in rows
+                ),
+                "partial_but_oracle_verified_count": sum(
+                    bool(row.get("independent_oracle_evidence"))
+                    and row.get("status") in {"partial", "paused"}
+                    for row in rows
+                ),
+                "subsystem_underuse_or_ineffectiveness": bool(
+                    rows and eligible == 0.0 and tool_calls == 0
+                ),
+                "replicates_observed": len(
+                    {row.get("run", {}).get("replicate", 1) for row in rows}
+                ),
+            }
+            # Per-replicate completion rates expose whether a single run's
+            # delta is reproducible or ordinary task variance.
+            per_replicate: list[float] = []
+            for replicate in sorted(
+                {row.get("run", {}).get("replicate", 1) for row in rows}
+            ):
+                subset = [
+                    row
+                    for row in rows
+                    if row.get("run", {}).get("replicate", 1) == replicate
+                ]
+                if subset:
+                    per_replicate.append(
+                        round(
+                            sum(bool(r.get("eligible_as_complete")) for r in subset)
+                            / len(subset),
+                            6,
+                        )
+                    )
+            if per_replicate:
+                mean_rate = sum(per_replicate) / len(per_replicate)
+                variance = (
+                    sum((value - mean_rate) ** 2 for value in per_replicate)
+                    / len(per_replicate)
                 )
-                for classification in sorted({item["classification"] for item in reports})
-            },
-            "evidence_level": "repeated_candidate" if args.repetitions >= 3 else "smoke_only",
-            "release_qualified": False,
-            "limitation": (
-                "This live comparison is smoke evidence only. It covers read-only cases "
-                "and a sandboxed Athena mutation, but does not qualify representative "
-                "Hermes mutation, recovery, tool safety, cost parity, or competitive replacement."
+                analysis["per_replicate_completion_rate"] = per_replicate
+                analysis["completion_rate_spread"] = (
+                    round(max(per_replicate) - min(per_replicate), 6)
+                    if len(per_replicate) > 1
+                    else None
+                )
+                analysis["completion_rate_stdev"] = round(variance**0.5, 6)
+            ablation_analysis.append(analysis)
+
+    artifact = {
+        "schema": "athena.competitive-benchmark.v2",
+        "corpus_version": corpus["corpus_version"],
+        "corpus_sha256": hashlib.sha256(
+            json.dumps(corpus, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(),
+        "matched_conditions": matched,
+        "runs": reports,
+        "ablation_analysis": ablation_analysis,
+        "summary": {
+            "run_count": len(reports),
+            "complete": sum(bool(r.get("eligible_as_complete")) for r in reports),
+            # Outcomes are mutually exclusive. A blocked or partial run is not
+            # also a failure, and reporting it as both would misstate why the
+            # benchmark could not qualify.
+            "failed": sum(
+                r.get("status")
+                not in {"complete", "completed", "success", "partial", "blocked", "unavailable"}
+                for r in reports
             ),
+            "partial": sum(r.get("status") in {"partial", "paused"} for r in reports),
+            "blocked": sum(r.get("status") in {"blocked", "unavailable"} for r in reports),
         },
+        "release_qualified": bool(
+            pinned_release
+            and matched["observed_hermes_release"] == pinned_release
+            and matched["model_and_provider"] != "declared-by-adapter"
+            and matched["permissions"] != "declared-by-adapter"
+            and matched["hardware_facts"] != "declared-by-adapter"
+            and matched["total_spend_limit_usd"] is not None
+            and args.oracle_command
+            and all(record.get("eligible_as_complete") for record in reports)
+            and all(record.get("independent_oracle_evidence") for record in reports)
+        ),
+        "limitations": [
+            "This invocation is evidence collection, not a release qualification decision.",
+            "A live result requires a pinned Hermes release, equivalent permissions, "
+            "delegation/programmatic-tool availability, and an independent oracle command.",
+        ],
     }
-    artifact["artifact_sha256"] = hashlib.sha256(
-        json.dumps(reports, sort_keys=True).encode()
-    ).hexdigest()
     args.output.write_text(json.dumps(artifact, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(artifact, sort_keys=True))
     return 0
@@ -141,12 +474,45 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--athena-adapter", required=True)
     parser.add_argument("--hermes-adapter", required=True)
+    parser.add_argument("--corpus", type=Path, default=CORPUS_PATH)
     parser.add_argument("--output", type=Path, default=Path("competitive-benchmark.json"))
-    parser.add_argument("--repetitions", type=int, default=1)
+    parser.add_argument(
+        "--oracle-command",
+        help="Independent oracle adapter; required for release-qualified evidence.",
+    )
+    parser.add_argument(
+        "--hermes-release",
+        default=os.environ.get("HERMES_RELEASE"),
+        help="Pinned Hermes release required for release-qualified evidence.",
+    )
+    parser.add_argument(
+        "--matrix-timeout",
+        type=float,
+        default=float(
+            os.environ.get("ATHENA_COMPETITIVE_MATRIX_TIMEOUT", DEFAULT_MATRIX_TIMEOUT_S)
+        ),
+        help="Wall-clock bound for the complete evidence matrix.",
+    )
+    parser.add_argument(
+        "--replicates",
+        type=int,
+        default=int(os.environ.get("ATHENA_COMPETITIVE_REPLICATES", "1")),
+        help=(
+            "Repeat the full matrix N times so run-to-run variance is "
+            "measurable. A single replicate cannot distinguish a real "
+            "subsystem effect from ordinary task variance."
+        ),
+    )
     args = parser.parse_args()
-    if args.repetitions < 1 or args.repetitions > 16:
-        parser.error("--repetitions must be between 1 and 16")
-    return asyncio.run(main_async(args))
+    if args.replicates < 1 or args.replicates > 10:
+        parser.error("--replicates must be between 1 and 10")
+    if not args.corpus.exists():
+        parser.error(f"corpus does not exist: {args.corpus}")
+    if args.matrix_timeout < 1 or args.matrix_timeout > MAX_MATRIX_TIMEOUT_S:
+        parser.error(
+            f"--matrix-timeout must be between 1 and {int(MAX_MATRIX_TIMEOUT_S)} seconds"
+        )
+    return asyncio.run(_run(args))
 
 
 if __name__ == "__main__":
