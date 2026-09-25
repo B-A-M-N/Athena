@@ -52,5 +52,6 @@
   "051_event_identity_canonicalization.sql": "771c6d7e2576e8fa2bc2776e9476e7f676fabf913252437ef16f2ca742a767f0",
   "052_skill_candidate_targets.sql": "434e80a6520f23962f99e235f91b08e52254e5968684dbd2a168c4790d940c06",
   "053_skill_evidence.sql": "f86789e6ca08302ca436dbfd78d59fae1148da21f26d4ecf731769a224dad956",
-  "054_skill_contribution.sql": "2a977f9f2c55450d489f80b17555e510e91e684c4f9d252040daecc40cf4a9bf"
+  "054_skill_contribution.sql": "2a977f9f2c55450d489f80b17555e510e91e684c4f9d252040daecc40cf4a9bf",
+  "055_causal_message_boundary.sql": "ef112166ee9b527fbb4860c2bf4bd1dec208cc5cc48b115490fb3b46b96ec02f"
 }

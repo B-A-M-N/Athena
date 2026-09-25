@@ -99,6 +99,23 @@ class TaskForker:
             "event_ids": [event.id for event in prefix],
             "event_prefix_sha256": _event_prefix_digest(prefix),
             "boundary_timestamp": boundary.timestamp.isoformat() if boundary else None,
+            "message_watermark": (
+                int(getattr(boundary, "session_message_watermark", 0) or 0)
+                if boundary is not None
+                else 0
+            ),
+            "message_selection": "session_ordinal_le_event_watermark",
+            "policy_revision": repr(spec.capability_policy),
+            "context_revision": str(
+                (spec.metadata or {}).get("context_revision")
+                or (spec.metadata or {}).get("causal_context_revision")
+                or "unavailable"
+            ),
+            "external_effects_replayable": all(
+                not str(event.payload.get("kind") or "").startswith("external")
+                and not str(event.type or "").startswith("External")
+                for event in prefix
+            ),
             # A file snapshot is intentionally not implied by an event prefix.
             # Fusion supplies a checkpoint when it needs workspace rollback;
             # ordinary forks retain the current workspace explicitly.
@@ -141,6 +158,11 @@ class TaskForker:
             session_id = await self._clone_session_prefix(
                 spec.session_id,
                 boundary_timestamp=boundary.timestamp if boundary else None,
+                message_watermark=(
+                    int(getattr(boundary, "session_message_watermark", 0) or 0)
+                    if boundary is not None
+                    else 0
+                ),
                 parent_task_id=task_id,
                 after_event_sequence=after_event_sequence,
                 principal_id=(
@@ -207,6 +229,7 @@ class TaskForker:
         session_id: str | None,
         *,
         boundary_timestamp,
+        message_watermark: int,
         parent_task_id: str,
         after_event_sequence: int,
         principal_id: str | None = None,
@@ -228,21 +251,43 @@ class TaskForker:
         if session_id is None or sessions is None or messages is None:
             return None
 
-        count = await messages.count_session_messages(session_id)
-        source = await messages.list_session_messages(
-            session_id,
-            limit=max(count, 1),
-            offset=0,
-        )
-        selected = [
-            message
-            for message in source
-            if boundary_timestamp is None or message.created_at <= boundary_timestamp
-        ]
+        if hasattr(messages, "list_session_messages_through_ordinal"):
+            selected = await messages.list_session_messages_through_ordinal(
+                session_id, message_watermark
+            )
+        else:
+            count = await messages.count_session_messages(session_id)
+            source = await messages.list_session_messages(
+                session_id,
+                limit=max(count, 1),
+                offset=0,
+            )
+            selected = [
+                message
+                for message in source
+                if boundary_timestamp is None or message.created_at <= boundary_timestamp
+            ]
         fork_session_id = new_id("session")
-        try:
-            await sessions.create(
+        from dataclasses import replace
+
+        cloned = [
+            replace(
+                message,
+                id=new_id("msg"),
+                metadata={
+                    **dict(message.metadata or {}),
+                    "causal_fork_source_message": message.id,
+                    "causal_fork_source_session": session_id,
+                },
+            )
+            for message in selected
+        ]
+        # State owns this transaction: an exception or process crash cannot
+        # expose a session with a partially copied transcript.
+        if hasattr(sessions, "create_with_messages"):
+            await sessions.create_with_messages(
                 fork_session_id,
+                cloned,
                 parent_id=session_id,
                 principal_id=principal_id,
                 project_id=project_id,
@@ -250,31 +295,35 @@ class TaskForker:
                     "causal_fork_of_task": parent_task_id,
                     "causal_fork_after_event": after_event_sequence,
                     "causal_source_session": session_id,
-                    "causal_message_count": len(selected),
+                    "causal_message_count": len(cloned),
+                    "causal_message_watermark": int(message_watermark),
                 },
             )
-            from dataclasses import replace
-
-            for message in selected:
-                cloned = replace(
-                    message,
-                    id=new_id("msg"),
+        else:
+            # Compatibility for older embedders: retain the old behavior only
+            # when the state port does not yet expose the atomic seam.
+            try:
+                await sessions.create(
+                    fork_session_id,
+                    parent_id=session_id,
+                    principal_id=principal_id,
+                    project_id=project_id,
                     metadata={
-                        **dict(message.metadata or {}),
-                        "causal_fork_source_message": message.id,
-                        "causal_fork_source_session": session_id,
+                        "causal_fork_of_task": parent_task_id,
+                        "causal_fork_after_event": after_event_sequence,
+                        "causal_source_session": session_id,
+                        "causal_message_count": len(cloned),
+                        "causal_message_watermark": int(message_watermark),
                     },
                 )
-                await messages.append_to_session(fork_session_id, cloned)
-        except Exception:
-            # Session creation and message cloning are a single speculative
-            # setup phase.  Remove a partial transcript if any append fails;
-            # no task can reference this session yet.
-            try:
-                await sessions.delete_if_orphaned(fork_session_id)
+                for message in cloned:
+                    await messages.append_to_session(fork_session_id, message)
             except Exception:
-                _logger.exception("failed to remove partial fork session %s", fork_session_id)
-            raise
+                try:
+                    await sessions.delete_if_orphaned(fork_session_id)
+                except Exception:
+                    _logger.exception("failed to remove partial fork session %s", fork_session_id)
+                raise
         return fork_session_id
 
     async def timeline(self, task_id: str) -> list[dict]:

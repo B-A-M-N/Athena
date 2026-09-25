@@ -81,7 +81,7 @@ async def test_commit_refuses_branches_not_in_verified_status(service):
     assert not os.path.exists(os.path.join(ws.root, "junk.py"))
 
 
-async def test_shadow_op_requiring_approval_fails_branch_without_auto_grant(service):
+async def test_shadow_op_requiring_approval_suspends_without_auto_grant(service):
     svc, ws = service
     task_id = await _real_task(svc, ws)
     engine = svc.shadow_engine()
@@ -92,9 +92,9 @@ async def test_shadow_op_requiring_approval_fails_branch_without_auto_grant(serv
     # Supervised profile: an fs write is an ASK decision.
     branch = await engine.execute_branch(branch, profile="supervised")
 
-    assert branch.status == BranchStatus.FAILED
-    assert "requires approval" in branch.error
-    assert "do not auto-approve" in branch.error
+    assert branch.status == BranchStatus.WAITING_APPROVAL
+    assert "WAITING_APPROVAL" in branch.error
+    assert branch.approval_continuation["approval_id"]
     assert len(branch.rejected_requests) == 1
 
     # No grant was installed anywhere.
@@ -102,6 +102,76 @@ async def test_shadow_op_requiring_approval_fails_branch_without_auto_grant(serv
     # Nothing was written: neither reality nor the shadow clone.
     assert not os.path.exists(os.path.join(ws.root, "needs_approval.py"))
     assert not os.path.exists(os.path.join(branch.shadow_workspace.root, "needs_approval.py"))
+
+
+async def test_shadow_approval_resumes_exact_branch_operation(service):
+    svc, ws = service
+    task_id = await _real_task(svc, ws)
+    engine = svc.shadow_engine()
+    branch = await engine.open_branch(
+        task_id=task_id,
+        base_workspace=ws,
+        proposal=[
+            _write_prop("approved.py", "approved\n"),
+            _write_prop("after.py", "after\n"),
+        ],
+    )
+    branch = await engine.execute_branch(branch, profile="supervised")
+    approval_id = branch.approval_continuation["approval_id"]
+
+    await svc.approve(approval_id, granted=True, scope="call")
+
+    assert branch.status == BranchStatus.WAITING_APPROVAL
+    assert (Path(branch.shadow_workspace.root) / "approved.py").read_text() == "approved\n"
+    second_approval = branch.approval_continuation["approval_id"]
+    assert second_approval != approval_id
+    await svc.approve(second_approval, granted=True, scope="call")
+
+    assert branch.status == BranchStatus.EXECUTING
+    assert (Path(ws.root) / "approved.py").exists() is False
+    assert (Path(branch.shadow_workspace.root) / "after.py").read_text() == "after\n"
+    assert await svc._store_continuations.pending(task_id) == []
+
+
+async def test_shadow_approval_denial_fails_branch_without_effect(service):
+    svc, ws = service
+    task_id = await _real_task(svc, ws)
+    engine = svc.shadow_engine()
+    branch = await engine.open_branch(
+        task_id=task_id,
+        base_workspace=ws,
+        proposal=[_write_prop("denied.py", "denied\n")],
+    )
+    branch = await engine.execute_branch(branch, profile="supervised")
+    approval_id = branch.approval_continuation["approval_id"]
+
+    await svc.approve(approval_id, granted=False)
+
+    assert branch.status == BranchStatus.FAILED
+    assert branch.approval_continuation is None
+    assert "approval denied" in branch.error
+    assert not (Path(ws.root) / "denied.py").exists()
+    assert not (Path(branch.shadow_workspace.root) / "denied.py").exists()
+
+
+async def test_stale_shadow_candidate_cannot_resume_after_approval(service):
+    svc, ws = service
+    task_id = await _real_task(svc, ws)
+    engine = svc.shadow_engine()
+    branch = await engine.open_branch(
+        task_id=task_id,
+        base_workspace=ws,
+        proposal=[_write_prop("stale.py", "stale\n")],
+    )
+    branch = await engine.execute_branch(branch, profile="supervised")
+    approval_id = branch.approval_continuation["approval_id"]
+    (Path(branch.shadow_workspace.root) / "unexpected.py").write_text("drift\n")
+
+    await svc.approve(approval_id, granted=True, scope="call")
+
+    assert branch.status == BranchStatus.RECOVERY_REQUIRED
+    assert "stale" in branch.error
+    assert not (Path(ws.root) / "stale.py").exists()
 
 
 async def test_commit_returns_conflict_when_reality_drifted(service):

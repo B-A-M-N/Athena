@@ -14,6 +14,10 @@ from pathlib import Path
 from athena.causal.checkpoint import CheckpointManager
 
 
+class SnapshotInconsistentError(RuntimeError):
+    """The source changed while a candidate snapshot was being assembled."""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -136,23 +140,36 @@ def _clone_shadow(source: Path, root: Path, branch_id: str) -> dict:
         raise ValueError("shadow destination cannot be inside its source workspace")
     if target.exists() or target.is_symlink():
         raise FileExistsError(f"shadow destination already exists: {target}")
-    from athena.workspace_manifest import content_manifest, copy_workspace_tree
+    import athena.workspace_manifest as workspace_manifest
+
+    content_manifest = workspace_manifest.content_manifest
+    copy_workspace_tree = workspace_manifest.copy_workspace_tree
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    copy_workspace_tree(
-        source,
-        target,
-        dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns(".git", "__pycache__", "node_modules", ".venv", "*.pyc"),
+    for attempt in range(2):
+        before = content_manifest(source)
+        copy_workspace_tree(
+            source,
+            target,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns(".git", "__pycache__", "node_modules", ".venv", "*.pyc"),
+        )
+        after = content_manifest(source)
+        copied = content_manifest(target)
+        if before == after == copied:
+            return {
+                "base_manifest": copied,
+                "base_preimages": _preimage_manifest(target),
+                "source_generation": hashlib.sha256(
+                    json.dumps(copied, sort_keys=True, separators=(",", ":")).encode()
+                ).hexdigest(),
+                "snapshot_attempts": attempt + 1,
+            }
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target)
+    raise SnapshotInconsistentError(
+        "source workspace changed during candidate snapshot acquisition"
     )
-    # The clone is the immutable branch base. Capturing its manifest after the
-    # copy means an edit racing with copytree is treated as base drift at
-    # commit rather than silently folded into the proof.
-    base_manifest = content_manifest(target)
-    return {
-        "base_manifest": base_manifest,
-        "base_preimages": _preimage_manifest(target),
-    }
 
 
 def _preimage_manifest(root: Path) -> dict[str, str]:

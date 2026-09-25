@@ -42,6 +42,10 @@ class VerificationPlan:
     required_strength: str = "standard"
     rationale: tuple[str, ...] = ()
     index_revision: str | None = None
+    objective_obligations: tuple[dict[str, Any], ...] = ()
+    uncovered_obligations: tuple[str, ...] = ()
+    pre_change_revision: str | None = None
+    post_change_revision: str | None = None
 
 
 class VerificationPlanner:
@@ -154,6 +158,23 @@ class VerificationPlanner:
         impacted_tests = tuple(
             sorted({str(path) for path in raw_impacted_tests if str(path).strip()})
         )
+        objective_obligations = tuple(
+            {
+                "obligation_id": criterion.id,
+                "description": criterion.description,
+                "required": bool(criterion.required),
+                "proof_ids": [criterion.id],
+                "independence": _criterion_independence(criterion),
+                "supporting_project_tests": list(impacted_tests),
+            }
+            for criterion in task.acceptance_criteria
+            if criterion.required
+        )
+        uncovered = tuple(
+            str(obligation["obligation_id"])
+            for obligation in objective_obligations
+            if obligation["independence"] == "unproven"
+        )
         rationale = []
         if resources:
             rationale.append("selection includes probes relevant to changed resources")
@@ -175,6 +196,8 @@ class VerificationPlanner:
             "invariants": invariant_values,
             "strength": required_strength,
             "index_revision": index_revision,
+            "objective_obligations": objective_obligations,
+            "uncovered_obligations": uncovered,
         }
         plan_id = (
             "plan_"
@@ -198,6 +221,11 @@ class VerificationPlanner:
             required_strength=required_strength,
             rationale=tuple(rationale),
             index_revision=index_revision,
+            objective_obligations=objective_obligations,
+            uncovered_obligations=uncovered,
+            pre_change_revision=(
+                str(getattr(task.workspace, "revision", "") or "") or index_revision
+            ),
         )
 
     @staticmethod
@@ -260,6 +288,12 @@ class VerificationPlanner:
     @staticmethod
     def _category(command: str) -> str | None:
         lowered = command.casefold()
+        # Compileall is a project build/syntax proof even though its command
+        # contains the word "tests". Classify it before generic token
+        # matching so strong candidate verification has distinct evidence
+        # categories instead of three indistinguishable test probes.
+        if "compileall" in lowered or "py_compile" in lowered:
+            return "build"
         for category in _CATEGORY_ORDER:
             if any(token in lowered for token in _CATEGORY_TOKENS[category]):
                 return category
@@ -275,6 +309,22 @@ class VerificationPlanner:
         # so don't turn them into completion authority without an explicit
         # criterion supplied by the caller.
         return not any(token in command for token in ("\n", "\r", "&&", ";", "|", ">", "<"))
+
+
+def _criterion_independence(criterion: Criterion) -> str:
+    if criterion.evidence_required:
+        return "independent_external"
+    metadata = getattr(criterion, "metadata", None)
+    if isinstance(metadata, Mapping) and metadata.get("trusted"):
+        return "trusted"
+    verification = criterion.verification
+    if verification is not None and verification.type is VerificationType.COMMAND:
+        command = str(verification.command or "").casefold()
+        if any(token in command for token in ("hidden", "acceptance", "release")):
+            return "trusted_acceptance"
+    if verification is not None and verification.type is VerificationType.MANUAL:
+        return "unproven"
+    return "declared"
 
 
 __all__ = ["VerificationPlan", "VerificationPlanner"]

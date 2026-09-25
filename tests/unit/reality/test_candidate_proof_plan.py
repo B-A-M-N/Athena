@@ -72,3 +72,49 @@ async def test_changed_mutation_work_receives_evidence_based_baseline():
     task = TaskSpec(id="mutation", objective="fix the failing test in the source file")
     criteria = await service.criteria_for(task, changed_resources=("src/app.py",))
     assert [c.verification.command for c in criteria] == ["pytest"]
+
+
+async def test_generic_project_command_does_not_claim_untrusted_objective_behavior():
+    class _PassingVerifier:
+        async def verify_against(self, _task, criteria, _workspace):
+            return [{"id": criterion.id, "passed": True} for criterion in criteria]
+
+    service = CandidateVerificationService(
+        candidate_verifier=_PassingVerifier(),
+    )
+    from athena.protocol.tasks import Criterion, TaskSpec, VerificationSpec, VerificationType
+
+    objective = Criterion(
+        id="requested_behavior",
+        description="the repaired parser preserves a documented edge case",
+        verification=VerificationSpec(type=VerificationType.MANUAL),
+        required=True,
+    )
+    task = TaskSpec(
+        id="objective-proof",
+        objective="repair parser",
+        acceptance_criteria=(objective,),
+        metadata={"_athena_work_class": "complex_coding"},
+    )
+    service._plans[task.id] = {
+        "required_strength": "strong",
+        "objective_obligations": [
+            {
+                "obligation_id": objective.id,
+                "required": True,
+                "proof_ids": [objective.id],
+                "independence": "unproven",
+            }
+        ],
+    }
+
+    results = await service.verify_or_fail(
+        task,
+        (objective,),
+        WorkspaceSpec(id="repo", root="/tmp"),
+    )
+
+    assert any(
+        item["id"] == "objective_obligation:requested_behavior" and not item["passed"]
+        for item in results
+    )

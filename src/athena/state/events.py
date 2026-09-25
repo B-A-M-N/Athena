@@ -55,6 +55,7 @@ def _canonical_identity(event: Event) -> dict[str, Any]:
         "task_id": event.task_id,
         "session_id": event.session_id,
         "causal_id": event.causal_id,
+        "session_message_watermark": event.session_message_watermark,
         "payload": dict(event.payload or {}),
     }
 
@@ -117,7 +118,7 @@ class EventStore:
 
     _COLS = (
         "id, task_id, session_id, type, sequence, timestamp, schema_version, payload, "
-        "causal_id, identity_version, identity_hash, identity_fields"
+        "causal_id, session_message_watermark, identity_version, identity_hash, identity_fields"
     )
 
     def __init__(self, db: Database) -> None:
@@ -198,6 +199,7 @@ class EventStore:
         session_id: str | None = None,
         causal_id: str | None = None,
         id: str | None = None,
+        session_message_watermark: int | None = None,
     ) -> Event:
         event = make_event(
             type=type_,
@@ -206,6 +208,7 @@ class EventStore:
             session_id=session_id,
             id=id,
             causal_id=causal_id,
+            session_message_watermark=int(session_message_watermark or 0),
         )
         if type_ in FAST_EVENT_TYPES:
             return await self._buffer_fast(event)
@@ -339,6 +342,21 @@ class EventStore:
                     next_sequences: dict[str | None, int] = {}
                     durable: list[Event] = []
                     for item in pending:
+                        if (
+                            item.session_id
+                            and item.session_message_watermark == 0
+                        ):
+                            boundary = await db.fetch_one_raw(
+                                "SELECT COALESCE(MAX(session_ordinal), 0) AS ordinal "
+                                "FROM messages WHERE session_id = ?",
+                                (item.session_id,),
+                            )
+                            item = replace(
+                                item,
+                                session_message_watermark=int(
+                                    (boundary or {}).get("ordinal") or 0
+                                ),
+                            )
                         if item.task_id not in next_sequences:
                             row = await db.fetch_one_raw(
                                 "SELECT COALESCE(MAX(sequence), 0) + 1 AS seq "
@@ -355,7 +373,7 @@ class EventStore:
                         durable.append(committed)
                         next_sequences[item.task_id] += 1
                     await db.executemany_raw(
-                        f"INSERT INTO events({self._COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        f"INSERT INTO events({self._COLS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         [self._values(event) for event in durable],
                     )
                 return durable
@@ -518,6 +536,7 @@ class EventStore:
             event.schema_version,
             json.dumps(dict(event.payload)),
             event.causal_id,
+            event.session_message_watermark,
             EVENT_IDENTITY_VERSION,
             _identity_hash(event),
             _identity_json(event),
@@ -605,6 +624,7 @@ def _row_to_event(row: dict | Any) -> Event:
         schema_version=row.get("schema_version", 1),
         payload=payload,
         causal_id=row.get("causal_id"),
+        session_message_watermark=int(row.get("session_message_watermark") or 0),
     )
 
 

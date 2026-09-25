@@ -151,6 +151,22 @@ class CandidateVerificationService:
                 "index_revision": plan.get("index_revision")
                 or (impact or {}).get("index_revision"),
                 "explicit_criteria": [criterion.id for criterion in explicit],
+                "objective_obligations": list(plan.get("objective_obligations") or ())
+                or [
+                    {
+                        "obligation_id": criterion.id,
+                        "description": criterion.description,
+                        "required": True,
+                        "proof_ids": [criterion.id],
+                        "independence": _criterion_independence(criterion),
+                        "supporting_project_tests": list(_impact_tests(impact)),
+                    }
+                    for criterion in explicit
+                ],
+                "uncovered_obligations": list(plan.get("uncovered_obligations") or ()),
+                "pre_change_revision": plan.get("pre_change_revision")
+                or str(getattr(workspace, "revision", "") or "")
+                or str((impact or {}).get("index_revision") or ""),
             }
         )
         self._plans[task.id] = plan
@@ -280,6 +296,37 @@ class CandidateVerificationService:
             return [{"id": c.id, "passed": False} for c in criteria]
 
         plan = self._plans.get(task.id) or {}
+        obligations = list(plan.get("objective_obligations") or ())
+        required_obligations = {
+            str(item.get("obligation_id")): dict(item)
+            for item in obligations
+            if item.get("required", True)
+        }
+        passed_ids = {
+            str(item.get("id"))
+            for item in normalized
+            if item.get("passed")
+        }
+        for obligation_id, obligation in required_obligations.items():
+            if obligation.get("independence") == "unproven":
+                normalized.append(
+                    {
+                        "id": f"objective_obligation:{obligation_id}",
+                        "passed": False,
+                        "reason": "required objective behavior lacks independently obtained proof",
+                    }
+                )
+            elif not set(obligation.get("proof_ids") or (obligation_id,)).intersection(
+                passed_ids
+            ):
+                normalized.append(
+                    {
+                        "id": f"objective_obligation:{obligation_id}",
+                        "passed": False,
+                        "reason": "required objective behavior has no passing proof receipt",
+                    }
+                )
+
         required_strength = str(plan.get("required_strength") or "standard")
         criterion_categories = dict(plan.get("criterion_categories") or {})
         passed_categories = {
@@ -458,6 +505,21 @@ def _impact_tests(impact: Mapping[str, Any] | None) -> tuple[str, ...]:
     if not isinstance(values, (list, tuple, set)):
         return ()
     return tuple(sorted({str(value) for value in values if str(value).strip()}))
+
+
+def _criterion_independence(criterion: Criterion) -> str:
+    if criterion.evidence_required:
+        return "independent_external"
+    verification = criterion.verification
+    if verification is None:
+        return "unproven"
+    if verification.type is VerificationType.MANUAL:
+        return "unproven"
+    if verification.type is VerificationType.COMMAND:
+        command = str(verification.command or "").casefold()
+        if any(token in command for token in ("hidden", "acceptance", "release")):
+            return "trusted_acceptance"
+    return "declared"
 
 
 def _deduplicate_criteria(criteria: tuple[Criterion, ...]) -> tuple[Criterion, ...]:

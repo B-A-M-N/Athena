@@ -18,6 +18,9 @@ authorize, invoke providers, or execute processes.
   any semantic identity difference is a typed conflict, never silent reuse.
 - Shared async/blocking helpers belong below state, not in execution-specific modules.
 - Schema changes require forward/backward compatibility review and migration evidence.
+- Session and transcript reconstruction mutations that belong to one durable
+  boundary are committed in one state transaction; causal orchestration does
+  not split them into separately recoverable authorities.
 
 ## Work Guidance
 

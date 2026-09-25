@@ -49,6 +49,36 @@ def test_planner_keeps_impacted_tests_as_project_resources():
 
     assert plan.impacted_tests == ("tests/test_app.py",)
     assert plan.index_revision == "idx-1"
+    assert plan.pre_change_revision == "idx-1"
+    assert plan.objective_obligations == ()
+
+
+def test_planner_records_required_objective_obligations_and_uncovered_proof():
+    from athena.protocol.tasks import Criterion, TaskSpec, VerificationSpec, VerificationType
+
+    criterion = Criterion(
+        id="behavior",
+        description="requested parser edge case remains supported",
+        verification=VerificationSpec(type=VerificationType.MANUAL),
+    )
+    plan = VerificationPlanner().plan(
+        TaskSpec(id="task", objective="repair parser", acceptance_criteria=(criterion,)),
+        {"commands": {"python": ("python -m pytest",)}},
+        changed_resources=("src/parser.py",),
+        impact={"affected_tests": ["tests/test_parser.py"], "index_revision": "idx-1"},
+    )
+
+    assert plan.objective_obligations == (
+        {
+            "obligation_id": "behavior",
+            "description": "requested parser edge case remains supported",
+            "required": True,
+            "proof_ids": ["behavior"],
+            "independence": "unproven",
+            "supporting_project_tests": ["tests/test_parser.py"],
+        },
+    )
+    assert plan.uncovered_obligations == ("behavior",)
 
 
 def test_profiler_does_not_turn_installed_tools_into_acceptance_gates_without_tests(tmp_path):
@@ -63,3 +93,38 @@ def test_profiler_does_not_turn_installed_tools_into_acceptance_gates_without_te
 
     assert plan.criteria == ()
     assert profile.commands == {"python": ("python",)}
+
+
+def test_python_profile_prefers_dependency_free_fixture_runner(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "tests" / "run_parser_tests.py").write_text("print('ok')\n", encoding="utf-8")
+
+    from athena.project.profile import ProjectInspector
+
+    profile = ProjectInspector().inspect(str(tmp_path))
+    assert profile.commands == {
+        "python": (
+            "python tests/run_parser_tests.py",
+            "python -m compileall -q src tests",
+        )
+    }
+    plan = VerificationPlanner().plan(
+        TaskSpec(id="task", objective="change source"), profile
+    )
+    assert set(plan.criterion_categories.values()) == {"test", "build"}
+
+
+def test_python_test_profile_includes_compile_probe(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_app.py").write_text("def test_x(): pass\n", encoding="utf-8")
+
+    from athena.project.profile import ProjectInspector
+
+    profile = ProjectInspector().inspect(str(tmp_path))
+    assert profile.commands == {
+        "python": ("python -m pytest", "python -m compileall -q src tests")
+    }

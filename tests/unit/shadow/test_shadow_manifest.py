@@ -88,6 +88,76 @@ async def test_shadow_branch_metadata_survives_engine_restart(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_waiting_approval_continuation_survives_engine_restart(tmp_path):
+    from pathlib import Path as _Path
+
+    from athena.protocol.capabilities import CapabilityRequest, CapabilityRequestOrigin
+    from athena.protocol.continuations import SuspendedCall
+    from athena.protocol.policy import ApprovalScope, PolicyDecision, PolicyVerdict
+    from athena.protocol.tasks import WorkspaceSpec
+
+    base = tmp_path / "base"
+    state = tmp_path / "runtime"
+    roots = state / "shadows"
+    base.mkdir()
+    workspace = WorkspaceSpec(id="base", root=str(base))
+    class _SuspendingDispatcher:
+        async def dispatch(self, *_args, **_kwargs):
+            request = CapabilityRequest(
+                capability_id="fs",
+                arguments={"operation": "write", "path": "wait.txt", "content": "ok"},
+                task_id="task-wait",
+                call_id="call-wait",
+                origin=CapabilityRequestOrigin.TRUSTED_ORCHESTRATION,
+                metadata={
+                    "shadow_branch_id": str(_args[0].metadata["shadow_branch_id"]),
+                    "shadow_operation_index": 0,
+                },
+            )
+            return SuspendedCall(
+                "call-wait",
+                request,
+                PolicyDecision(
+                    PolicyVerdict.ASK,
+                    "operator approval",
+                    approval_scope_options=(ApprovalScope.CALL,),
+                ),
+                approval_id="apr-wait",
+            )
+
+    engine = ShadowEngine(
+        dispatcher=_SuspendingDispatcher(),
+        roots_parent=str(roots),
+        state_root=str(state),
+    )
+    branch = await engine.open_branch(
+        task_id="task-wait",
+        base_workspace=workspace,
+        proposal=[
+            {
+                "capability_id": "fs",
+                "arguments": {"operation": "write", "path": "wait.txt", "content": "ok"},
+            }
+        ],
+        profile="supervised",
+    )
+    branch = await engine.execute_branch(branch, profile="supervised")
+    assert branch.status == BranchStatus.WAITING_APPROVAL
+
+    restored = ShadowEngine(
+        dispatcher=_SuspendingDispatcher(),
+        roots_parent=str(roots),
+        state_root=str(state),
+    )
+    loaded = restored.get_branch(branch.id)
+    assert loaded is not None
+    assert loaded.status == BranchStatus.WAITING_APPROVAL
+    assert loaded.approval_continuation["approval_id"] == "apr-wait"
+    assert loaded.approval_continuation["request"]["call_id"] == "call-wait"
+    assert _Path(loaded.shadow_workspace.root).is_dir()
+
+
+@pytest.mark.asyncio
 async def test_missing_shadow_workspace_requires_recovery(tmp_path):
     base = tmp_path / "base"
     state = tmp_path / "runtime"

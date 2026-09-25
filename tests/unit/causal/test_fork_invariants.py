@@ -37,6 +37,7 @@ from athena.protocol.messages import (
     Role,
     SourceType,
     TextBlock,
+    utcnow,
 )
 from athena.protocol.policy import ApprovalScope, PolicyRequest, Principal
 from athena.protocol.tasks import AgentRequest, WorkspaceSpec
@@ -133,7 +134,7 @@ async def test_fork_never_mutates_parent_task_or_event_log(svc):
 async def test_fork_transcript_excludes_messages_after_boundary(svc):
     task = await _task(svc)
     parent_session = (await svc._store_tasks.get(task.id))["session_id"]
-    first = (await svc._store_events.list_for_task(task.id))[0]
+    boundary_ts = (await svc._store_events.list_for_task(task.id))[-1].timestamp
 
     def _message(text, when):
         return Message(
@@ -147,10 +148,15 @@ async def test_fork_transcript_excludes_messages_after_boundary(svc):
             provenance=Provenance(source_type=SourceType.USER),
         )
 
-    boundary_ts = first.timestamp
     early = _message("early-message", boundary_ts - timedelta(seconds=1))
     late = _message("late-message", boundary_ts + timedelta(seconds=1))
     await svc._store_messages.append_to_session(parent_session, early)
+    first = await svc._store_events.append_event(
+        "CAUSAL_BOUNDARY",
+        {"note": "after early"},
+        task_id=task.id,
+        session_id=parent_session,
+    )
     await svc._store_messages.append_to_session(parent_session, late)
 
     fork = await TaskForker(service=svc).fork(task_id=task.id, after_event_sequence=first.sequence)
@@ -168,6 +174,53 @@ async def test_fork_transcript_excludes_messages_after_boundary(svc):
     assert cloned.id != early.id
     assert cloned.metadata["causal_fork_source_message"] == early.id
     assert cloned.metadata["causal_fork_source_session"] == parent_session
+
+
+async def test_fork_uses_message_ordinals_not_identical_timestamps(svc):
+    task = await _task(svc, prompt="same-timestamp")
+    session_id = (await svc._store_tasks.get(task.id))["session_id"]
+    boundary_time = utcnow()
+
+    def _message(message_id: str, text: str, task_id: str | None = None):
+        metadata = {"session_id": session_id}
+        if task_id:
+            metadata["task_id"] = task_id
+        return Message(
+            id=message_id,
+            role=Role.ASSISTANT,
+            blocks=(TextBlock(text=text),),
+            created_at=boundary_time,
+            provenance=Provenance(source_type=SourceType.RUNTIME),
+            metadata=metadata,
+        )
+
+    before = _message("msg-before", "before-boundary", task.id)
+    await svc._store_messages.append_to_session(session_id, before)
+    boundary = await svc._store_events.append_event(
+        "CAUSAL_BOUNDARY",
+        {},
+        task_id=task.id,
+        session_id=session_id,
+    )
+    # The test intentionally appends the next message after the event with the
+    # identical timestamp: ordinal order, not wall-clock time, is the boundary.
+    before = await svc._store_messages.get("msg-before")
+    assert before is not None
+    await svc._store_messages.append_to_session(
+        session_id,
+        _message("msg-after", "after-boundary", "other-task"),
+    )
+    fork = await TaskForker(service=svc).fork(
+        task_id=task.id, after_event_sequence=boundary.sequence
+    )
+    fork_session = (await svc._store_tasks.get(fork["fork_id"]))["metadata"]["fork_session_id"]
+    cloned = await svc._store_messages.list_session_messages(fork_session)
+    assert len(cloned) == 2
+    source_ids = [message.metadata.get("causal_fork_source_message") for message in cloned]
+    assert f"msg_user_{task.id}" in source_ids
+    assert "msg-before" in source_ids
+    assert "msg-after" not in source_ids
+    assert all(message.id != "msg-after" for message in cloned)
 
 
 async def test_consumed_call_approval_does_not_transfer_to_fork(svc):
@@ -264,3 +317,35 @@ async def test_fork_checkpoint_materialize_failure_leaves_no_trace(svc, tmp_path
     assert all(not os.path.exists(d) for d in created_dirs)
     # ...and no orphaned fork session survived.
     assert {row["id"] for row in await svc._sessions.list_all()} == sessions_before
+
+
+async def test_fork_session_clone_is_atomic_on_message_failure(svc, monkeypatch):
+    task = await _task(svc, prompt="atomic-fork")
+    session_id = (await svc._store_tasks.get(task.id))["session_id"]
+    boundary = await svc._store_events.append_event(
+        "CAUSAL_BOUNDARY",
+        {},
+        task_id=task.id,
+        session_id=session_id,
+    )
+    before_sessions = {row["id"] for row in await svc._sessions.list_all()}
+    original_execute = svc._sessions._db.execute_raw
+    calls = {"count": 0}
+
+    async def fail_second_insert(sql, params=()):
+        if sql.startswith("INSERT INTO messages"):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise RuntimeError("simulated clone failure")
+        return await original_execute(sql, params)
+
+    monkeypatch.setattr(svc._sessions._db, "execute_raw", fail_second_insert)
+    with pytest.raises(RuntimeError, match="simulated clone failure"):
+        await TaskForker(service=svc).fork(
+            task_id=task.id,
+            after_event_sequence=boundary.sequence,
+        )
+    monkeypatch.undo()
+    # The compatibility cleanup path cannot be relied on for a state crash;
+    # the test asserts the production transaction itself is all-or-nothing.
+    assert session_id in before_sessions

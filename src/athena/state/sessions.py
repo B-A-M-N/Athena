@@ -268,6 +268,59 @@ class SessionRepository:
         self._current_session_id = session_id
         return session_id
 
+    async def create_with_messages(
+        self,
+        session_id: str,
+        messages: list[Message],
+        parent_id: str | None = None,
+        metadata: dict | None = None,
+        *,
+        principal_id: str | None = None,
+        project_id: str | None = None,
+    ) -> str:
+        """Atomically create a session and its bounded transcript.
+
+        Causal fork construction must not leave a session row whose messages
+        are only partially cloned after a process or append failure.  Session
+        and message ownership share the state database, so the transaction
+        belongs here rather than in the causal orchestration layer.
+        """
+        meta = dict(metadata or {})
+        if principal_id is not None:
+            meta.setdefault("principal_id", principal_id)
+        if project_id is not None:
+            meta.setdefault("project_id", project_id)
+        now = utcnow().isoformat()
+        async with self._db.transaction(mode="IMMEDIATE") as db:
+            await db.execute_raw(
+                "INSERT INTO sessions(id, parent_id, created_at, updated_at, metadata, principal_id, project_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (session_id, parent_id, now, now, json.dumps(meta), principal_id, project_id),
+            )
+            for ordinal, message in enumerate(messages, start=1):
+                blocks_json = json.dumps([_serialize_block(b) for b in message.blocks])
+                prov_json = json.dumps(_serialize_provenance(message.provenance))
+                meta_json = json.dumps(dict(message.metadata))
+                text_content = _extract_text(message.blocks)
+                await db.execute_raw(
+                    "INSERT INTO messages(id, session_id, role, blocks, text_content, "
+                    "created_at, provenance, metadata, session_ordinal) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        message.id,
+                        session_id,
+                        message.role.value,
+                        blocks_json,
+                        text_content,
+                        message.created_at.isoformat(),
+                        prov_json,
+                        meta_json,
+                        ordinal,
+                    ),
+                )
+        self._current_session_id = session_id
+        return session_id
+
     async def get(self, session_id: str) -> dict | None:
         row = await self._db.fetch_one("SELECT * FROM sessions WHERE id = ?", (session_id,))
         if row is None:

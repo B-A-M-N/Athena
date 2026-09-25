@@ -46,20 +46,29 @@ class MessageStore:
         prov_json = json.dumps(_serialize_provenance(message.provenance))
         meta_json = json.dumps(dict(message.metadata))
         text_content = _extract_text(message.blocks)
-        await self._db.execute(
-            "INSERT INTO messages(id, session_id, role, blocks, text_content, "
-            "created_at, provenance, metadata) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                message.id,
-                session_id,
-                message.role.value,
-                blocks_json,
-                text_content,
-                message.created_at.isoformat(),
-                prov_json,
-                meta_json,
-            ),
-        )
+        async with self._db.transaction(mode="IMMEDIATE") as db:
+            row = await db.fetch_one_raw(
+                "SELECT COALESCE(MAX(session_ordinal), 0) + 1 AS ordinal "
+                "FROM messages WHERE session_id = ?",
+                (session_id,),
+            )
+            ordinal = int((row or {}).get("ordinal") or 1)
+            await db.execute_raw(
+                "INSERT INTO messages(id, session_id, role, blocks, text_content, "
+                "created_at, provenance, metadata, session_ordinal) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    message.id,
+                    session_id,
+                    message.role.value,
+                    blocks_json,
+                    text_content,
+                    message.created_at.isoformat(),
+                    prov_json,
+                    meta_json,
+                    ordinal,
+                ),
+            )
 
     async def append_idempotent(self, message: Message) -> bool:
         """Append one durable message, returning whether this call inserted it.
@@ -279,6 +288,25 @@ class MessageStore:
         )
         return int((row or {}).get("n") or 0)
 
+    async def session_message_watermark(self, session_id: str) -> int:
+        row = await self._db.fetch_one(
+            "SELECT COALESCE(MAX(session_ordinal), 0) AS ordinal FROM messages "
+            "WHERE session_id = ?",
+            (session_id,),
+        )
+        return int((row or {}).get("ordinal") or 0)
+
+    async def list_session_messages_through_ordinal(
+        self, session_id: str, watermark: int
+    ) -> list[Message]:
+        rows = await self._db.fetch_all(
+            "SELECT * FROM messages WHERE session_id = ? "
+            "AND COALESCE(session_ordinal, 0) <= ? "
+            "ORDER BY session_ordinal ASC, rowid ASC",
+            (session_id, max(0, int(watermark))),
+        )
+        return [_row_to_message(row) for row in rows]
+
     async def search(
         self,
         query: str,
@@ -483,13 +511,14 @@ def _row_to_message(row: dict | Any) -> Message:
         else Provenance(source_type=SourceType.RUNTIME)
     )
     meta = json.loads(row["metadata"]) if row.get("metadata") else {}
+    ordinal = int(row.get("session_ordinal") or 0) or None
     return Message(
         id=row["id"],
         role=Role(row["role"]),
         blocks=blocks,
         created_at=datetime.fromisoformat(row["created_at"]),
         provenance=prov,
-        metadata=meta,
+        metadata={**meta, "session_ordinal": ordinal} if ordinal is not None else meta,
     )
 
 
