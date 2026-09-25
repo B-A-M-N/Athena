@@ -28,6 +28,11 @@ from pathlib import Path
 from typing import Any
 
 from athena.protocol.continuations import SuspendedCall
+from athena.execution.environment_passport import (
+    EnvironmentPassport,
+    build_environment_passport,
+    environment_mounts,
+)
 from athena.shadow.persistence import (
     branch_record as _branch_record,
     commit_plan_digest as _commit_plan_digest,
@@ -40,6 +45,7 @@ from athena.shadow.persistence import (
     workspace_from_record as _workspace_from_record,
     environment_record as _environment_record,
 )
+from athena.shadow.approval import BranchApprovalMechanism
 from athena.shadow.commit_mechanisms import (
     apply_commit_plan,
     build_commit_plan,
@@ -56,7 +62,7 @@ from athena.protocol.capabilities import (
 )
 from athena.protocol.ids import new_id
 from athena.protocol.messages import utcnow
-from athena.protocol.tasks import MutationMode, NetworkPolicy, WorkspaceSpec
+from athena.protocol.tasks import MutationMode, NetworkPolicy, PathRule, WorkspaceSpec
 from athena.workspace_manifest import (
     content_manifest,
     copy_ignore,
@@ -102,6 +108,8 @@ class BranchStatus:
     VERIFIED = "VERIFIED"  # criteria passed in shadow
     COMMITTING = "COMMITTING"  # real-workspace mutation is in flight
     FAILED = "FAILED"  # verification failed / execution error
+    ENVIRONMENT_UNAVAILABLE = "ENVIRONMENT_UNAVAILABLE"
+    WAITING_APPROVAL = "WAITING_APPROVAL"
     CONFLICTED = "CONFLICTED"  # real workspace drifted; candidate retained
     COMMITTED = "COMMITTED"
     DISCARDED = "DISCARDED"
@@ -144,6 +152,10 @@ class ShadowBranch:
     checkpoint_id: str | None = None
     policy_profile: str | None = None
     created_at: str = field(default_factory=lambda: utcnow().isoformat())
+    environment_passport: EnvironmentPassport | None = None
+    environment_remediation: str = ""
+    source_generation: str = ""
+    approval_continuation: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -170,6 +182,7 @@ class ShadowEngine:
         )
         self._state_root = Path(state_root or self._roots_parent)
         self._branch_state = self._state_root / "branches.json"
+        self._branch_approval = BranchApprovalMechanism(self)
         self._load_branches()
 
     def bind(self, dispatcher) -> None:
@@ -179,6 +192,13 @@ class ShadowEngine:
 
     def bind_service(self, service) -> None:
         self._service = service
+        environment = getattr(service, "_verification_environment", None)
+        if environment is not None:
+            self._verification_environment = environment
+
+    def bind_verification_environment(self, environment) -> None:
+        """Bind trusted host-selected read-only dependency/toolchain evidence."""
+        self._verification_environment = environment
 
     def get_branch(self, branch_id: str) -> ShadowBranch | None:
         """Return an in-process branch by ID for status/control operations."""
@@ -245,10 +265,16 @@ class ShadowEngine:
     ) -> WorkspaceSpec:
         """Build the child workspace contract for a shadow branch."""
         root = os.path.join(self._roots_parent, branch_id)
+        readable = _rebase_rules(base.readable, base.root, root)
+        environment = getattr(self, "_verification_environment", None)
+        readable = readable + tuple(
+            PathRule(path=mount, allow=True)
+            for mount in environment_mounts(environment)
+        )
         return WorkspaceSpec(
             id=f"{base.id}-shadow-{branch_id[-6:]}",
             root=root,
-            readable=_rebase_rules(base.readable, base.root, root),
+            readable=readable,
             writable=_rebase_rules(base.writable, base.root, root),
             # A copied directory is not an isolation boundary.  The branch
             # therefore requests the sandbox backend and denies outbound
@@ -324,6 +350,17 @@ class ShadowEngine:
         base_manifest = dict(worker_result.get("base_manifest") or {})
         base_preimages = dict(worker_result.get("base_preimages") or {})
         shadow_ws = self._workspace_for_branch(base_workspace, bid)
+        source_generation = str(worker_result.get("source_generation") or "")
+        passport = build_environment_passport(
+            shadow_ws,
+            candidate_id=bid,
+            snapshot_generation=source_generation,
+            verification_environment=getattr(self, "_verification_environment", None),
+            git_metadata_required=any(
+                str(item.get("capability_id") or "").casefold().startswith("git")
+                for item in proposal
+            ),
+        )
         branch = ShadowBranch(
             id=bid,
             task_id=task_id,
@@ -332,6 +369,9 @@ class ShadowEngine:
             policy_profile=profile,
             base_manifest=base_manifest,
             base_preimages=base_preimages,
+            environment_passport=passport,
+            environment_remediation=passport.remediation,
+            source_generation=source_generation,
         )
         branch.proposal = proposal
         self._branches[bid] = branch
@@ -358,6 +398,16 @@ class ShadowEngine:
         # boundary.
         if profile is not None:
             branch.policy_profile = profile
+        if branch.environment_passport is None or not branch.environment_passport.available:
+            branch.status = BranchStatus.ENVIRONMENT_UNAVAILABLE
+            branch.environment_remediation = (
+                branch.environment_remediation
+                or (branch.environment_passport.remediation if branch.environment_passport else "")
+                or "prepare candidate toolchain and locked dependencies"
+            )
+            branch.error = "ENVIRONMENT_UNAVAILABLE: " + branch.environment_remediation
+            self._persist_branches()
+            return branch
         branch.status = BranchStatus.EXECUTING
         self._persist_branches()
         try:
@@ -369,23 +419,26 @@ class ShadowEngine:
                     task_id=branch.task_id,
                     call_id=new_id("call"),
                     origin=CapabilityRequestOrigin.TRUSTED_ORCHESTRATION,
+                    metadata={
+                        "shadow_branch_id": branch.id,
+                        "shadow_operation_index": i,
+                        "shadow_remaining_operations": [
+                            dict(item) for item in branch.proposal[i + 1 :]
+                        ],
+                    },
                 )
                 result = await self._dispatcher.dispatch(
                     req, workspace=branch.shadow_workspace, profile=profile
                 )
                 if isinstance(result, SuspendedCall):
-                    # A suspended call inside the shadow means policy wanted
-                    # a human decision. Auto-approval would be unsafe: the
-                    # "shadow" is filesystem isolation, NOT execution
-                    # isolation (spawned processes see the host). Fail the
-                    # branch honestly instead of granting silently.
-                    branch.error = (
-                        f"op {i} ({op['capability_id']}) requires approval; "
-                        "shadow branches do not auto-approve because shadow "
-                        "isolation is filesystem-level, not execution-level"
-                    )
                     branch.rejected_requests.append(result.request)
-                    branch.status = BranchStatus.FAILED
+                    branch.approval_continuation = await self._branch_approval.continuation(
+                        branch, result, i
+                    )
+                    branch.error = (
+                        f"WAITING_APPROVAL: op {i} ({op['capability_id']})"
+                    )
+                    branch.status = BranchStatus.WAITING_APPROVAL
                     self._persist_branches()
                     return branch
                 if isinstance(result, Exception):
@@ -403,6 +456,18 @@ class ShadowEngine:
             branch.status = BranchStatus.FAILED
             self._persist_branches()
         return branch
+
+    async def resolve_branch_approval(
+        self,
+        branch: ShadowBranch,
+        approval_id: str,
+        *,
+        granted: bool,
+    ) -> dict[str, Any]:
+        """Delegate exact parked branch approval to the subordinate mechanism."""
+        return await self._branch_approval.resolve(
+            branch, approval_id, granted=granted
+        )
 
     async def record_verification(
         self,
@@ -466,6 +531,11 @@ class ShadowEngine:
                     branch.policy_profile,
                 ),
                 "project_environment": environment,
+                "environment_passport": (
+                    branch.environment_passport.to_record()
+                    if branch.environment_passport
+                    else None
+                ),
                 "changed_resources": changed_resources,
                 "verification_plan_id": str(
                     (verification_plan or {}).get("plan_id") or f"branch:{branch.id}"
@@ -479,6 +549,13 @@ class ShadowEngine:
                     (verification_plan or {}).get("required_strength") or "standard"
                 ),
                 "verification_rationale": list((verification_plan or {}).get("rationale") or []),
+                "objective_obligations": list(
+                    (verification_plan or {}).get("objective_obligations") or []
+                ),
+                "uncovered_obligations": list(
+                    (verification_plan or {}).get("uncovered_obligations") or []
+                ),
+                "pre_change_revision": (verification_plan or {}).get("pre_change_revision"),
                 "evidence_ids": [],
                 "verification_started_at": branch.verification_started_at,
                 "verification_completed_at": utcnow().isoformat(),
@@ -1004,6 +1081,18 @@ class ShadowEngine:
                     shadow_workspace=_workspace_from_record(record["shadow_workspace"]),
                     proposal=[dict(item) for item in record.get("proposal") or ()],
                     status=status,
+                    environment_passport=(
+                        EnvironmentPassport.from_record(record["environment_passport"])
+                        if record.get("environment_passport")
+                        else None
+                    ),
+                    environment_remediation=str(record.get("environment_remediation") or ""),
+                    source_generation=str(record.get("source_generation") or ""),
+                    approval_continuation=(
+                        dict(record["approval_continuation"])
+                        if record.get("approval_continuation")
+                        else None
+                    ),
                     verification=[dict(item) for item in record.get("verification") or ()],
                     verification_started_at=record.get("verification_started_at"),
                     unsupported_resources=[

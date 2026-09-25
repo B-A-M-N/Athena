@@ -203,6 +203,16 @@ def branch_record(branch: ShadowBranch) -> dict:
         "mutations": branch.mutations,
         "base_manifest": branch.base_manifest,
         "base_preimages": branch.base_preimages,
+        "source_generation": branch.source_generation,
+        "approval_continuation": (
+            dict(branch.approval_continuation)
+            if branch.approval_continuation
+            else None
+        ),
+        "environment_passport": (
+            branch.environment_passport.to_record() if branch.environment_passport else None
+        ),
+        "environment_remediation": branch.environment_remediation,
         "error": branch.error,
         "commit_plan": branch.commit_plan,
         "commit_outcome": branch.commit_outcome,

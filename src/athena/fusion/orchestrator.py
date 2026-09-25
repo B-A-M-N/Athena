@@ -298,6 +298,26 @@ class FusionOrchestrator:
         result.branch_id = branch.id
 
         branch = await self.shadow.execute_branch(branch, profile=profile)
+        if branch.status == "ENVIRONMENT_UNAVAILABLE":
+            result.status = "ENVIRONMENT_UNAVAILABLE"
+            result.error = branch.error
+            result.failure_record = {
+                "kind": "environment_unavailable",
+                "remediation": branch.environment_remediation,
+                "environment_passport": (
+                    branch.environment_passport.to_record()
+                    if branch.environment_passport
+                    else None
+                ),
+            }
+            result.elapsed_ms = round((time.monotonic() - started) * 1000, 3)
+            await self._close_experiment_checkpoint(
+                ckpt_id,
+                task_owner=checkpoint_owner,
+                branch_owner=branch_checkpoint_owner,
+                state="ENVIRONMENT_UNAVAILABLE",
+            )
+            return result
         if branch.status == "FAILED":
             result.status = "FAILED"
             result.error = branch.error
@@ -514,6 +534,31 @@ class FusionOrchestrator:
             parallel=parallel,
             max_parallel=max_parallel,
         )
+
+    async def compare_experiments(
+        self,
+        *,
+        task_id: str,
+        experiments: list[dict[str, Any]],
+        invariants: list[dict] | None = None,
+        profile: str | None = None,
+        parallel: bool = False,
+        max_parallel: int = 2,
+    ) -> dict[str, Any]:
+        """Plan materially different alternatives before allocating branches."""
+        if not 2 <= len(experiments) <= 8:
+            raise ValueError("experiment comparison requires two to eight alternatives")
+        plan = ComparisonLifecycle.plan_experiments(experiments)
+        result = await ComparisonLifecycle(self).compare(
+            task_id=task_id,
+            proposals=[item["proposal"] for item in plan],
+            invariants=invariants,
+            profile=profile,
+            parallel=parallel,
+            max_parallel=max_parallel,
+            experiment_plan=plan,
+        )
+        return result
 
     async def select_candidate(self, comparison_id: str, branch_id: str) -> dict:
         """Select one verified candidate and discard verified losers."""

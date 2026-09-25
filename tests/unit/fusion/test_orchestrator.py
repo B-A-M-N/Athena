@@ -14,6 +14,8 @@ from dataclasses import replace as dc_replace
 from athena.fusion import FusionOrchestrator
 from athena.protocol.tasks import AgentRequest, AutonomyLevel
 from athena.service.service import AthenaService
+from athena.synthesis.oracle_receipts import OracleOrigin
+from athena.verification.certificate import VerificationCertificate
 
 
 @pytest.fixture
@@ -467,6 +469,35 @@ async def test_composed_generated_capability_speculative_reality_and_provenance(
     )
     assert generated["admitted"] is True
     generated_id = generated["capability_id"]
+    generated_cap = svc._synthesis.synthetic_for(generated_id)
+    oracle_case = {
+        "args": {"variant": "one"},
+        "expect_output_contains": "ready",
+    }
+    certificate = VerificationCertificate.issue(
+        {
+            "passed": True,
+            "capability_family": generated_cap.family_id,
+            "capability_revision": generated_cap.revision,
+            "code_hash": svc._synthesis._code_hash_after_static_validation(generated_cap.code),
+            "input_schema_hash": __import__("hashlib").sha256(
+                json.dumps(generated_cap.input_schema, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+            "result_digest": __import__("hashlib").sha256(
+                json.dumps({"value": "ready\n"}, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+            "source_origin": OracleOrigin.TRUSTED_REPOSITORY_TEST.value,
+            "source_id": "tests/unit/fusion/test_orchestrator.py::branch_reader",
+            "source_revision": "test-revision",
+        }
+    )
+    svc._synthesis.record_verified_oracle_receipt(
+        generated_cap,
+        oracle_case,
+        {"value": "ready\n"},
+        certificate,
+    )
+    assert generated_cap.validation["semantic_verification"]["status"] == "verified"
     call_ids = []
     for index, (session_id, variant) in enumerate(
         (

@@ -42,6 +42,7 @@ class ComparisonRecord:
     lifecycle: str = "COMPARING"  # COMPARING | SELECTED | DISCARDED
     created_at: str = field(default_factory=lambda: utcnow().isoformat())
     selected_at: str | None = None
+    selection_recommendation: str = "kernel_decision_required"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -71,6 +72,9 @@ class ComparisonRecord:
             lifecycle=str(raw.get("lifecycle") or "COMPARING"),
             created_at=str(raw.get("created_at") or utcnow().isoformat()),
             selected_at=raw.get("selected_at"),
+            selection_recommendation=str(
+                raw.get("selection_recommendation") or "kernel_decision_required"
+            ),
         )
 
 
@@ -91,6 +95,7 @@ class CandidateSelectionStore:
         verified_branch_ids: list[str] | None = None,
         verification_certificates: dict[str, dict] | None = None,
         comparative_evidence: dict[str, dict] | None = None,
+        selection_recommendation: str = "kernel_decision_required",
     ) -> ComparisonRecord:
         verified = list(verified_branch_ids or ())
         if not verified:
@@ -107,6 +112,7 @@ class CandidateSelectionStore:
             candidate_branch_ids=verified,
             verification_certificates=dict(verification_certificates or {}),
             comparative_evidence=dict(comparative_evidence or {}),
+            selection_recommendation=selection_recommendation,
         )
         self._records[record.comparison_id] = record
         self._persist()

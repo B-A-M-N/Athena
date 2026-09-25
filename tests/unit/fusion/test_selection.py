@@ -82,3 +82,16 @@ def test_invalid_branch_rejected(tmp_path):
         store.select(record.comparison_id, "y")
     with pytest.raises(ValueError, match="not a verified candidate"):
         store.select(record.comparison_id, "z")
+
+
+def test_comparison_recommendation_survives_restart(tmp_path):
+    store = CandidateSelectionStore(str(tmp_path))
+    record = store.create(
+        task_id="task-recommendation",
+        candidate_branch_ids=["a"],
+        verified_branch_ids=["a"],
+        selection_recommendation="trusted_acceptance_then_unmet_requirements",
+    )
+    restored = CandidateSelectionStore(str(tmp_path)).get(record.comparison_id)
+    assert restored is not None
+    assert restored.selection_recommendation == "trusted_acceptance_then_unmet_requirements"
