@@ -80,6 +80,10 @@ class RunFinalizer:
         self._k = kernel
 
     async def _finalize(self, task, state, status: TaskStatus, reason: str) -> TaskResult:
+        await self._emit_model_escalation_outcome(task, state, status)
+        verify_graph = getattr(self._k, "_verify_work_graph_on_complete", None)
+        if verify_graph is not None:
+            await verify_graph(task, state, status)
         if self._k._reality_coordinator is not None:
             cleanup_status = await self._k._reality_coordinator.discard_incomplete(task.id, status)
             if cleanup_status is TaskStatus.RECOVERY_REQUIRED:
@@ -100,10 +104,18 @@ class RunFinalizer:
         )
 
     async def _finalize_decision(self, task, state, decision: TerminationDecision) -> TaskResult:
+        await self._emit_model_escalation_outcome(
+            task,
+            state,
+            decision.status or TaskStatus.FAILED,
+        )
         completion = None
         if self._k._reality_coordinator is not None:
             completion = await self._k._reality_coordinator.prepare_completion(task, decision)
             decision = completion.decision
+        verify_graph = getattr(self._k, "_verify_work_graph_on_complete", None)
+        if verify_graph is not None:
+            await verify_graph(task, state, decision.status or TaskStatus.FAILED)
         result = await self._k._lifecycle.finalize(
             task,
             decision=decision,
@@ -130,6 +142,23 @@ class RunFinalizer:
                     exc,
                 )
         return result
+
+    async def _emit_model_escalation_outcome(self, task, state, status) -> None:
+        if state.model_escalation is None or state.model_escalation_outcome_emitted:
+            return
+        successful_work = bool(state.work_evidence)
+        if status is TaskStatus.COMPLETE and successful_work:
+            outcome = "helped_observable_work"
+        elif status in {TaskStatus.FAILED, TaskStatus.PARTIAL, TaskStatus.RECOVERY_REQUIRED}:
+            outcome = "did_not_produce_accepted_work"
+        else:
+            outcome = "no_outcome_yet"
+        await self._k._emit(
+            "ModelEscalationOutcome",
+            {**state.model_escalation, "outcome": outcome, "status": status.value},
+            task,
+        )
+        state.model_escalation_outcome_emitted = True
 
     # ------------------------------------------------------------------ #
     # Persistence / event / misc helpers

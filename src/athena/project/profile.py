@@ -219,10 +219,20 @@ class ProjectInspector:
                 "manage.py",
             }
         ][:100]
+        dependency_free_runners = tuple(
+            sorted(
+                relative
+                for relative in relative_files
+                if relative.startswith("tests/")
+                and Path(relative).name.startswith("run_")
+                and Path(relative).name.endswith("_tests.py")
+            )
+        )
         commands, toolchain = self._commands(
             languages,
             systems,
             has_tests=bool(test_roots),
+            dependency_free_runners=dependency_free_runners,
         )
         git = self._git(root_path)
         environment = ProjectEnvironment(
@@ -366,12 +376,32 @@ class ProjectInspector:
 
     @classmethod
     def _commands(
-        cls, languages: set[str], systems: set[str], *, has_tests: bool = False
+        cls,
+        languages: set[str],
+        systems: set[str],
+        *,
+        has_tests: bool = False,
+        dependency_free_runners: tuple[str, ...] = (),
     ) -> tuple[dict[str, tuple[str, ...]], dict[str, str]]:
         commands: dict[str, tuple[str, ...]] = {}
         toolchain: dict[str, str] = {}
         candidates = {
-            "Python": ("python -m pytest",) if has_tests else ("python",),
+            # A test suite alone is not enough evidence for a multi-file
+            # candidate.  Keep the second probe project-derived and
+            # deterministic: it is a syntax/bytecode check, not a model-authored
+            # assertion or an acceptance command invented from the objective.
+            "Python": (
+                (
+                    *(f"python {runner}" for runner in dependency_free_runners),
+                    "python -m compileall -q src tests",
+                )
+                if has_tests and dependency_free_runners
+                else (
+                    ("python -m pytest", "python -m compileall -q src tests")
+                    if has_tests
+                    else ("python",)
+                )
+            ),
             "JavaScript": ("npm test",) if has_tests else ("node",),
             "TypeScript": ("npm test",) if has_tests else ("node",),
             "Go": ("go test ./...",) if has_tests else ("go",),

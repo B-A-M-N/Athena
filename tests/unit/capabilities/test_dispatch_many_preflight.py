@@ -87,6 +87,8 @@ def test_preflight_aborts_batch_on_unrepairable_call():
     assert result.status == CapabilityResultStatus.FAILED
     assert "batch_preflight_failed" in result.error
     assert "files.write" in result.error  # names the bad call
+    assert "files.write" in result.output  # actionable on the next model turn
+    assert result.metadata["preflight_issues"]
     assert all(e.invocations == [] for e in execs)  # NOTHING executed
 
 

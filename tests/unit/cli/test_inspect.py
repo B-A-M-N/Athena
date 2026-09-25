@@ -209,3 +209,48 @@ async def test_inspect_does_not_hide_provider_recovery_read_failure(capsys):
     assert code == 2
     assert "provider outcome recovery is unavailable" in captured.err
     assert "liability state is not certified" in captured.out
+
+
+@pytest.mark.asyncio
+async def test_inspect_renders_compact_capability_decision_view(capsys):
+    events = [
+        _Ev(
+            "CapabilityDecision",
+            {
+                "route": "affordance_gap",
+                "decisions": [
+                    {
+                        "capability_id": "parser.ast.compare",
+                        "disposition": "missing",
+                        "reason": "inspection repeatedly needed deterministic AST comparison",
+                        "evidence": ["preflight:unknown_capability"],
+                    },
+                    {
+                        "capability_id": "unrelated.skill",
+                        "disposition": "skipped",
+                        "reason": "no observed requirement matched this capability",
+                    },
+                ],
+                "gaps": [
+                    {
+                        "required_capability": "parser.ast.compare",
+                        "reason": "inspection repeatedly needed deterministic AST comparison",
+                    }
+                ],
+            },
+            id="evt-decision",
+            sequence=1,
+        )
+    ]
+    code = await run_inspect(_Service(_Task(), events), "task-1")
+    output = capsys.readouterr().out
+
+    assert code == 0
+    assert "Capability decisions" in output
+    assert "parser.ast.compare: Missing" in output
+    assert "unrelated.skill: skipped" in output
+    assert "preflight:unknown_capability" not in output
+
+    code = await run_inspect(_Service(_Task(), events), "task-1", verbose=True)
+    output = capsys.readouterr().out
+    assert "preflight:unknown_capability" in output

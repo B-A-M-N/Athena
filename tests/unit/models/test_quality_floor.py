@@ -146,3 +146,34 @@ class TestEscalation:
     def test_no_state_no_escalation(self):
         policy = ModelPolicy()
         assert _escalated_quality_floor(policy, None) is policy
+
+    def test_repeated_capability_failure_escalates_without_malformed_calls(self):
+        from types import SimpleNamespace
+
+        from athena.protocol.context import SubstantiveStrain
+
+        state = SimpleNamespace(
+            tool_correction_counts={},
+            substantive_strain=SubstantiveStrain(repeated_failures=2),
+        )
+        policy = ModelPolicy()
+        raised = _escalated_quality_floor(policy, state)
+        assert raised is not policy
+        assert ModelQualityTier(raised.min_quality_tier).rank >= ModelQualityTier.STANDARD.rank
+
+    def test_unchanged_verification_prefers_new_observation_over_escalation(self):
+        from athena.protocol.context import SubstantiveStrain
+
+        strain = SubstantiveStrain(unchanged_verification_outcomes=1)
+        assert strain.preferred_correction() == "new_observation_or_test"
+
+    def test_elapsed_time_alone_never_escalates(self):
+        from types import SimpleNamespace
+
+        state = SimpleNamespace(
+            tool_correction_counts={},
+            substantive_strain=None,
+            elapsed_ms=86_400_000,
+        )
+        policy = ModelPolicy()
+        assert _escalated_quality_floor(policy, state) is policy

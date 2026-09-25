@@ -88,6 +88,49 @@ class FusionCapability:
                         },
                     },
                 },
+                "experiments": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": 8,
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "proposal",
+                            "differentiator",
+                            "target_requirements",
+                            "expected_diagnostic_value",
+                        ],
+                        "properties": {
+                            "proposal": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 100,
+                                "items": {
+                                    "type": "object",
+                                    "required": ["capability_id", "arguments"],
+                                    "properties": {
+                                        "capability_id": {"type": "string", "minLength": 1},
+                                        "arguments": {"type": "object"},
+                                    },
+                                    "additionalProperties": False,
+                                },
+                            },
+                            "differentiator": {"type": "string", "minLength": 1, "maxLength": 2000},
+                            "target_requirements": {
+                                "type": "array",
+                                "items": {"type": "string", "minLength": 1},
+                                "uniqueItems": True,
+                            },
+                            "expected_diagnostic_value": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 2000,
+                            },
+                            "estimated_verification_cost": {"type": "number", "minimum": 0},
+                        },
+                        "additionalProperties": False,
+                    },
+                },
                 "invariants": {
                     "type": "array",
                     "maxItems": 100,
@@ -106,7 +149,10 @@ class FusionCapability:
             },
             "oneOf": [
                 {"properties": {"operation": {"const": "run"}}, "required": ["proposal"]},
-                {"properties": {"operation": {"const": "compare"}}, "required": ["proposals"]},
+                {
+                    "properties": {"operation": {"const": "compare"}},
+                    "anyOf": [{"required": ["proposals"]}, {"required": ["experiments"]}],
+                },
                 {
                     "properties": {"operation": {"enum": ["status", "discard"]}},
                     "required": ["branch_id"],
@@ -178,6 +224,23 @@ class FusionCapability:
                     },
                 )
             if operation == "compare":
+                if args.get("experiments") is not None:
+                    experiments = [
+                        dict(item) for item in args.get("experiments") or ()
+                    ]
+                    outcome = await orchestrator.compare_experiments(
+                        task_id=task_id,
+                        experiments=experiments,
+                        invariants=[dict(item) for item in args.get("invariants") or ()],
+                        profile=args.get("profile"),
+                        parallel=bool(args.get("parallel", False)),
+                        max_parallel=int(args.get("max_parallel") or 2),
+                    )
+                    return _result(
+                        request,
+                        output=json.dumps(outcome),
+                        metadata={"operation": operation, "comparison_id": outcome.get("comparison_id")},
+                    )
                 proposals = [
                     [dict(step) for step in proposal] for proposal in args.get("proposals") or ()
                 ]

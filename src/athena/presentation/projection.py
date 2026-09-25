@@ -129,6 +129,18 @@ def _progress_label(payload: Mapping[str, Any]) -> tuple[str, float | None, bool
     return sanitize_terminal_text(message), None, determinate
 
 
+def _json_safe(value: Any, *, depth: int = 0) -> Any:
+    if depth > 5:
+        return sanitize_terminal_text(value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Mapping):
+        return {str(key): _json_safe(item, depth=depth + 1) for key, item in list(value.items())[:64]}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item, depth=depth + 1) for item in list(value)[:64]]
+    return sanitize_terminal_text(value)
+
+
 @dataclass
 class OperationNode:
     id: str
@@ -193,6 +205,9 @@ class ProjectionState:
     event_count: int = 0
     projection_revision: int = 0
     diagnostics: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=80))
+    capability_decisions: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=32))
+    work_graph_digest: str = ""
+    work_graph: dict[str, Any] = field(default_factory=dict)
     instruments: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=48))
     verification_checks: dict[str, dict[str, Any]] = field(default_factory=dict)
     verification_status: str = ""
@@ -672,6 +687,7 @@ class ProjectionState:
         self._reduce_capability_lifecycle(etype, payload)
         self._reduce_execution_stream(etype, payload)
         self._reduce_maintenance(etype, payload)
+        self._reduce_capability_decision(etype, payload)
         self._reduce_terminal_states(etype, payload)
         self._reduce_unrecognized(etype, payload)
 
@@ -908,6 +924,53 @@ class ProjectionState:
                     self.add_recent("!", f"{operation.label} failed")
                     if self.active_operation_id == operation.id:
                         self.active_operation_id = None
+
+    def _reduce_capability_decision(self, etype: str, payload: Mapping[str, Any]) -> None:
+        """Project canonical activation/milestone facts into bounded diagnostics."""
+        if etype == "CapabilityDecision":
+            for record in payload.get("decisions") or ():
+                if not isinstance(record, Mapping):
+                    continue
+                self.capability_decisions.append(
+                    {
+                        "capability_id": sanitize_terminal_text(
+                            record.get("capability_id") or "?"
+                        ),
+                        "disposition": sanitize_terminal_text(
+                            record.get("disposition") or "unknown"
+                        ),
+                        "reason": sanitize_terminal_text(record.get("reason") or ""),
+                        "evidence": [sanitize_terminal_text(item) for item in record.get("evidence") or ()][:16],
+                        "readiness": _json_safe(record.get("readiness") or {}),
+                        "policy_reason": sanitize_terminal_text(
+                            record.get("policy_reason") or ""
+                        ),
+                        "generated_tool_proof": _json_safe(record.get("generated_tool_proof") or {}),
+                        "outcome": sanitize_terminal_text(record.get("outcome") or ""),
+                    }
+                )
+            self.diagnostics.append(
+                {
+                    "kind": "capability_decisions",
+                    "title": "Capability decisions",
+                    "dismissible": True,
+                    "items": list(self.capability_decisions),
+                }
+            )
+        elif etype == "WorkGraphUpdated":
+            graph = payload.get("graph")
+            if isinstance(graph, Mapping):
+                self.work_graph = dict(graph)
+                self.work_graph_digest = sanitize_terminal_text(payload.get("digest") or "")
+            self.diagnostics.append(
+                {
+                    "kind": "work_graph",
+                    "title": "Work graph",
+                    "dismissible": True,
+                    "digest": self.work_graph_digest,
+                    "graph": self.work_graph,
+                }
+            )
 
     def _reduce_execution_stream(self, etype: str, payload: Mapping[str, Any]) -> None:
         reduce_execution_stream(

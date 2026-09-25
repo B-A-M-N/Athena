@@ -35,6 +35,7 @@ class InteractionPorts:
         "log_background_failure": "_log_background_failure",
         "approval_recovery_tasks": "_approval_recovery_tasks",
         "config": "config",
+        "shadow_engine": "_shadow",
     }
     _APPLICATION_OPERATIONS = {
         "apply_candidate": "apply_candidate",
@@ -234,6 +235,22 @@ class OperatorInteractionService:
             except Exception as exc:
                 await self.mark_approval_recovery(task_id, approval_id, exc)
                 raise
+
+        if metadata.get("shadow_branch_id"):
+            shadow = self._ports.shadow_engine
+            branch = shadow.get_branch(str(metadata["shadow_branch_id"])) if shadow else None
+            if branch is None:
+                raise LookupError("shadow approval branch is unavailable")
+            outcome = await shadow.resolve_branch_approval(
+                branch,
+                approval_id,
+                granted=granted,
+            )
+            if granted and outcome.get("status") in {"EXECUTING", "VERIFIED"}:
+                store = self._ports.store_continuations
+                if store is not None and metadata.get("call_id"):
+                    await store.mark_consumed_for_call(str(metadata["call_id"]))
+            return
 
         kernel = self._ports.kernel
         active = bool(

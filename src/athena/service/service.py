@@ -1555,6 +1555,9 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
         if self._shadow.dispatcher is None and self._dispatcher is not None:
             self._shadow.bind(self._dispatcher)
         self._shadow.bind_service(self)
+        environment = getattr(self, "_verification_environment", None)
+        if environment is not None:
+            self._shadow.bind_verification_environment(environment)
         return self._shadow
 
     def _candidate_git_view(self, task_id: str | None) -> dict[str, str] | None:

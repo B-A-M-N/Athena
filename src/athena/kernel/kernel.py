@@ -38,6 +38,8 @@ from athena.models.router import (
     ModelSelection,
 )
 from athena.protocol.capabilities import DispatchProvenance
+from athena.protocol.context import SubstantiveStrain
+from dataclasses import replace as dataclass_replace
 from athena.protocol.errors import (
     ProviderError,
     RequestCancelled,
@@ -72,6 +74,7 @@ from athena.state.messages import MessageStore
 from athena.state.tasks import TaskStore
 
 from athena.tasks.budgets import BudgetStateUnavailable
+from athena.tasks.work_graph import TaskWorkGraph
 from athena.kernel.inference_broker import InferenceBroker
 from athena.kernel.messages import assistant_message as _assistant_message
 from athena.kernel.run_finalizer import RunFinalizer
@@ -224,6 +227,7 @@ class RunState:
     # that one counts input-shape corrections the repair loop handles; this
     # counts every failed result after the normal path has run.
     interpreter_failure_counts: dict[str, int] = field(default_factory=dict)
+    capability_failure_counts: dict[str, int] = field(default_factory=dict)
     work_evidence: list[WorkEvidence] = field(default_factory=list)
     # Fusion supplies evidence; this state records the kernel-owned recovery
     # boundary.  It is deliberately bounded and does not construct proposals.
@@ -241,6 +245,12 @@ class RunState:
     generated_recovery_retry_status: str = "not_started"
     generated_recovery_retry_error: str | None = None
     generated_recovery_repair_fingerprints: list[str] = field(default_factory=list)
+    capability_needs: list[dict[str, Any]] = field(default_factory=list)
+    discovery_gaps: list[dict[str, Any]] = field(default_factory=list)
+    work_graph: TaskWorkGraph | None = None
+    substantive_strain: SubstantiveStrain = field(default_factory=SubstantiveStrain)
+    model_escalation: dict[str, Any] | None = None
+    model_escalation_outcome_emitted: bool = False
 
     def __post_init__(self) -> None:
         raw_limit = (self.task.metadata or {}).get("speculation_recovery_attempts", 1)
@@ -288,14 +298,24 @@ def _escalated_quality_floor(policy: ModelPolicy, state: RunState | None) -> Mod
 
     base = getattr(policy, "min_quality_tier", None)
     total_corrections = 0
+    substantive_score = 0
     if state is not None:
         counts = getattr(state, "tool_correction_counts", None)
         if isinstance(counts, dict):
             total_corrections = sum(int(v) for v in counts.values())
-    if total_corrections < _QUALITY_ESCALATION_THRESHOLD:
+        strain = getattr(state, "substantive_strain", None)
+        if isinstance(strain, SubstantiveStrain):
+            substantive_score = strain.score
+    if (
+        total_corrections < _QUALITY_ESCALATION_THRESHOLD
+        and substantive_score < _QUALITY_ESCALATION_THRESHOLD
+    ):
         return policy
     steps = min(
-        total_corrections // _QUALITY_ESCALATION_THRESHOLD,
+        max(
+            total_corrections // _QUALITY_ESCALATION_THRESHOLD,
+            substantive_score // _QUALITY_ESCALATION_THRESHOLD,
+        ),
         2,
     )
     try:
@@ -459,6 +479,7 @@ class AgentKernel:
         workflow_store=None,
         workflow_fabric=None,
         workflow_runner: WorkflowRunner | None = None,
+        checkpoint_manager: Any = None,
     ) -> None:
         self._task_store = task_store
         self._events = events
@@ -474,6 +495,7 @@ class AgentKernel:
                 "(exactly one routing authority; construct it in the service)"
             )
         self._router = router
+        self._checkpoint_manager = checkpoint_manager
         self._compiler = context_compiler
         self._termination = termination
         self._model_sink = model_sink
@@ -659,6 +681,71 @@ class AgentKernel:
         elif status == TaskStatus.QUEUED:
             await self._transition(task, TaskStatus.RUNNING)
         self._restore_generated_recovery(task, state)
+        state.capability_needs = [
+            dict(item)
+            for item in (task.metadata or {}).get("_capability_needs", ())
+            if isinstance(item, Mapping)
+        ][-32:]
+        state.discovery_gaps = [
+            dict(item)
+            for item in (task.metadata or {}).get("_discovery_gaps", ())
+            if isinstance(item, Mapping)
+        ][-32:]
+        await self._restore_work_graph(task, state)
+
+    async def _restore_work_graph(self, task: TaskSpec, state: RunState) -> None:
+        work_class = str((task.metadata or {}).get("_athena_work_class") or "")
+        if work_class != "complex_coding":
+            state.work_graph = None
+            return
+        raw = (task.metadata or {}).get("_task_work_graph")
+        if isinstance(raw, Mapping):
+            graph = TaskWorkGraph.from_record(dict(raw))
+        else:
+            graph = TaskWorkGraph(task.id)
+            graph.initialize(
+                objective=task.objective,
+                acceptance_criteria=tuple(
+                    criterion.id for criterion in task.acceptance_criteria if criterion.required
+                ),
+            )
+            graph.add_milestone(
+                "architecture",
+                title="discover architecture, dependencies, and affected subsystems",
+                acceptance_criteria=("affected subsystems and dependency edges are identified",),
+            )
+            graph.add_milestone(
+                "baseline",
+                title="establish current behavior and misleading-failure baseline",
+                dependencies=("architecture",),
+                acceptance_criteria=("baseline behavior and uncertainty are recorded",),
+            )
+            graph.add_milestone(
+                "implementation",
+                title="implement the materially changed hypothesis",
+                dependencies=("baseline",),
+                acceptance_criteria=("all required implementation milestones are proven",),
+            )
+            graph.add_milestone(
+                "verification",
+                title="verify objective obligations and checkpoint the candidate",
+                dependencies=("implementation",),
+                acceptance_criteria=("independent objective proof is available",),
+            )
+            await self._task_store.update_metadata(
+                task.id,
+                {"_task_work_graph": graph.to_record()},
+            )
+        state.work_graph = graph
+        await self._emit(
+            "WorkGraphUpdated",
+            {
+                "graph": graph.to_record(),
+                "digest": graph.digest(),
+                "ready_nodes": [node.node_id for node in graph.ready_nodes()],
+            },
+            task,
+        )
 
     def _restore_generated_recovery(self, task: TaskSpec, state: RunState) -> None:
         """Restore a pending generated repair without re-authorizing it."""
@@ -832,6 +919,12 @@ class AgentKernel:
     async def _compile(
         self, task: TaskSpec, *, context_window: int | None = None
     ) -> CompiledContext:
+        state = self._runs.get(task.id)
+        if state is not None and state.work_graph is not None:
+            # Selection is refreshed from the durable graph at every kernel
+            # turn. This is state projection, not a second planner: only the
+            # kernel invokes _activate_work_graph_node.
+            await self._activate_next_work_graph_node(task, state)
         return await self._context_support.compile(task, context_window=context_window)
 
     async def _apply_pending_steering(self, task: TaskSpec) -> None:
@@ -1320,6 +1413,7 @@ class AgentKernel:
             outcome = repaired_retry
 
         await self._append_results(task, outcome.results, calls=calls)
+        await self._record_capability_observations(task, state, outcome.results)
         exhausted_recovery = False
         for result in outcome.results:
             if isinstance(result, CapabilityResultBlock) and result.capability_id == "fusion":
@@ -1382,6 +1476,311 @@ class AgentKernel:
                 "tool_input_invalid: correction budget exhausted",
             )
         return None
+
+    async def _record_capability_observations(self, task, state, results) -> None:
+        """Persist typed capability facts; only AgentKernel records the choice."""
+        gaps = {str(item.get("required_capability") or ""): dict(item) for item in state.discovery_gaps}
+        needs = {str(item.get("need_id") or ""): dict(item) for item in state.capability_needs}
+        for result in results:
+            if not isinstance(result, CapabilityResultBlock):
+                continue
+            metadata = dict(result.metadata or {})
+            for failure in metadata.get("preflight_failures") or ():
+                if not isinstance(failure, Mapping) or failure.get("code") != "unknown_capability":
+                    continue
+                capability_id = str(failure.get("capability_id") or result.capability_id)
+                if not capability_id:
+                    continue
+                gaps[capability_id] = {
+                    "gap_id": f"gap:{capability_id}",
+                    "required_capability": capability_id,
+                    "reason": "canonical dispatch established the capability is unavailable",
+                    "kind": "missing_affordance",
+                    "evidence": [
+                        f"call:{result.call_id}",
+                        "preflight:unknown_capability",
+                    ],
+                }
+            if result.ok:
+                state.capability_failure_counts.pop(result.capability_id, None)
+                old = state.substantive_strain
+                state.substantive_strain = dataclass_replace(
+                    old,
+                    successful_turns=old.successful_turns + 1,
+                )
+                await self._record_work_graph_observation(task, state, result)
+                await self._record_work_graph_execution_progress(task, state, result)
+                continue
+            failures = state.capability_failure_counts
+            failures[result.capability_id] = failures.get(result.capability_id, 0) + 1
+            if failures[result.capability_id] >= 2:
+                need_id = f"need:repeated_failure:{result.capability_id}"
+                needs[need_id] = {
+                    "need_id": need_id,
+                    "kind": "repeated_failure",
+                    "description": "selected capability repeatedly failed",
+                    "required_capability": result.capability_id,
+                    "evidence": [
+                        f"failure_count:{failures[result.capability_id]}",
+                        f"call:{result.call_id}",
+                    ],
+                }
+                old = state.substantive_strain
+                state.substantive_strain = dataclass_replace(
+                    old,
+                    repeated_failures=old.repeated_failures + 1,
+                )
+            await self._record_work_graph_observation(task, state, result)
+            await self._record_work_graph_execution_progress(task, state, result)
+        state.discovery_gaps = list(gaps.values())[-32:]
+        state.capability_needs = list(needs.values())[-32:]
+        await self._task_store.update_metadata(
+            task.id,
+            {
+                "_discovery_gaps": state.discovery_gaps,
+                "_capability_needs": state.capability_needs,
+            },
+        )
+
+    async def _activate_next_work_graph_node(self, task, state) -> None:
+        graph = state.work_graph
+        if graph is None:
+            return
+        ready = graph.ready_nodes()
+        if not ready:
+            return
+        node = ready[0]
+        if node.activated:
+            return
+        await self._activate_work_graph_node(
+            task,
+            state,
+            node.node_id,
+            evidence=(f"kernel-selected:{node.node_id}", f"dependencies:{','.join(node.dependencies)}"),
+        )
+
+    async def _activate_work_graph_node(
+        self,
+        task,
+        state,
+        node_id: str,
+        *,
+        evidence: tuple[str, ...] = (),
+    ) -> None:
+        """Record a kernel-selected milestone without claiming verification."""
+        graph = state.work_graph
+        if graph is None or node_id not in graph.nodes:
+            return
+        try:
+            graph.activate(node_id, evidence=tuple(f"service:{item}" for item in evidence))
+        except (KeyError, TypeError, ValueError) as exc:
+            _logger.warning("invalid work graph activation ignored: %s", exc)
+            return
+        await self._task_store.update_metadata(task.id, {"_task_work_graph": graph.to_record()})
+        await self._emit(
+            "WorkGraphUpdated",
+            {
+                "graph": graph.to_record(),
+                "digest": graph.digest(),
+                "node_id": node_id,
+                "status": graph.nodes[node_id].status,
+            },
+            task,
+        )
+
+    async def _record_work_graph_execution_progress(self, task, state, result) -> None:
+        """Advance the active milestone from a governed successful result.
+
+        This is progress evidence, never objective completion. The kernel's
+        termination gate decides whether the active milestone may become
+        VERIFIED after required acceptance criteria pass.
+        """
+        graph = state.work_graph
+        if graph is None or not result.ok:
+            return
+        active = next(
+            (
+                node
+                for node in graph.nodes.values()
+                if node.kind == "milestone" and node.status == "IN_PROGRESS"
+            ),
+            None,
+        )
+        if active is None:
+            return
+        evidence = (f"service:capability_result:{result.call_id}:{result.capability_id}",)
+        try:
+            graph.update(active.node_id, status="IN_PROGRESS", evidence=evidence)
+        except (KeyError, TypeError, ValueError) as exc:
+            _logger.warning("work graph execution progress ignored: %s", exc)
+            return
+        await self._task_store.update_metadata(
+            task.id,
+            {"_task_work_graph": graph.to_record()},
+        )
+        await self._emit(
+            "WorkGraphUpdated",
+            {
+                "graph": graph.to_record(),
+                "digest": graph.digest(),
+                "node_id": active.node_id,
+                "status": "IN_PROGRESS",
+                "evidence": list(evidence),
+            },
+            task,
+        )
+
+    async def _record_work_graph_observation(self, task, state, result) -> None:
+        """Apply explicitly supplied milestone evidence to the durable graph."""
+        graph = state.work_graph
+        metadata = dict(result.metadata or {})
+        observation = metadata.get("work_graph")
+        if graph is None or not isinstance(observation, Mapping):
+            return
+        node_id = str(observation.get("node_id") or "")
+        status = str(observation.get("status") or "")
+        if node_id not in graph.nodes or status not in {
+            "PENDING", "IN_PROGRESS", "VERIFIED", "FAILED", "BLOCKED"
+        }:
+            return
+        raw_evidence = observation.get("evidence")
+        if not isinstance(raw_evidence, (list, tuple)) or not all(
+            str(item).startswith("service:") for item in raw_evidence
+        ):
+            return
+        evidence = tuple(str(item) for item in raw_evidence)
+        if status == "VERIFIED" and not result.ok:
+            return
+        node = graph.nodes[node_id]
+        if status == "VERIFIED" and not node.activated:
+            return
+        checkpoint_id = None
+        if status == "VERIFIED":
+            if node.checkpoint_id:
+                checkpoint_id = node.checkpoint_id
+            elif (
+                getattr(self, "_checkpoint_manager", None) is not None
+                and getattr(task, "workspace", None) is not None
+            ):
+                try:
+                    checkpoint = await self._checkpoint_manager.capture(
+                        task_id=task.id,
+                        workspace_root=task.workspace.root,
+                        label=f"work-graph:{task.id}:{node_id}",
+                        metadata={
+                            "kind": "verified_work_milestone",
+                            "task_id": task.id,
+                            "node_id": node_id,
+                            "evidence": list(evidence),
+                        },
+                    )
+                except Exception as exc:
+                    _logger.warning(
+                        "could not checkpoint verified work milestone %s/%s: %s",
+                        task.id,
+                        node_id,
+                        exc,
+                    )
+                    return
+                checkpoint_id = str(
+                    checkpoint.get("checkpoint_id") or checkpoint.get("id") or ""
+                ).strip() or None
+                if checkpoint_id is None:
+                    _logger.warning(
+                        "checkpoint manager returned no checkpoint id for %s", task.id
+                    )
+                    return
+        try:
+            graph.update(
+                node_id,
+                status=status,
+                evidence=evidence,
+                diagnosis=(
+                    str(observation["diagnosis"])
+                    if observation.get("diagnosis")
+                    else None
+                ),
+                checkpoint_id=checkpoint_id,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            _logger.warning("invalid work graph observation ignored: %s", exc)
+            return
+        await self._task_store.update_metadata(
+            task.id,
+            {"_task_work_graph": graph.to_record()},
+        )
+        await self._emit(
+            "WorkGraphUpdated",
+            {
+                "graph": graph.to_record(),
+                "digest": graph.digest(),
+                "node_id": node_id,
+                "status": status,
+            },
+            task,
+        )
+
+    async def _verify_work_graph_on_complete(self, task, state, status) -> None:
+        """Close the graph after canonical objective proof.
+
+        A long task's milestone labels are planning obligations, not separate
+        user-visible acceptance criteria. Once the kernel/reality boundary has
+        proved the whole objective, the graph can close the already-activated
+        chain and then advance the dependent ready chain using that same
+        objective-level proof. Each milestone still gets its own durable
+        checkpoint and evidence event; no capability result alone reaches here.
+        """
+        graph = state.work_graph
+        if graph is None or status is not TaskStatus.COMPLETE:
+            return
+        # Close the current active node first, then walk the dependency graph.
+        while True:
+            active = next(
+                (
+                    node
+                    for node in graph.nodes.values()
+                    if node.kind == "milestone" and node.status == "IN_PROGRESS"
+                ),
+                None,
+            )
+            if active is not None:
+                await self._record_work_graph_observation(
+                    task,
+                    state,
+                    CapabilityResultBlock(
+                        call_id=f"termination:work-graph:{active.node_id}",
+                        capability_id="termination",
+                        ok=True,
+                        metadata={
+                            "work_graph": {
+                                "node_id": active.node_id,
+                                "status": "VERIFIED",
+                                "evidence": ["service:termination:objective-complete"],
+                            }
+                        },
+                    ),
+                )
+                if graph.nodes[active.node_id].status == "IN_PROGRESS":
+                    _logger.warning(
+                        "work graph milestone %s remained in progress after completion proof; "
+                        "checkpoint or observation boundary rejected the transition",
+                        active.node_id,
+                    )
+                    return
+                continue
+            ready = graph.ready_nodes()
+            if not ready:
+                break
+            node = ready[0]
+            await self._activate_work_graph_node(
+                task,
+                state,
+                node.node_id,
+                evidence=(
+                    f"kernel-completion-chain:{node.node_id}",
+                    f"dependencies:{','.join(node.dependencies)}",
+                ),
+            )
 
     def _approval_path(self, task, state, outcome: DispatchResult):
         return ContinuationCoordinator(self)._approval_path(task, state, outcome)

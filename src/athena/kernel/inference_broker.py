@@ -37,6 +37,7 @@ from athena.protocol.models import (
 from athena.protocol.tasks import (
     TaskSpec,
 )
+from athena.protocol.context import SubstantiveStrain
 
 
 from athena.kernel.utility_inference import UtilityInferenceRunner
@@ -213,11 +214,38 @@ class InferenceBroker:
         escalated = _escalated_quality_floor(policy, state)
         if escalated is not policy:
             policy = escalated
-        return await self._k._router.select(
+            strain = state.substantive_strain if state is not None else SubstantiveStrain()
+            strain_score = strain.score
+            await self._k._emit(
+                "ModelEscalationSelected",
+                {
+                    "reason": "substantive_execution_strain" if strain_score > 0 else "tool_correction_strain",
+                    "from_floor": task.model_policy.min_quality_tier,
+                    "to_floor": policy.min_quality_tier,
+                    "strain": strain.to_record(),
+                },
+                task,
+            )
+        selection = await self._k._router.select(
             policy=policy,
             requirements=requirements,
             exclude=exclude,
         )
+        if escalated is not policy:
+            if state is None:
+                return selection
+            strain = state.substantive_strain
+            state.model_escalation = {
+                "reason": "substantive_execution_strain"
+                if getattr(strain, "score", 0) > 0
+                else "tool_correction_strain",
+                "provider": selection.provider,
+                "model": selection.model,
+                "from_floor": task.model_policy.min_quality_tier,
+                "to_floor": policy.min_quality_tier,
+                "preferred_correction": strain.preferred_correction(),
+            }
+        return selection
 
     async def _budget_preflight(
         self,

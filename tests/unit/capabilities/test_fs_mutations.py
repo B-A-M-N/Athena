@@ -80,6 +80,24 @@ async def _fs(tmp_path, db, *, artifact=True, recording=False):
     return fs, underlying
 
 
+async def test_list_hides_generated_runtime_entries(env):
+    tmp_path, db = env
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / ".pytest_cache").mkdir()
+    (tmp_path / ".athena-benchmark.db").write_text("runtime", encoding="utf-8")
+    fs, _ = await _fs(tmp_path, db)
+
+    result = await fs.invoke(_req(operation="list", path=str(tmp_path)))
+
+    assert result.status == CapabilityResultStatus.OK
+    assert "src" in result.output
+    assert "__pycache__" not in result.output
+    assert ".pytest_cache" not in result.output
+    assert ".athena-benchmark.db" not in result.output
+
+
 async def test_write_overwrite_snapshots_before_as_artifact(env):
     tmp_path, db = env
     target = tmp_path / "a.txt"

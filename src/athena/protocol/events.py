@@ -27,6 +27,7 @@ class Event:
     schema_version: int = 1
     payload: Mapping[str, Any] = field(default_factory=dict)
     causal_id: str | None = None
+    session_message_watermark: int = 0
 
 
 class EventCategory(str, enum.Enum):
@@ -95,6 +96,8 @@ class EventCategory(str, enum.Enum):
     TASK_INTERRUPTED = "TaskInterrupted"
     STRATEGY_SELECTED = "StrategySelected"
     AFFORDANCE_GAP_DETECTED = "AffordanceGapDetected"
+    CAPABILITY_DECISION = "CapabilityDecision"
+    WORK_GRAPH_UPDATED = "WorkGraphUpdated"
 
 
 # Core event type names (BUILDSPEC section 82).
@@ -111,6 +114,7 @@ def make_event(
     id: str | None = None,
     timestamp: datetime | None = None,
     causal_id: str | None = None,
+    session_message_watermark: int = 0,
 ) -> Event:
     from athena.protocol.ids import new_id
 
@@ -123,6 +127,7 @@ def make_event(
         session_id=session_id,
         payload=dict(payload or {}),
         causal_id=causal_id,
+        session_message_watermark=session_message_watermark,
     )
 
 

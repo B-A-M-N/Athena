@@ -20,8 +20,13 @@ from athena.protocol.capabilities import (
     CapabilityDescriptor,
     CapabilityInventory,
 )
+from athena.protocol.capability_inventory import (
+    EffectiveCapability,
+    EffectiveCapabilityInventory,
+)
 from athena.protocol.errors import CapabilityUnavailable
 from athena.protocol.tasks import WorkspaceSpec
+from athena.protocol.tasks import CapabilityPolicy, capability_id_permitted
 
 _logger = logging.getLogger("athena.affordances")
 
@@ -106,6 +111,12 @@ class CapabilityFabric:
         owner: str,
     ) -> None:
         return await self._lifecycle.activate_revalidated(generated, executor, owner=owner)
+
+    async def activate_canary(self, generated: GeneratedCapability, executor, *, owner: str):
+        return await self._lifecycle.activate_canary(generated, executor, owner=owner)
+
+    async def revert_canary(self, capability_id: str, executor, *, owner: str):
+        return await self._lifecycle.revert_canary(capability_id, executor, owner=owner)
 
     async def persist_and_activate(
         self, generated: GeneratedCapability, executor: Any, *, owner: str
@@ -340,6 +351,90 @@ class CapabilityFabric:
             task_id=task_id,
             project_id=project_id,
             user_id=user_id,
+        )
+
+    def effective_inventory(
+        self,
+        *,
+        task_id: str | None = None,
+        project_id: str | None = None,
+        user_id: str | None = None,
+        workspace: WorkspaceSpec | None = None,
+        policy: CapabilityPolicy | None = None,
+        policy_revision: str = "task",
+    ) -> EffectiveCapabilityInventory:
+        """Project one current fabric state for disclosure and skill selection."""
+        entries: list[EffectiveCapability] = []
+        environment = ""
+        if workspace is not None:
+            from athena.execution.environment import ProjectEnvironmentFingerprint
+
+            environment = ProjectEnvironmentFingerprint().fingerprint(workspace)
+        for descriptor in self.list_descriptors(
+            task_id=task_id,
+            project_id=project_id,
+            user_id=user_id,
+        ):
+            permitted = capability_id_permitted(descriptor.id, policy)
+            dependency_ready, environment_compatible = self.prerequisite_status(
+                descriptor.id,
+                task_id=task_id,
+                project_id=project_id,
+                user_id=user_id,
+                workspace=workspace,
+            )
+            entries.append(
+                EffectiveCapability(
+                    descriptor=descriptor,
+                    dependency_ready=dependency_ready if permitted else False,
+                    environment_compatible=environment_compatible if permitted else False,
+                    policy_reason="permitted" if permitted else "policy_denied",
+                )
+            )
+        # Preserve explicit denials for skill diagnostics without advertising
+        # denied descriptors to the model-facing surface.
+        denied = tuple(
+            str(capability)
+            for capability in (policy.deny if policy is not None else ())
+            if capability != "*"
+        )
+        existing = {item.id for item in entries}
+        from athena.capabilities.registry import CapabilityRegistry
+
+        registry = self.global_registry
+        for capability_id in denied:
+            if capability_id in existing:
+                continue
+            try:
+                descriptor = (
+                    registry.resolve(capability_id)
+                    if isinstance(registry, CapabilityRegistry)
+                    else next(
+                        item
+                        for item in self._reflection.list_descriptors(
+                            task_id=task_id,
+                            project_id=project_id,
+                            user_id=user_id,
+                        )
+                        if item.id == capability_id
+                    )
+                )
+            except (KeyError, RuntimeError, StopIteration, TypeError, ValueError):
+                continue
+            entries.append(
+                EffectiveCapability(
+                    descriptor=descriptor,
+                    dependency_ready=False,
+                    environment_compatible=False,
+                    policy_reason="policy_denied",
+                )
+            )
+        return EffectiveCapabilityInventory(
+            fabric_generation=self.generation,
+            registry_generation=getattr(registry, "generation", 0),
+            policy_revision=str(policy_revision),
+            environment_fingerprint=environment,
+            capabilities=tuple(sorted(entries, key=lambda item: item.id)),
         )
 
     def prerequisite_status(

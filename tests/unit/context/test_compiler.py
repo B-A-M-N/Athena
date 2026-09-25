@@ -7,6 +7,13 @@ from athena.context.compiler import (
     _skills_context_needed,
 )
 from athena.context.blocks import ContextBlock
+from athena.affordances import CapabilityFabric
+from athena.capabilities.registry import CapabilityRegistry
+from athena.protocol.capabilities import (
+    CapabilityOrigin,
+    CapabilityResult,
+    CapabilityResultStatus,
+)
 from athena.protocol.capabilities import CapabilityDescriptor
 from athena.protocol.messages import (
     AudioBlock,
@@ -20,7 +27,14 @@ from athena.protocol.messages import (
     TrustClass,
     utcnow,
 )
-from athena.protocol.tasks import ContextRef, ModelPolicy, TaskSpec, WorkspaceSpec
+from athena.protocol.tasks import (
+    CapabilityPolicy,
+    ContextRef,
+    ModelPolicy,
+    TaskSpec,
+    WorkspaceSpec,
+)
+from athena.skills.models import Skill
 
 
 def _task(objective: str = "do the thing", **kw) -> TaskSpec:
@@ -33,6 +47,159 @@ class _CapRegistry:
 
     async def list_descriptors(self):
         return list(self._descriptors)
+
+
+class _InventoryExecutor:
+    def __init__(self, capability_id: str) -> None:
+        self.descriptor = CapabilityDescriptor(
+            id=capability_id,
+            description=capability_id,
+            input_schema={"type": "object"},
+            tags=frozenset({capability_id, "parser", "inspect", "fix"}),
+            origin=CapabilityOrigin.NATIVE,
+        )
+
+    async def invoke(self, request, **kwargs):
+        del kwargs
+        return CapabilityResult(
+            request.call_id,
+            request.capability_id,
+            CapabilityResultStatus.OK,
+        )
+
+
+class _StaticSkillLoader:
+    def __init__(self, skill: Skill) -> None:
+        self.skill = skill
+        self.generation = 1
+
+    async def load_active(self):
+        return [self.skill]
+
+
+def _prerequisite_skill() -> Skill:
+    return Skill(
+        id="parser-skill",
+        name="parser-skill",
+        description="Inspect and repair parser output",
+        body="Use the parser comparison prerequisite.",
+        triggers=("parser", "repair"),
+        scope="project",
+        trust=TrustClass.CONFIGURED_INSTRUCTION,
+        metadata={"athena": {"applicability": {"required_capabilities": ["parser.compare"]}}},
+    )
+
+
+@pytest.mark.asyncio
+async def test_skill_prerequisites_come_from_fabric_not_task_metadata(tmp_path):
+    registry = CapabilityRegistry()
+    registry.register(_InventoryExecutor("parser.compare"))
+    fabric = CapabilityFabric(registry)
+    compiler = ContextCompiler(
+        capability_registry=fabric,
+        skill_loader=_StaticSkillLoader(_prerequisite_skill()),
+    )
+    task = _task(
+        objective="repair parser output",
+        workspace=WorkspaceSpec(id="repo", root=str(tmp_path)),
+        metadata={"available_capabilities": []},
+    )
+
+    context = await compiler.compile(task)
+
+    assert "Use the parser comparison prerequisite." in " ".join(
+        message.text() for message in context.messages
+    )
+
+
+@pytest.mark.asyncio
+async def test_skill_with_policy_denied_prerequisite_is_withheld(tmp_path):
+    registry = CapabilityRegistry()
+    registry.register(_InventoryExecutor("parser.compare"))
+    fabric = CapabilityFabric(registry)
+    compiler = ContextCompiler(
+        capability_registry=fabric,
+        skill_loader=_StaticSkillLoader(_prerequisite_skill()),
+    )
+    task = _task(
+        objective="repair parser output",
+        workspace=WorkspaceSpec(id="repo", root=str(tmp_path)),
+        capability_policy=CapabilityPolicy(deny=("parser.compare",)),
+    )
+
+    context = await compiler.compile(task)
+
+    assert "Use the parser comparison prerequisite." not in " ".join(
+        message.text() for message in context.messages
+    )
+
+
+@pytest.mark.asyncio
+async def test_skill_is_reconsidered_when_prerequisite_becomes_available(tmp_path):
+    registry = CapabilityRegistry()
+    fabric = CapabilityFabric(registry)
+    compiler = ContextCompiler(
+        capability_registry=fabric,
+        skill_loader=_StaticSkillLoader(_prerequisite_skill()),
+    )
+    task = _task(
+        objective="repair parser output",
+        workspace=WorkspaceSpec(id="repo", root=str(tmp_path)),
+    )
+
+    before = await compiler.compile(task)
+    assert "Use the parser comparison prerequisite." not in " ".join(
+        message.text() for message in before.messages
+    )
+
+    registry.register(_InventoryExecutor("parser.compare"))
+    after = await compiler.compile(task)
+
+    assert "Use the parser comparison prerequisite." in " ".join(
+        message.text() for message in after.messages
+    )
+
+
+@pytest.mark.asyncio
+async def test_observed_gap_becomes_existing_primitive_without_prompt_keywords(tmp_path):
+    registry = CapabilityRegistry()
+    registry.register(_InventoryExecutor("fs"))
+    registry.register(_InventoryExecutor("synthesis"))
+    fabric = CapabilityFabric(registry)
+    compiler = ContextCompiler(capability_registry=fabric)
+    gap = {
+        "gap_id": "gap:parser.ast.compare",
+        "required_capability": "parser.ast.compare",
+        "reason": "inspection repeatedly needed deterministic AST comparison",
+        "evidence": ("inspection:repeated",),
+    }
+    task = _task(
+        objective="repair this parser",
+        workspace=WorkspaceSpec(id="repo", root=str(tmp_path)),
+        metadata={"_discovery_gaps": [gap]},
+    )
+
+    missing = await compiler.compile(task)
+    assert missing.strategy.missing_affordance == "parser.ast.compare"
+    assert any(
+        item.capability_id == "parser.ast.compare"
+        and item.disposition == "missing"
+        for item in missing.strategy.activation_decisions
+    )
+
+    registry.register(_InventoryExecutor("parser.ast.compare"))
+    available = await compiler.compile(task)
+
+    assert "parser.ast.compare" in available.strategy.candidates
+    assert available.strategy.route == "direct"
+    assert any(
+        item.kind == "generated_capability_available"
+        for item in available.strategy.capability_needs
+    )
+    assert all(
+        item.required_capability != "parser.ast.compare"
+        for item in available.strategy.discovery_gaps
+    )
 
 
 class _SearchCapRegistry(_CapRegistry):
@@ -545,3 +712,23 @@ async def test_compile_exposes_strategy_selection_record_for_kernel_evidence():
     assert payload["selected_by"] == "deterministic_advisory_strategy"
     assert payload["workspace_baseline"]["workspace_id"] == "repo"
     assert "sequential" in payload["viable_alternatives"]
+
+
+@pytest.mark.asyncio
+async def test_activation_preflight_ablation_excludes_observed_facts_from_strategy():
+    registry = CapabilityRegistry()
+    registry.register(_InventoryExecutor("execute"))
+    fabric = CapabilityFabric(registry)
+    task = _task("repair parser", metadata={"_capability_needs": ({"need_id": "n", "kind": "repeated_failure", "description": "repair"},)})
+    full = ContextCompiler(
+        capability_registry=fabric,
+        activation_preflight_enabled=True,
+    )
+    ablated = ContextCompiler(
+        capability_registry=fabric,
+        activation_preflight_enabled=False,
+    )
+    full_context = await full.compile(task)
+    ablated_context = await ablated.compile(task)
+    assert full_context.strategy.capability_needs
+    assert ablated_context.strategy.capability_needs == ()

@@ -37,6 +37,7 @@ class LifecyclePorts:
             "_skill_discovery_status",
             "_scheduler",
             "_runtime_state_root",
+            "_checkpoints",
             "_recovery_summary",
             "_recovery_status",
             "_recovery_error",

@@ -589,3 +589,102 @@ def test_restore_executor_rejects_persisted_authority_outside_profile():
 
     with pytest.raises(ValueError, match="sandbox profile"):
         SynthesisEngine().restore_executor(generated)
+
+
+@pytest.mark.asyncio
+async def test_generated_canary_can_be_reverted_to_exact_predecessor():
+    fabric = CapabilityFabric(CapabilityRegistry())
+    predecessor = replace(
+        _generated(
+            AffordanceScope.PROJECT,
+            project="repo",
+            capability_id="generated.family.v1",
+        ),
+        family_id="generated.family",
+        revision=1,
+    )
+    predecessor_executor = _Executor(predecessor.id)
+    fabric.register_project("repo", predecessor_executor, generated=predecessor)
+    successor = replace(
+        predecessor,
+        id="generated.family.v2",
+        implementation="def run(args):\n    return {'version': 2}\n",
+        code_hash="",
+        revision=2,
+        parent_revision=1,
+        active_revision=2,
+        supersedes=(predecessor.id,),
+        superseded_by=None,
+        lifecycle_state="CANARY",
+    )
+
+    await fabric.activate_canary(successor, _Executor(successor.id), owner="repo")
+    assert fabric.has(successor.id, project_id="repo")
+    assert not fabric.has(predecessor.id, project_id="repo")
+
+    reverted = await fabric.revert_canary(
+        successor.id,
+        predecessor_executor,
+        owner="repo",
+    )
+    assert reverted == predecessor.id
+    assert fabric.has(predecessor.id, project_id="repo")
+    assert not fabric.has(successor.id, project_id="repo")
+
+
+@pytest.mark.asyncio
+async def test_durable_canary_activation_and_rollback_survive_restart(tmp_path):
+    from athena.affordances.store import GeneratedCapabilityStore
+    from athena.state.database import Database
+
+    db_path = str(tmp_path / "generated.db")
+    db = Database(db_path)
+    await db._ensure_ready()
+    try:
+        store = GeneratedCapabilityStore(db)
+        fabric = CapabilityFabric(CapabilityRegistry(), store=store)
+        predecessor = replace(
+            _generated(AffordanceScope.PROJECT, project="repo", capability_id="generated.durable.v1"),
+            family_id="generated.durable",
+            revision=1,
+            lifecycle_state="PROMOTED",
+        )
+        predecessor_executor = _Executor(predecessor.id)
+        await store.save(predecessor, owner="repo")
+        fabric.install_persisted_executor(predecessor, predecessor_executor)
+        successor = replace(
+            predecessor,
+            id="generated.durable.v2",
+            implementation="def run(args):\n    return {'version': 2}\n",
+            code_hash="",
+            revision=2,
+            parent_revision=1,
+            active_revision=2,
+            supersedes=(predecessor.id,),
+            superseded_by=None,
+            lifecycle_state="CANARY",
+        )
+        await fabric.activate_canary(successor, _Executor(successor.id), owner="repo")
+        assert fabric.has(successor.id, project_id="repo")
+        assert not fabric.has(predecessor.id, project_id="repo")
+
+        # A new fabric over the same durable store sees the canary as active.
+        restarted = CapabilityFabric(CapabilityRegistry(), store=GeneratedCapabilityStore(Database(db_path)))
+        await restarted.load_persisted(
+            lambda record: _Executor(record.id),
+            project_id="repo",
+        )
+        assert restarted.has(successor.id, project_id="repo")
+        assert not restarted.has(predecessor.id, project_id="repo")
+
+        reverted = await fabric.revert_canary(
+            successor.id,
+            predecessor_executor,
+            owner="repo",
+        )
+        assert reverted == predecessor.id
+        assert fabric.has(predecessor.id, project_id="repo")
+        assert not fabric.has(successor.id, project_id="repo")
+        assert (await store.get(predecessor.id, project_id="repo")).lifecycle_state == "PROMOTED"
+    finally:
+        await db.close()

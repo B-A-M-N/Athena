@@ -63,6 +63,12 @@ class ContextSupport:
                 metadata = dict(context_task.metadata or {})
                 metadata["_adaptive_recovery"] = adaptive
                 context_task = replace(task, metadata=metadata)
+            metadata = dict(context_task.metadata or {})
+            metadata["_capability_needs"] = tuple(state.capability_needs)
+            metadata["_discovery_gaps"] = tuple(state.discovery_gaps)
+            if state.work_graph is not None:
+                metadata["_task_work_graph"] = state.work_graph.to_record()
+            context_task = replace(task, metadata=metadata)
         return context_task
 
     async def _load_recent(self, task: Any) -> list[Message]:
@@ -136,6 +142,23 @@ class ContextSupport:
                 {
                     "missing_affordance": strategy.missing_affordance,
                     "route": strategy.route,
+                },
+                task,
+            )
+        if strategy.capability_needs or strategy.discovery_gaps or strategy.activation_decisions:
+            await self._emit(
+                "CapabilityDecision",
+                {
+                    "decision": strategy.decision,
+                    "route": strategy.route,
+                    "needs": [item.to_record() for item in strategy.capability_needs],
+                    "gaps": [item.to_record() for item in strategy.discovery_gaps],
+                    "decisions": [
+                        item.to_record() for item in strategy.activation_decisions
+                    ],
+                    "opportunities": [
+                        item.to_record() for item in strategy.capability_opportunities
+                    ],
                 },
                 task,
             )

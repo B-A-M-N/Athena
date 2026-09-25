@@ -241,6 +241,41 @@ async def test_failed_speculative_task_leaves_real_workspace_byte_identical(tmp_
     assert gate.active_branch("task-lifecycle") is None
 
 
+async def test_recovery_required_retains_candidate_evidence(tmp_path):
+    project = _project(tmp_path)
+    ws = _workspace(project)
+    gate, engine, dispatcher = _gate_engine(tmp_path)
+    coordinator = _coordinator(gate, engine, dispatcher)
+
+    await gate.route(
+        __import__(
+            "athena.protocol.capabilities", fromlist=["CapabilityRequest"]
+        ).CapabilityRequest(
+            capability_id="fs",
+            arguments={"operation": "write", "path": "README.txt", "content": "recoverable\n"},
+            task_id="task-recovery",
+            call_id="write-recovery",
+        ),
+        ws,
+        {EffectClass.WRITE_LOCAL},
+        FilesystemCapability().descriptor,
+    )
+    branch = gate.active_branch("task-recovery")
+    assert branch is not None
+    candidate_path = Path(branch.shadow_workspace.root) / "README.txt"
+    candidate_path.write_text("recoverable\n", encoding="utf-8")
+
+    cleanup = await coordinator.discard_incomplete("task-recovery", TaskStatus.RECOVERY_REQUIRED)
+
+    assert cleanup is None
+    assert gate.active_branch("task-recovery") is None
+    assert candidate_path.exists()
+    retained = engine.get_branch(branch.id)
+    assert retained is not None
+    assert retained.status == "RECOVERY_REQUIRED"
+    assert (project / "README.txt").read_text(encoding="utf-8") == "base\n"
+
+
 async def test_file_criterion_reads_candidate_not_base(tmp_path):
     project = _project(tmp_path)
     ws = _workspace(project)
@@ -354,6 +389,50 @@ async def test_self_host_retains_verified_candidate_until_operator_apply(tmp_pat
     assert gate.active_branch("task-lifecycle") is branch
     assert (project / "README.txt").read_text(encoding="utf-8") == "base\n"
     assert any(event.type == "CandidateReadyForReview" for event in events)
+
+
+async def test_mutation_candidate_with_no_changes_never_completes(tmp_path):
+    """Passing tests on an unchanged clone cannot certify a mutation."""
+    project = _project(tmp_path)
+    ws = _workspace(project)
+    gate, engine, dispatcher = _gate_engine(tmp_path)
+    coordinator = _coordinator(gate, engine, dispatcher)
+
+    await gate.route(
+        __import__(
+            "athena.protocol.capabilities", fromlist=["CapabilityRequest"]
+        ).CapabilityRequest(
+            capability_id="fs",
+            arguments={"operation": "write", "path": "README.txt", "content": "unchanged\n"},
+            task_id="task-empty-mutation",
+            call_id="empty-mutation",
+        ),
+        ws,
+        {EffectClass.WRITE_LOCAL},
+        FilesystemCapability().descriptor,
+    )
+    branch = gate.active_branch("task-empty-mutation")
+    assert branch is not None
+
+    class _PassingVerifier:
+        async def verify_against(self, task, criteria, workspace):
+            return [{"id": criterion.id, "passed": True} for criterion in criteria]
+
+    coordinator._candidate_verification._candidate_verifier = _PassingVerifier()  # noqa: SLF001
+    task = replace(
+        _spec(ws),
+        id="task-empty-mutation",
+        objective="patch README",
+    )
+    result = await coordinator.prepare_completion(
+        task,
+        TerminationDecision(terminal=True, status=TaskStatus.COMPLETE, reason="model says done"),
+    )
+
+    assert result.committed is False
+    assert result.decision.status is TaskStatus.PARTIAL
+    assert "no candidate changes" in result.decision.reason
+    assert (project / "README.txt").read_text(encoding="utf-8") == "base\n"
 
 
 async def test_unverified_candidate_yields_partial_not_complete(tmp_path):

@@ -339,7 +339,7 @@ class ContextRetrieval:
                 self._c._memory_cache.popitem(last=False)
         return out
 
-    async def _load_skills(self, task: TaskSpec) -> SkillRetrieval:
+    async def _load_skills(self, task: TaskSpec, *, inventory=None) -> SkillRetrieval:
         if self._c._skill_loader is None:
             return SkillRetrieval()
         try:
@@ -357,11 +357,10 @@ class ContextRetrieval:
                 "objective": task.objective,
                 "project_id": task.workspace.id if task.workspace else None,
                 "principal_id": self._c._principal_id,
-                # Capability availability is deliberately optional here; the
-                # selector must not fabricate an authority inventory. A
-                # caller that has a canonical inventory can provide it in
-                # task metadata.
-                "available_capabilities": (task.metadata or {}).get("available_capabilities", ()),
+                "available_capabilities": tuple(
+                    getattr(inventory, "available_capabilities", ())
+                ),
+                "effective_inventory": inventory,
                 "environment": getattr(task.workspace, "execution_backend", None)
                 if task.workspace
                 else None,
@@ -415,13 +414,74 @@ class ContextRetrieval:
         return entries
 
     async def _load_capabilities(
-        self, *, task: TaskSpec | None = None, require_tools: bool = False
+        self,
+        *,
+        task: TaskSpec | None = None,
+        require_tools: bool = False,
+        inventory=None,
     ) -> tuple[tuple[CapabilityDescriptor, ...], tuple[StrategyAffordance, ...], str]:
         from athena.context.compiler import _strategy_affordance  # noqa: PLC0415
 
         reg = self._c._capability_registry
         if reg is None:
             return (), (), "degraded"
+        if inventory is not None:
+            descriptors = [
+                item.descriptor
+                for item in inventory.capabilities
+                if item.policy_reason == "permitted"
+            ]
+            descriptors, records, discovery_state = await self._c._select_relevant_capabilities(
+                reg,
+                descriptors,
+                task,
+            )
+            gaps = (task.metadata or {}).get("_discovery_gaps", ()) if task else ()
+            needs = (task.metadata or {}).get("_capability_needs", ()) if task else ()
+            exact_ids = {
+                str(item.get("required_capability") or "")
+                for item in (*needs, *gaps)
+                if isinstance(item, Mapping) and item.get("required_capability")
+            }
+            for exact_id in exact_ids:
+                descriptor = next(
+                    (item for item in inventory.capabilities if item.id == exact_id),
+                    None,
+                )
+                if (
+                    descriptor is not None
+                    and descriptor.policy_reason == "permitted"
+                    and descriptor.available
+                    and all(item.id != exact_id for item in descriptors)
+                ):
+                    descriptors.append(descriptor.descriptor)
+            from athena.context.compiler import _strategy_affordance
+
+            if descriptors:
+                return (
+                    tuple(descriptors),
+                    tuple(
+                        _strategy_affordance(
+                            descriptor,
+                            {
+                                **dict(records.get(descriptor.id) or {}),
+                                "dependency_ready": (
+                                    inventory.capability(descriptor.id).dependency_ready
+                                ),
+                                "environment_compatible": (
+                                    inventory.capability(descriptor.id).environment_compatible
+                                ),
+                            },
+                        )
+                        for descriptor in descriptors
+                    ),
+                    discovery_state,
+                )
+            if require_tools:
+                raise CapabilityReadinessError(
+                    "tool-required task has no policy-permitted capability surface"
+                )
+            return (), (), discovery_state
         for name in ("list_descriptors", "list_available", "list_capabilities"):
             method = getattr(reg, name, None)
             if method is None:
@@ -617,6 +677,41 @@ class ContextRetrieval:
         static: "_StaticContext",
     ) -> list[_Entry]:
         out: list[_Entry] = []
+        graph = (task.metadata or {}).get("_task_work_graph")
+        if isinstance(graph, Mapping) and graph.get("nodes"):
+            nodes = list(graph.get("nodes") or ())
+            ready = [
+                str(node.get("node_id"))
+                for node in nodes
+                if str(node.get("status") or "PENDING") == "PENDING"
+            ]
+            verified = [
+                str(node.get("node_id"))
+                for node in nodes
+                if str(node.get("status")) == "VERIFIED"
+            ]
+            text = (
+                "[durable task work graph; kernel retains action authority]\n"
+                f"revision: {graph.get('revision')} ready={ready} verified={verified}\n"
+                + json.dumps(nodes, sort_keys=True, separators=(",", ":"))[:6000]
+            )
+            out.append(
+                _Entry(
+                    name="task:work-graph",
+                    text=text,
+                    tokens=estimate_tokens(text),
+                    role=Role.USER,
+                    category="task_state",
+                    trust=TrustClass.CONFIGURED_INSTRUCTION,
+                    mandatory=True,
+                    provenance=prov(
+                        SourceType.TASK,
+                        source_id=task.id,
+                        trust=TrustClass.CONFIGURED_INSTRUCTION,
+                        scope="work_graph",
+                    ),
+                )
+            )
         out.extend(await self._load_context_digests(task))
         transcript = list(recent) if recent else await self._c._load_transcript(task)
         # ``!!`` direct escapes are durable audit records, but explicitly opt

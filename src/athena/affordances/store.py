@@ -353,6 +353,94 @@ class GeneratedCapabilityStore:
                     ),
                 )
 
+    async def revert_canary(
+        self,
+        canary_id: str,
+        predecessor_id: str,
+        *,
+        owner: str,
+    ) -> GeneratedCapability:
+        """Atomically restore a predecessor over a durable canary family."""
+        await self._ensure()
+        async with self._db.transaction(mode="IMMEDIATE") as db:
+            canary_row = await db.fetch_one_raw(
+                "SELECT scope, owner, definition FROM generated_capabilities WHERE id = ?",
+                (canary_id,),
+            )
+            predecessor_row = await db.fetch_one_raw(
+                "SELECT scope, owner, definition FROM generated_capabilities WHERE id = ?",
+                (predecessor_id,),
+            )
+            if canary_row is None or predecessor_row is None:
+                raise KeyError("canary or predecessor is not durably recorded")
+            if canary_row["scope"] != predecessor_row["scope"] or canary_row["owner"] != predecessor_row["owner"] or canary_row["owner"] != owner:
+                raise ValueError("canary rollback is outside the durable owner boundary")
+            canary = json.loads(canary_row["definition"])
+            predecessor = json.loads(predecessor_row["definition"])
+            if canary.get("lifecycle_state") != "CANARY":
+                raise ValueError("only a durable CANARY record can be reverted")
+            if canary.get("family_id") != predecessor.get("family_id"):
+                raise ValueError("canary and predecessor do not belong to one family")
+            if predecessor_id not in (canary.get("supersedes") or ()):
+                raise ValueError("canary does not declare the requested predecessor")
+            now = utcnow().isoformat()
+            predecessor["lifecycle_state"] = "PROMOTED"
+            predecessor["superseded_by"] = None
+            predecessor["active_revision"] = int(predecessor.get("revision") or 1)
+            history = list(predecessor.get("lifecycle_history") or ())
+            history.append(
+                {
+                    "event": "canary_reverted",
+                    "scope": predecessor.get("scope"),
+                    "owner": owner,
+                    "replacement": canary_id,
+                    "at": now,
+                }
+            )
+            predecessor["lifecycle_history"] = history[-100:]
+            canary_history = list(canary.get("lifecycle_history") or ())
+            canary_history.append(
+                {
+                    "event": "canary_reverted_to_predecessor",
+                    "scope": canary.get("scope"),
+                    "owner": owner,
+                    "replacement": predecessor_id,
+                    "at": now,
+                }
+            )
+            canary["lifecycle_history"] = canary_history[-100:]
+            canary["lifecycle_state"] = "SUPERSEDED"
+            canary["superseded_by"] = predecessor_id
+            canary["active_revision"] = None
+            await db.execute_raw(
+                "UPDATE generated_capabilities SET definition = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(predecessor, sort_keys=True), now, predecessor_id),
+            )
+            await db.execute_raw(
+                "UPDATE generated_capabilities SET definition = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(canary, sort_keys=True), now, canary_id),
+            )
+            await db.execute_raw(
+                "DELETE FROM generated_active_families WHERE scope = ? AND owner = ? AND family_id = ?",
+                (
+                    str(predecessor.get("scope")),
+                    owner,
+                    str(predecessor.get("family_id")),
+                ),
+            )
+            await db.execute_raw(
+                "INSERT INTO generated_active_families(scope, owner, family_id, capability_id, revision) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    str(predecessor.get("scope")),
+                    owner,
+                    str(predecessor.get("family_id")),
+                    predecessor_id,
+                    int(predecessor.get("revision") or 1),
+                ),
+            )
+            return GeneratedCapability.from_record(predecessor)
+
     async def update_proof(
         self,
         capability_id: str,

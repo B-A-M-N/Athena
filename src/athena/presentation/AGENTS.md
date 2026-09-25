@@ -20,6 +20,9 @@ native and hosted surfaces.
 
 - Canonical event payloads remain authoritative; presentation only bounds,
   sanitizes, and organizes observed facts.
+- Capability decisions and work-graph updates are projected into the existing
+  dismissible diagnostics channel; they must not create a second UI truth or
+  infer readiness, policy, or generated-tool outcomes.
 - Native consumes the DTO read-only and reports malformed/unsupported frames
   as structured bridge failures.
 - Compatibility imports under `athena.cli` may remain temporarily, but new

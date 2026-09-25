@@ -5,6 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from athena.protocol.capability_inventory import (  # noqa: F401
+    EffectiveCapability,
+    EffectiveCapabilityInventory,
+)
+
 
 class AffordanceScope(str, Enum):
     SCRATCH = "scratch"
@@ -29,4 +34,9 @@ class DependencyRequirement:
         return f"{self.manager}:{self.name}:{self.version or '*'}"
 
 
-__all__ = ["AffordanceScope", "DependencyRequirement"]
+__all__ = [
+    "AffordanceScope",
+    "DependencyRequirement",
+    "EffectiveCapability",
+    "EffectiveCapabilityInventory",
+]

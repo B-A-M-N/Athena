@@ -191,6 +191,93 @@ class GeneratedOverlayLifecycle:
         )
         self._invalidate()
 
+    async def activate_canary(
+        self,
+        generated: GeneratedCapability,
+        executor: Any,
+        *,
+        owner: str,
+    ) -> None:
+        """Persist and expose a proven successor as a monitored canary."""
+        self._check(executor)
+        if generated.revision <= 1 or not generated.supersedes:
+            raise ValueError("canary activation requires a proven successor revision")
+        history = list(generated.lifecycle_history) + [
+            {
+                "event": "canary_activated",
+                "scope": generated.scope.value,
+                "owner": owner,
+                "revision": generated.revision,
+            }
+        ]
+        canary = replace(
+            generated,
+            lifecycle_state="CANARY",
+            validation_state="PROMOTED",
+            lifecycle_history=tuple(history[-100:]),
+        )
+        await self.activate_generated_revision(canary, executor, owner=owner)
+
+    async def revert_canary(
+        self,
+        capability_id: str,
+        executor: Any,
+        *,
+        owner: str,
+    ) -> str:
+        """Revert one current canary to its exact recorded predecessor."""
+        current = self._records.get(capability_id)
+        if current is None or current.lifecycle_state != "CANARY":
+            raise ValueError("only an active canary can be reverted")
+        if not current.supersedes:
+            raise ValueError("canary has no predecessor")
+        predecessor_id = current.supersedes[0]
+        predecessor = self._records.get(predecessor_id)
+        if predecessor is None or predecessor.family_id != current.family_id:
+            raise ValueError("canary predecessor is unavailable")
+        self._check(executor)
+        if executor.descriptor.id != predecessor.id:
+            raise ValueError("rollback executor does not match the predecessor")
+        scope = current.scope.value
+        owner_map = (
+            self._project.setdefault(owner, {})
+            if current.scope is AffordanceScope.PROJECT
+            else self._user.setdefault(owner, {})
+        )
+        if capability_id in owner_map:
+            owner_map.pop(capability_id)
+        lifecycle_history: list[dict[str, Any]] = [
+            dict(item) for item in predecessor.lifecycle_history
+        ]
+        lifecycle_history.append(
+            {
+                "event": "canary_reverted",
+                "scope": scope,
+                "owner": owner,
+                "replacement": capability_id,
+            }
+        )
+        restored = replace(
+            predecessor,
+            lifecycle_state="PROMOTED",
+            superseded_by=None,
+            active_revision=predecessor.revision,
+            lifecycle_history=tuple(lifecycle_history[-100:]),
+        )
+        if self._store is not None:
+            restored = await self._store.revert_canary(
+                capability_id,
+                predecessor_id,
+                owner=owner,
+            )
+        self._install(owner_map, executor)
+        self._records[predecessor_id] = restored
+        self._history.setdefault(predecessor_id, []).append(
+            {"event": "canary_reverted", "scope": scope, "owner": owner}
+        )
+        self._invalidate()
+        return predecessor_id
+
     def _record(
         self, executor: Any, generated: GeneratedCapability | None, scope: str, owner: str
     ) -> None:

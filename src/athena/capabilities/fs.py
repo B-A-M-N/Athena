@@ -53,6 +53,22 @@ _OPERATIONS = (
 )
 
 _MUTATING_OPERATIONS = frozenset(("write", "patch", "mkdir", "copy", "move", "delete"))
+# Repository inspection must not expose runtime/generated artifacts as source
+# files. These entries are created by the benchmark/runtime, not by the user
+# repository, and otherwise invite false-oracle loops around __pycache__.
+_GENERATED_ENTRIES = frozenset(
+    {
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".athena-benchmark.db",
+        ".athena-benchmark.db-shm",
+        ".athena-benchmark.db-wal",
+        ".athena-artifacts",
+        "fusion",
+    }
+)
 
 _PATH_LOCKS = ReferenceCountedKeyedLocks()
 
@@ -480,7 +496,11 @@ class FilesystemCapability:
         try:
             fd = self._safe_open_directory(path, ws)
             try:
-                entries = sorted(os.listdir(fd))
+                entries = sorted(
+                    name
+                    for name in os.listdir(fd)
+                    if name not in _GENERATED_ENTRIES
+                )
             finally:
                 os.close(fd)
         except FileNotFoundError:

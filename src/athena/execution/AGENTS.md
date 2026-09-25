@@ -15,6 +15,9 @@ runtime mechanics; they do not create alternate execution paths.
 - Every effect remains subject to policy and task scope.
 - Process lifecycle, cancellation, reattachment, and receipts are observable.
 - Backend-specific code must not decide kernel strategy or silently retry globally.
+- Environment passports and stable snapshot acquisition describe fidelity
+  and distinguish unavailable verification infrastructure from candidate code
+  failure; they do not authorize network access or create execution policy.
 
 ## Work Guidance
 

@@ -60,6 +60,12 @@ class TaskInspectionService:
             "children": [
                 e for e in details if "Child" in str(e["type"]) or "Delegat" in str(e["type"])
             ],
+            "capability_decisions": [
+                e
+                for e in details
+                if str(e["type"])
+                in {"StrategySelected", "CapabilityDecision", "AffordanceGapDetected"}
+            ],
         }
         return {
             "task_id": task_id,

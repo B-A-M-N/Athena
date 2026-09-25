@@ -813,14 +813,25 @@ class CapabilityDispatcher:
             )
             self._escalate_complex_prepared_batch(prepared_calls)
             issues = DispatchRepair.preflight_issues(prepared_calls)
+            failures = DispatchRepair.preflight_failures(prepared_calls)
             if issues:
                 first = requests[0]
+                error = "batch_preflight_failed: " + "; ".join(issues)
+                # The failed result is model-visible on the next turn. Keep
+                # the typed issue list in output as well as metadata; an
+                # empty result otherwise makes recovery look like an
+                # unexplained failure and encourages repeated malformed
+                # batches.
+                diagnostic_output = error
+                if failures:
+                    diagnostic_output += "\n" + "; ".join(str(item) for item in failures)
                 result = CapabilityResult(
                     first.call_id or new_id("call"),
                     first.capability_id,
                     CapabilityResultStatus.FAILED,
-                    error="batch_preflight_failed: " + "; ".join(issues),
-                    metadata={"preflight_issues": issues},
+                    output=diagnostic_output,
+                    error=error,
+                    metadata={"preflight_issues": issues, "preflight_failures": failures},
                 )
                 await self._emit(
                     EV["CAPABILITY_FAILED"],

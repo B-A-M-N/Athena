@@ -137,7 +137,16 @@ class ReasoningLoop:
                         },
                         task,
                     )
-                return await kernel._finalize(task, state, TaskStatus.FAILED, "model unavailable")
+                # A late provider failure must not erase durable progress.
+                # Preserve the task as PARTIAL when prior work evidence exists;
+                # a provider outage before any work remains FAILED.
+                status = TaskStatus.PARTIAL if state.work_evidence else TaskStatus.FAILED
+                detail = str(exc)
+                if state.work_evidence:
+                    detail = f"model unavailable after partial work: {detail}"
+                else:
+                    detail = f"model unavailable: {detail}"
+                return await kernel._finalize(task, state, status, detail)
             except Exception as exc:  # rationale: kernel boundary preserves truthful terminal state
                 return await kernel._finalize(
                     task, state, TaskStatus.FAILED, f"kernel failure: {exc}"

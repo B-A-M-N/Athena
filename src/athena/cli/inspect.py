@@ -312,6 +312,38 @@ def _render_events(events: list[Event]) -> None:
         print(line)
 
 
+def _render_capability_decisions(events: list[Event], *, verbose: bool) -> None:
+    decisions = [event for event in events if event.type == "CapabilityDecision"]
+    if not decisions:
+        return
+    print()
+    print(chat.bold("Capability decisions"))
+    print(_SECTIONS)
+    latest = dict(decisions[-1].payload or {})
+    for record in list(latest.get("decisions") or ())[-32:]:
+        capability_id = str(record.get("capability_id") or "?")
+        disposition = str(record.get("disposition") or "unknown")
+        reason = str(record.get("reason") or "")
+        print(f"  {capability_id}: {disposition} — {reason}")
+        if verbose:
+            evidence = record.get("evidence") or ()
+            if evidence:
+                print(f"    evidence: {', '.join(str(item) for item in evidence)}")
+    for gap in list(latest.get("gaps") or ())[-16:]:
+        print(
+            f"  {gap.get('required_capability') or '?'}: Missing — "
+            f"{gap.get('reason') or 'observed capability gap'}"
+        )
+    for event in events:
+        if event.type != "AffordanceGapDetected":
+            continue
+        payload = event.payload or {}
+        print(
+            f"  {payload.get('missing_affordance') or '?'}: Missing — "
+            f"{payload.get('route') or 'affordance gap'}"
+        )
+
+
 async def run_inspect(service: Any, task_id: str, *, verbose: bool = False) -> int:
     """Render a full inspection of ``task_id``. Returns process exit code."""
     task = await _get_task(service, task_id)
@@ -382,6 +414,8 @@ async def run_inspect(service: Any, task_id: str, *, verbose: bool = False) -> i
         print("  <unavailable — liability state is not certified>")
         return 2
     _render_provider_recoveries(recoveries)
+
+    _render_capability_decisions(events, verbose=verbose)
 
     _render_events(events)
 

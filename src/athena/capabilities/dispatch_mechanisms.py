@@ -495,6 +495,22 @@ class DispatchRepair(_Mechanism):
                 issues.append(f"{path}: schema_validation invalid arguments")
         return issues
 
+    @staticmethod
+    def preflight_failures(
+        prepared_calls: list[PreparedCapabilityCall],
+    ) -> list[dict[str, object]]:
+        """Project structured preparation failures without prose parsing."""
+        return [
+            {
+                "capability_id": prepared.capability_id,
+                "code": prepared.failure.code,
+                "detail": prepared.failure.detail,
+                "schema_errors": list(prepared.failure.schema_errors),
+            }
+            for prepared in prepared_calls
+            if prepared.executor is None and prepared.failure is not None
+        ]
+
     async def _prepare_each(
         self,
         requests: list[CapabilityRequest],
@@ -1058,6 +1074,23 @@ class PolicyGate(_Mechanism):
             "expires_at": expires_at.isoformat(),
             # SESSION-scoped grants must survive resolution; keyed on this.
             "session_id": getattr(request, "session_id", None),
+            # Trusted orchestration may bind a parked request to a durable
+            # candidate continuation. These host-owned fields are copied
+            # only from CapabilityRequest.metadata, never model arguments.
+            **{
+                key: request.metadata[key]
+                for key in (
+                    "shadow_branch_id",
+                    "shadow_operation_index",
+                    "shadow_remaining_operations",
+                    "shadow_candidate_fingerprint",
+                    "shadow_environment_fingerprint",
+                )
+                if key in request.metadata
+            },
+            "policy_revision": str(
+                getattr(getattr(self._d, "policy", None), "_policy_revision", "1")
+            ),
         }
 
         if self._d._approval_store is not None:

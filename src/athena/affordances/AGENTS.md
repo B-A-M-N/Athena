@@ -24,3 +24,4 @@ Run affordance tests and `./scripts/architecture-lint --quiet`.
 | `reflection_ports.py` | Read-only descriptor, availability, prerequisite, and provenance projections; subordinate to `CapabilityFabric`. |
 | `search.py` | Read-only capability relevance/ranking projection using fabric-owned descriptor and prerequisite callbacks; no inventory or authorization authority. |
 | `overlay_lifecycle.py` | Generated overlay registration, revision validation, activation, supersession, deprecation, and task cleanup through explicit fabric-owned maps/store callbacks. |
+| `store.py` | Durable generated records and active-family CAS; canary rollback restores the exact predecessor atomically and retains the superseded canary for audit. |

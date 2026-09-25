@@ -327,6 +327,10 @@ class AthenaConfig:
     # ``pack:repo-tools``, and ``delegate:reviewer``. A named capability
     # profile contributes its own required entries.
     required_capabilities: tuple[str, ...] = ()
+    # Benchmark/operator-controlled switch for observed capability activation
+    # preflight. Disabled means strategy sees only the objective/inventory;
+    # it does not remove canonical dispatch, policy, or execution guards.
+    activation_preflight_enabled: bool = True
     capability_profile: str | None = None
     capability_profiles: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # Role-divided models (Hermes-style): role name -> {"allowed": [...],

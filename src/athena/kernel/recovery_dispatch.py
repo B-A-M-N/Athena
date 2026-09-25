@@ -9,10 +9,12 @@ the sole next-action and termination authority.
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from collections.abc import Mapping
 from typing import Any, Awaitable, Callable
 
 from athena.protocol.messages import CapabilityCallBlock, CapabilityResultBlock
+from athena.protocol.context import SubstantiveStrain
 
 __all__ = ["RecoveryDispatchMechanism"]
 
@@ -32,6 +34,11 @@ class RecoveryDispatchMechanism:
         self._update_metadata = update_metadata
         self._candidate_payload = candidate_payload
         self._failed_fingerprints = failed_fingerprints
+
+    @staticmethod
+    def _strain(state: Any) -> SubstantiveStrain:
+        value = getattr(state, "substantive_strain", None)
+        return value if isinstance(value, SubstantiveStrain) else SubstantiveStrain()
 
     async def record_speculative_failure(
         self, task: Any, state: Any, result: CapabilityResultBlock
@@ -176,6 +183,11 @@ class RecoveryDispatchMechanism:
         )
         attempted = set(getattr(state, "generated_recovery_repair_fingerprints", ()) or ())
         if repair_fingerprint in attempted:
+            strain = self._strain(state)
+            state.substantive_strain = replace(
+                strain,
+                failed_repairs=strain.failed_repairs + 1,
+            )
             return "generated recovery proposal repeats the failed repair"
         state.generated_recovery_repair_fingerprints = [
             *sorted(attempted),
@@ -218,6 +230,11 @@ class RecoveryDispatchMechanism:
         failed = self._failed_fingerprints(state.speculative_failure_records)
         if any(not explanation for _, explanation in candidate_calls):
             state.speculative_recovery_rejections += 1
+            strain = self._strain(state)
+            state.substantive_strain = replace(
+                strain,
+                contradictory_diagnoses=strain.contradictory_diagnoses + 1,
+            )
             return "speculative recovery requires changes_from_previous"
         if not any(
             self._fingerprint(proposal) not in failed
@@ -225,6 +242,11 @@ class RecoveryDispatchMechanism:
             for proposal in proposals
         ):
             state.speculative_recovery_rejections += 1
+            strain = self._strain(state)
+            state.substantive_strain = replace(
+                strain,
+                unchanged_verification_outcomes=strain.unchanged_verification_outcomes + 1,
+            )
             return "speculative recovery proposal repeats the failed approach"
         state.speculative_recovery_attempts += 1
         state.speculative_recovery_pending = False

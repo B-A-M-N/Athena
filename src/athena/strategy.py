@@ -9,7 +9,13 @@ import json
 import re
 from typing import Any
 
-from athena.protocol.context import StrategySelectionRecord
+from athena.protocol.context import (
+    ActivationDecision,
+    CapabilityNeed,
+    CapabilityOpportunity,
+    DiscoveryGap,
+    StrategySelectionRecord,
+)
 
 RESPONSE_ONLY = "response_only"
 OBSERVABLE_WORK_REQUIRED = "observable_work_required"
@@ -752,6 +758,10 @@ class StrategyGuidance:
     discovery_state: str = "not_required"
     turn_intent: str = RESPONSE
     work_requirement: str = RESPONSE_ONLY
+    capability_needs: tuple[CapabilityNeed, ...] = ()
+    discovery_gaps: tuple[DiscoveryGap, ...] = ()
+    activation_decisions: tuple[ActivationDecision, ...] = ()
+    capability_opportunities: tuple[CapabilityOpportunity, ...] = ()
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -767,6 +777,14 @@ class StrategyGuidance:
             "discovery_state": self.discovery_state,
             "turn_intent": self.turn_intent,
             "work_requirement": self.work_requirement,
+            "capability_needs": tuple(item.to_record() for item in self.capability_needs),
+            "discovery_gaps": tuple(item.to_record() for item in self.discovery_gaps),
+            "activation_decisions": tuple(
+                item.to_record() for item in self.activation_decisions
+            ),
+            "capability_opportunities": tuple(
+                item.to_record() for item in self.capability_opportunities
+            ),
         }
 
 
@@ -777,6 +795,8 @@ def select_strategy(
     discovery_state: str | None = None,
     missing_affordance: str | None = None,
     require_tools: bool = False,
+    capability_needs: Iterable[CapabilityNeed | Mapping[str, Any]] = (),
+    discovery_gaps: Iterable[DiscoveryGap | Mapping[str, Any]] = (),
 ) -> StrategyGuidance:
     """Select bounded advisory guidance from visible affordance evidence.
 
@@ -786,6 +806,23 @@ def select_strategy(
     same typed evidence before selection.
     """
     text = str(objective or "").casefold()
+    needs = tuple(_coerce_capability_need(value) for value in capability_needs)
+    gaps = tuple(_coerce_discovery_gap(value) for value in discovery_gaps)
+    missing_affordance = missing_affordance or next(
+        (gap.required_capability for gap in gaps if gap.required_capability),
+        None,
+    )
+    observed_needs = tuple(
+        need
+        for need in needs
+        if need.kind in {
+            "dependency_missing",
+            "repeated_failure",
+            "generated_capability_available",
+            "skill_applicable",
+            "untestable_requirement",
+        }
+    )
     intent = resolve_turn_intent(objective)
     # Only a DEFINITELY response-only turn has no capability surface at all.
     # This early return is important: discovery evidence is not harmless
@@ -818,6 +855,29 @@ def select_strategy(
     actionable = intent.requires_observable_work
     state = str(discovery_state or ("resolved" if affordances else "miss"))
     work_requirement = _work_requirement(objective, intent, missing_affordance)
+
+    if missing_affordance and not any(
+        item.id == missing_affordance for item in affordances
+    ):
+        guidance = StrategyGuidance(
+            route=GAP,
+            rationale="Observed execution evidence established a required capability gap.",
+            missing_affordance=missing_affordance,
+            gap_kind="missing_affordance",
+            route_kind="affordance_gap",
+            affordances=affordances,
+            decision=GAP,
+            completion_mode=OBSERVABLE_WORK_REQUIRED,
+            discovery_state=state,
+            turn_intent=intent.kind,
+            work_requirement=work_requirement,
+        )
+        return _with_observed_decisions(
+            guidance,
+            observed_needs,
+            gaps,
+            True,
+        )
 
     # An empty inventory is not itself proof that the objective is
     # conversational. Keep response-only, discovery miss, and degraded
@@ -866,6 +926,11 @@ def select_strategy(
             affordances=affordances,
             turn_intent=intent.kind,
             work_requirement=work_requirement,
+            capability_needs=observed_needs,
+            discovery_gaps=gaps,
+            activation_decisions=_activation_decisions(
+                affordances, observed_needs, gaps, actionable=actionable
+            ),
         )
 
     if actionable and state in {"miss", "degraded", "unavailable"}:
@@ -998,6 +1063,15 @@ def select_strategy(
         # Keep it visible as direct evidence instead of inventing a missing
         # ``capabilities`` umbrella gap.
         candidates = tuple(sorted(available))
+    exact_observed = tuple(
+        dict.fromkeys(
+            need.required_capability
+            for need in observed_needs
+            if need.required_capability in available
+        )
+    )
+    if exact_observed:
+        candidates = (*exact_observed, *tuple(item for item in candidates if item not in exact_observed))
     # The first candidate names the selected route's primary affordance.  A
     # convenient fallback must not make a materially different route look
     # equivalent to the requested one.
@@ -1049,6 +1123,7 @@ def select_strategy(
         turn_intent=intent.kind,
         work_requirement=work_requirement,
     )
+    guidance = _with_observed_decisions(guidance, observed_needs, gaps, actionable)
     return guidance
 
 
@@ -1120,6 +1195,25 @@ def build_strategy_selection_record(
 def _work_requirement(objective: str, intent: TurnIntent, missing_affordance: str | None) -> str:
     """Classify task need independently from the visible capability inventory."""
     if missing_affordance:
+        # Preserve the observed operational need while still allowing an
+        # already-visible exact primitive to be selected as the direct route.
+        if intent.kind in {MUTATION, EXTERNAL_ACTION}:
+            terms = set(_tokens(objective))
+            if terms & {
+                "bug",
+                "class",
+                "code",
+                "function",
+                "implementation",
+                "logic",
+                "module",
+                "parser",
+                "package",
+                "repair",
+                "test",
+                "tests",
+            }:
+                return SPECULATIVE_CHANGE
         return MISSING_AFFORDANCE
     if intent.kind in {MUTATION, EXTERNAL_ACTION}:
         terms = set(_tokens(objective))
@@ -1239,6 +1333,140 @@ def _coerce_affordance(value: str | Mapping[str, Any] | Any) -> StrategyAffordan
         effects=tuple(sorted(_string_values(getattr(value, "effects", ())))),
         tags=tuple(sorted(_string_values(getattr(value, "tags", ())))),
         output_schema=dict(getattr(value, "output_schema", None) or {}),
+    )
+
+
+def _coerce_capability_need(value: CapabilityNeed | Mapping[str, Any]) -> CapabilityNeed:
+    if isinstance(value, CapabilityNeed):
+        return value
+    return CapabilityNeed(
+        need_id=str(value.get("need_id") or value.get("id") or "need"),
+        kind=str(value.get("kind") or "observed_need"),
+        description=str(value.get("description") or ""),
+        required_capability=(
+            str(value["required_capability"])
+            if value.get("required_capability")
+            else None
+        ),
+        evidence=tuple(str(item) for item in (value.get("evidence") or ())),
+    )
+
+
+def _coerce_discovery_gap(value: DiscoveryGap | Mapping[str, Any]) -> DiscoveryGap:
+    if isinstance(value, DiscoveryGap):
+        return value
+    return DiscoveryGap(
+        gap_id=str(value.get("gap_id") or value.get("id") or "gap"),
+        required_capability=str(
+            value.get("required_capability") or value.get("missing_affordance") or ""
+        ),
+        reason=str(value.get("reason") or "observed discovery gap"),
+        evidence=tuple(str(item) for item in (value.get("evidence") or ())),
+        kind=str(value.get("kind") or "missing_affordance"),
+    )
+
+
+def _activation_decisions(
+    affordances: tuple[StrategyAffordance, ...],
+    needs: tuple[CapabilityNeed, ...],
+    gaps: tuple[DiscoveryGap, ...],
+    *,
+    actionable: bool,
+) -> tuple[ActivationDecision, ...]:
+    records: list[ActivationDecision] = []
+    for item in affordances:
+        need = next(
+            (
+                value
+                for value in needs
+                if value.required_capability
+                and _matches(item.id, value.required_capability)
+            ),
+            None,
+        )
+        gap = next(
+            (
+                value
+                for value in gaps
+                if value.required_capability and _matches(item.id, value.required_capability)
+            ),
+            None,
+        )
+        evidence = tuple(need.evidence if need else ()) + tuple(gap.evidence if gap else ())
+        if not item.dependency_ready:
+            disposition, reason = "unavailable", "dependency evidence is not ready"
+        elif not item.environment_compatible:
+            disposition, reason = "unavailable", "environment evidence is incompatible"
+        elif not item.available:
+            disposition, reason = "unavailable", "capability is not currently available"
+        elif need is not None:
+            disposition, reason = "considered", need.description or "matched observed need"
+        elif gap is not None:
+            disposition, reason = "considered", gap.reason
+        else:
+            disposition, reason = (
+                ("skipped", "no observed requirement matched this capability")
+                if actionable
+                else ("deferred", "not needed for this response-only turn")
+            )
+        records.append(
+            ActivationDecision(
+                capability_id=item.id,
+                disposition=disposition,
+                reason=reason,
+                evidence=evidence,
+                need_id=need.need_id if need else None,
+                gap_id=gap.gap_id if gap else None,
+            )
+        )
+    existing = {record.capability_id for record in records}
+    for gap in gaps:
+        if gap.required_capability and gap.required_capability not in existing:
+            records.append(
+                ActivationDecision(
+                    capability_id=gap.required_capability,
+                    disposition="missing",
+                    reason=gap.reason,
+                    evidence=gap.evidence,
+                    gap_id=gap.gap_id,
+                )
+            )
+            existing.add(gap.required_capability)
+    return tuple(records)
+
+
+def _with_observed_decisions(
+    guidance: StrategyGuidance,
+    needs: tuple[CapabilityNeed, ...],
+    gaps: tuple[DiscoveryGap, ...],
+    actionable: bool,
+) -> StrategyGuidance:
+    decisions = _activation_decisions(
+        guidance.affordances,
+        needs,
+        gaps,
+        actionable=actionable,
+    )
+    opportunities = tuple(
+        CapabilityOpportunity(
+            capability_id=record.capability_id,
+            source="observed_fact",
+            reason=record.reason,
+            evidence=record.evidence,
+            need_id=record.need_id,
+            gap_id=record.gap_id,
+        )
+        for record in decisions
+        if record.disposition in {"considered", "missing", "unavailable"}
+    )
+    return StrategyGuidance(
+        **{
+            **guidance.__dict__,
+            "capability_needs": needs,
+            "discovery_gaps": gaps,
+            "activation_decisions": decisions,
+            "capability_opportunities": opportunities,
+        }
     )
 
 

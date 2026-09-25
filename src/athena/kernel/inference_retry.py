@@ -104,13 +104,14 @@ async def invoke_with_retries(
     attempted: set[tuple[str, str]] = set()
     selection_for_attempt = selection
     compiled_for_attempt = compiled
+    same_model_retry = False
     effective_policy = broker._k._router.effective_policy(task.model_policy)
     max_attempts = min(broker._fallback_attempts, effective_policy.max_model_attempts)
     for attempt in range(max_attempts):
         if state.cancel.is_set():
             raise RequestCancelled("task cancelled")
         pair = (selection_for_attempt.provider, selection_for_attempt.model)
-        if pair in attempted:
+        if pair in attempted and not same_model_retry:
             raise last_err or ModelUnavailable(
                 f"no candidate model excludes failed model selections {sorted(attempted)}"
             )
@@ -154,9 +155,17 @@ async def invoke_with_retries(
             if attempt >= max_attempts - 1:
                 raise
             attempted.add(pair)
-            selection_for_attempt, compiled_for_attempt = await prepare_fallback(
-                broker._k, task, compiled_for_attempt, attempted=frozenset(attempted), error=exc
-            )
+            try:
+                selection_for_attempt, compiled_for_attempt = await prepare_fallback(
+                    broker._k, task, compiled_for_attempt, attempted=frozenset(attempted), error=exc
+                )
+            except ModelUnavailable:
+                if len(attempted) != 1:
+                    raise
+                selection_for_attempt, compiled_for_attempt = await prepare_fallback(
+                    broker._k, task, compiled_for_attempt, attempted=frozenset(), error=exc
+                )
+                same_model_retry = True
             continue
         from athena.kernel.inference_broker import _request_fingerprint
 
@@ -278,11 +287,24 @@ async def invoke_with_retries(
             if attempt >= max_attempts - 1:
                 break
             attempted.add((selection_for_attempt.provider, selection_for_attempt.model))
-            selection_for_attempt, compiled_for_attempt = await prepare_fallback(
-                broker._k,
-                task,
-                compiled_for_attempt,
-                attempted=frozenset(attempted),
-                error=exc,
-            )
+            try:
+                selection_for_attempt, compiled_for_attempt = await prepare_fallback(
+                    broker._k,
+                    task,
+                    compiled_for_attempt,
+                    attempted=frozenset(attempted),
+                    error=exc,
+                )
+                same_model_retry = False
+            except ModelUnavailable:
+                if len(attempted) != 1:
+                    raise
+                selection_for_attempt, compiled_for_attempt = await prepare_fallback(
+                    broker._k,
+                    task,
+                    compiled_for_attempt,
+                    attempted=frozenset(),
+                    error=exc,
+                )
+                same_model_retry = True
     raise last_err or ModelUnavailable("no model available")

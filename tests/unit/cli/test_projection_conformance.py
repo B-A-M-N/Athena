@@ -855,3 +855,43 @@ def test_background_and_repair_attention_do_not_create_terminal_task_failure():
 
     assert state.status == "THINKING"
     assert state.attention is False
+
+
+def test_capability_decision_and_work_graph_are_projected_as_dismissible_diagnostics():
+    from athena.presentation.projection import ProjectionState
+
+    state = ProjectionState()
+    state.reduce(
+        "CapabilityDecision",
+        {
+            "decisions": [
+                {
+                    "capability_id": "parser.ast.compare",
+                    "disposition": "unavailable",
+                    "reason": "not in effective inventory",
+                    "evidence": ["preflight:unknown_capability"],
+                    "readiness": {"policy": "allowed"},
+                    "policy_reason": "scope",
+                    "generated_tool_proof": {"status": "candidate"},
+                    "outcome": "pending",
+                }
+            ]
+        },
+    )
+    state.reduce(
+        "WorkGraphUpdated",
+        {
+            "digest": "abc123",
+            "graph": {"task_id": "t1", "revision": 2, "nodes": []},
+        },
+    )
+    assert state.capability_decisions
+    assert state.diagnostics[-2]["kind"] == "capability_decisions"
+    assert state.diagnostics[-2]["dismissible"] is True
+    assert state.diagnostics[-1] == {
+        "kind": "work_graph",
+        "title": "Work graph",
+        "dismissible": True,
+        "digest": "abc123",
+        "graph": {"task_id": "t1", "revision": 2, "nodes": []},
+    }

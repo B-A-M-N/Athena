@@ -118,6 +118,133 @@ class StrategySelectionRecord:
 
 
 @dataclass(frozen=True)
+class CapabilityNeed:
+    """An observed requirement for a capability, independent of prompt words."""
+
+    need_id: str
+    kind: str
+    description: str
+    required_capability: str | None = None
+    evidence: tuple[str, ...] = ()
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "need_id": self.need_id,
+            "kind": self.kind,
+            "description": self.description,
+            "required_capability": self.required_capability,
+            "evidence": list(self.evidence),
+        }
+
+
+@dataclass(frozen=True)
+class DiscoveryGap:
+    """A capability gap established from observed execution evidence."""
+
+    gap_id: str
+    required_capability: str
+    reason: str
+    evidence: tuple[str, ...] = ()
+    kind: str = "missing_affordance"
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "gap_id": self.gap_id,
+            "required_capability": self.required_capability,
+            "reason": self.reason,
+            "evidence": list(self.evidence),
+            "kind": self.kind,
+        }
+
+
+@dataclass(frozen=True)
+class ActivationDecision:
+    """Observable disposition of one capability opportunity; not an invocation."""
+
+    capability_id: str
+    disposition: str
+    reason: str
+    evidence: tuple[str, ...] = ()
+    need_id: str | None = None
+    gap_id: str | None = None
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "capability_id": self.capability_id,
+            "disposition": self.disposition,
+            "reason": self.reason,
+            "evidence": list(self.evidence),
+            "need_id": self.need_id,
+            "gap_id": self.gap_id,
+        }
+
+
+@dataclass(frozen=True)
+class CapabilityOpportunity:
+    """A bounded opportunity discovered from needs, gaps, and current fabric."""
+
+    capability_id: str
+    source: str
+    reason: str
+    evidence: tuple[str, ...] = ()
+    need_id: str | None = None
+    gap_id: str | None = None
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "capability_id": self.capability_id,
+            "source": self.source,
+            "reason": self.reason,
+            "evidence": list(self.evidence),
+            "need_id": self.need_id,
+            "gap_id": self.gap_id,
+        }
+
+
+@dataclass(frozen=True)
+class SubstantiveStrain:
+    """Bounded evidence that execution quality, not formatting, is degrading."""
+
+    repeated_failures: int = 0
+    failed_repairs: int = 0
+    contradictory_diagnoses: int = 0
+    unchanged_verification_outcomes: int = 0
+    unproductive_tool_uses: int = 0
+    successful_turns: int = 0
+
+    @property
+    def score(self) -> int:
+        return (
+            self.repeated_failures
+            + 2 * self.failed_repairs
+            + 2 * self.contradictory_diagnoses
+            + self.unchanged_verification_outcomes
+            + self.unproductive_tool_uses
+        )
+
+    def preferred_correction(self) -> str | None:
+        if self.contradictory_diagnoses or self.unchanged_verification_outcomes:
+            return "new_observation_or_test"
+        if self.repeated_failures or self.unproductive_tool_uses:
+            return "different_capability_strategy"
+        if self.failed_repairs:
+            return "materially_changed_repair"
+        return None
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "repeated_failures": self.repeated_failures,
+            "failed_repairs": self.failed_repairs,
+            "contradictory_diagnoses": self.contradictory_diagnoses,
+            "unchanged_verification_outcomes": self.unchanged_verification_outcomes,
+            "unproductive_tool_uses": self.unproductive_tool_uses,
+            "successful_turns": self.successful_turns,
+            "score": self.score,
+            "preferred_correction": self.preferred_correction(),
+        }
+
+
+@dataclass(frozen=True)
 class ContextDigest:
     """Bounded, durable context state shared by compilers and repositories."""
 
@@ -268,6 +395,11 @@ __all__ = [
     "ContextBlock",
     "ContextDigest",
     "StrategySelectionRecord",
+    "CapabilityNeed",
+    "DiscoveryGap",
+    "ActivationDecision",
+    "CapabilityOpportunity",
+    "SubstantiveStrain",
     "ContextDigestStore",
     "provenance_from_mapping",
     "row_to_digest",

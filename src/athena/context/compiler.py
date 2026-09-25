@@ -17,6 +17,7 @@ into a bounded, provider-neutral model request.  It:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -321,6 +322,7 @@ class ContextCompiler:
         safety_margin: int = 1024,
         principal_id: str = DEFAULT_PRINCIPAL_ID,
         capability_limit: int = 12,
+        activation_preflight_enabled: bool = True,
     ) -> None:
         self._message_store = message_store
         self._memory_store = memory_store
@@ -351,6 +353,7 @@ class ContextCompiler:
         self._degradations: list[ContextDegradation] = []
         self._degradations_dropped = 0
         self._static_cache: OrderedDict[tuple[Any, ...], _StaticContext] = OrderedDict()
+        self._activation_preflight_enabled = bool(activation_preflight_enabled)
         # Single-flight registry: prevents duplicate concurrent static-context
         # loads for the same key.  The first caller computes; waiters share.
         self._inflight_static: dict[tuple[Any, ...], asyncio.Future[_StaticContext]] = {}
@@ -652,6 +655,8 @@ class ContextCompiler:
         skills_needed = _skills_context_needed(task.objective)
         require_tools = bool(task.model_policy.require_tools)
         tool_eligible = not is_explicit_response_turn(task.objective)
+        inventory = await self._effective_capability_inventory(task)
+        capability_needs, discovery_gaps = self._observed_strategy_facts(task, inventory)
         (
             blocks,
             memories,
@@ -666,11 +671,19 @@ class ContextCompiler:
                 if memory_mode is not MemoryRetrievalMode.SKIP
                 else _empty_list()
             ),
-            self._load_skills(task) if skills_needed else _empty_skill_retrieval(),
+            (
+                self._load_skills(task, inventory=inventory)
+                if skills_needed
+                else _empty_skill_retrieval()
+            ),
             self._load_research(task) if research_needed else _empty_list(),
             self._load_workflows(task),
             (
-                self._load_capabilities(task=task, require_tools=require_tools)
+                self._load_capabilities(
+                    task=task,
+                    require_tools=require_tools,
+                    inventory=inventory,
+                )
                 if tool_eligible or require_tools
                 else _empty_capability_result()
             ),
@@ -681,6 +694,8 @@ class ContextCompiler:
             strategy_evidence,
             discovery_state=discovery_state,
             require_tools=require_tools,
+            capability_needs=capability_needs if self._activation_preflight_enabled else (),
+            discovery_gaps=discovery_gaps if self._activation_preflight_enabled else (),
         )
         from athena.strategy import build_strategy_selection_record
 
@@ -743,6 +758,7 @@ class ContextCompiler:
                 return None
             revisions.append(revision)
         workspace = task.workspace
+        inventory = self._effective_capability_inventory_sync(task)
         policy = task.model_policy
         return (
             task.id,
@@ -760,6 +776,15 @@ class ContextCompiler:
             self.skill_limit,
             self.capability_limit,
             tuple(revisions),
+            inventory.cache_key if inventory is not None else "legacy_inventory",
+            repr(task.capability_policy),
+            hashlib.sha256(
+                json.dumps(
+                    (task.metadata or {}).get("_task_work_graph") or {},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest(),
         )
 
     async def _load_context_blocks(self, task: TaskSpec) -> list[_Entry]:
@@ -925,10 +950,14 @@ class ContextCompiler:
         return entries
 
     async def _load_capabilities(
-        self, *, task: TaskSpec | None = None, require_tools: bool = False
+        self,
+        *,
+        task: TaskSpec | None = None,
+        require_tools: bool = False,
+        inventory=None,
     ) -> tuple[tuple[CapabilityDescriptor, ...], tuple[StrategyAffordance, ...], str]:
         return await ContextRetrieval(self)._load_capabilities(
-            task=task, require_tools=require_tools
+            task=task, require_tools=require_tools, inventory=inventory
         )
 
     async def _select_relevant_capabilities(
@@ -1002,8 +1031,53 @@ class ContextCompiler:
     ) -> list[Any]:
         return await ContextRetrieval(self)._load_memories(task, mode=mode)
 
-    async def _load_skills(self, task: TaskSpec) -> SkillRetrieval:
-        return await ContextRetrieval(self)._load_skills(task)
+    async def _load_skills(self, task: TaskSpec, *, inventory=None) -> SkillRetrieval:
+        return await ContextRetrieval(self)._load_skills(task, inventory=inventory)
+
+    def _effective_capability_inventory_sync(self, task: TaskSpec):
+        method = getattr(self._capability_registry, "effective_inventory", None)
+        if method is None:
+            return None
+        return method(
+            task_id=task.id,
+            project_id=task.workspace.id if task.workspace else None,
+            user_id=self._principal_id,
+            workspace=task.workspace,
+            policy=task.capability_policy,
+            policy_revision=repr(task.capability_policy),
+        )
+
+    async def _effective_capability_inventory(self, task: TaskSpec):
+        snapshot = self._effective_capability_inventory_sync(task)
+        if hasattr(snapshot, "__await__"):
+            snapshot = await snapshot
+        return snapshot
+
+    def _observed_strategy_facts(self, task: TaskSpec, inventory):
+        """Reconcile durable observed facts with the current effective fabric."""
+        needs = list((task.metadata or {}).get("_capability_needs", ()) or ())
+        gaps = list((task.metadata or {}).get("_discovery_gaps", ()) or ())
+        reconciled_gaps = []
+        for raw in gaps[-32:]:
+            if not isinstance(raw, Mapping):
+                continue
+            gap = dict(raw)
+            capability_id = str(gap.get("required_capability") or "")
+            current = inventory.capability(capability_id) if inventory is not None else None
+            if current is not None and current.policy_reason == "permitted" and current.available:
+                needs.append(
+                    {
+                        "need_id": f"need:available:{capability_id}",
+                        "kind": "generated_capability_available",
+                        "description": "previously missing capability is now available",
+                        "required_capability": capability_id,
+                        "evidence": tuple(gap.get("evidence") or ())
+                        + (f"fabric_generation:{inventory.fabric_generation}",),
+                    }
+                )
+            else:
+                reconciled_gaps.append(gap)
+        return tuple(needs[-32:]), tuple(reconciled_gaps[-32:])
 
     def _project_entries(self, workspace: str | None) -> list[_Entry]:
         return ContextRetrieval(self)._project_entries(workspace)

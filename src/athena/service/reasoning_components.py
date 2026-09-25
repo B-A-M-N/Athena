@@ -91,6 +91,7 @@ async def build_reasoning_components(
         reserve_output=cfg.reserve_output,
         principal_id=cfg.cache_namespace,
         workspace_reader=ports.workspace_reader(),
+        activation_preflight_enabled=cfg.activation_preflight_enabled,
     )
     ports.compiler = compiler
 
@@ -155,6 +156,7 @@ async def build_reasoning_components(
         workflow_store=ports.workflow_store,
         workflow_fabric=ports.fabric,
         workflow_runner=workflow_runner,
+        checkpoint_manager=getattr(ports, "checkpoints", None),
     )
     ports.kernel = kernel
 
