@@ -29,8 +29,14 @@ pub(crate) struct FrameContext<'a> {
     pub(crate) oi_target: &'a OiTarget,
     pub(crate) chassis_material: &'a ChassisMaterial,
     pub(crate) dirty: DirtyDomains,
-    pub(crate) effect_phase: f32,
-    pub(crate) motion_time: f32,
+    /// The presentation timeline, resolved once by the frame runtime.
+    ///
+    /// This replaces two separate clocks - a `motion_time` the character's
+    /// position followed and an `effect_phase` everything else followed - whose
+    /// units *changed with the visual mode*, so a mode change moved the world
+    /// and the body by different amounts at once. One clock with a named input
+    /// per effect cannot do that.
+    pub(crate) clock: super::timeline::PresentationClock,
 }
 
 #[derive(Clone, Copy)]
@@ -66,8 +72,7 @@ pub(crate) fn draw_frame(context: FrameContext<'_>) {
         oi_target,
         chassis_material,
         dirty,
-        effect_phase,
-        motion_time,
+        clock,
     } = context;
     let metrics = UiFontMetrics {
         body: text.metrics_for(FontRole::Body),
@@ -96,7 +101,7 @@ pub(crate) fn draw_frame(context: FrameContext<'_>) {
             &geometry,
             projection,
             focused,
-            effect_phase,
+            clock.continuous,
             presentation,
             chassis_material,
         );
@@ -114,8 +119,7 @@ pub(crate) fn draw_frame(context: FrameContext<'_>) {
                     width: geometry.oi_inner.width,
                     height: geometry.oi_inner.height,
                     projection,
-                    effect_phase,
-                    motion_time,
+                    clock,
                     options,
                     presentation,
                     stencil_available,
@@ -146,8 +150,7 @@ pub(crate) fn draw_frame(context: FrameContext<'_>) {
                 width: geometry.oi_inner.width,
                 height: geometry.oi_inner.height,
                 projection,
-                effect_phase,
-                motion_time,
+                clock,
                 options,
                 presentation,
                 stencil_available,
@@ -159,8 +162,21 @@ pub(crate) fn draw_frame(context: FrameContext<'_>) {
     // copied with the cabinet before the window-owned Xft text is painted.
     if dirty.full && !options.cabinet_only {
         text.with_clip(geometry.prompt, || {
-            draw_status_cursor(text, &geometry, focused, input_buffer, effect_phase);
+            draw_status_cursor(text, &geometry, focused, input_buffer, clock.continuous);
         });
+    }
+
+    // The Athena turn rails are OpenGL geometry, so they have to be painted in
+    // this pass. `draw_text_layer` runs after this frame has been flushed and
+    // copied to the window; a `draw_rect` issued from there never reaches the
+    // screen, so the rails were silently absent from every conversation.
+    if (dirty.full || dirty.terminal) && !projection.conversation.is_empty() {
+        super::transcript::draw_transcript_rails(
+            projection,
+            geometry.operator_viewport,
+            metrics.body,
+            metrics.heading,
+        );
     }
 
     unsafe {

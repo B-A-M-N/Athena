@@ -29,6 +29,7 @@ pub(crate) struct FrameDrawResult {
 
 pub(crate) struct FrameRuntime {
     presentation_clock: PresentationClock,
+    last_frame_delta_ms: u32,
     benchmark_limit: Option<u64>,
     benchmark_done: bool,
     oi_dumped: bool,
@@ -46,6 +47,7 @@ impl FrameRuntime {
     pub(crate) fn from_options(options: &RendererOptions) -> Result<Self, String> {
         Ok(Self {
             presentation_clock: PresentationClock::from_environment()?,
+            last_frame_delta_ms: 0,
             benchmark_limit: options.benchmark_frames,
             benchmark_done: false,
             oi_dumped: false,
@@ -85,14 +87,58 @@ impl FrameRuntime {
         let presentation_time = self
             .presentation_clock
             .seconds_at_frame(self.presented_frame_sequence);
-        if context.options.animations
-            && !context.options.reduced_motion
-            && projection_is_animated(context.projection)
-        {
-            context
-                .projection
-                .advance_animation(crate::platform::active_frame_interval().as_secs_f32());
+        // The frame's real delta: the configured fixed step for deterministic
+        // captures, otherwise the measured gap since the previous presented
+        // frame. A nominal 16 ms cadence that actually delivers 48 ms after a
+        // compositor stall must advance choreography by 48 ms, or the
+        // character visibly slows under load instead of staying time-correct.
+        let frame_delta = self
+            .presentation_clock
+            .fixed_step_seconds
+            .unwrap_or_else(|| {
+                self.last_draw
+                    .map(|last| now.duration_since(last).as_secs_f32())
+                    .unwrap_or_else(|| crate::platform::active_frame_interval().as_secs_f32())
+            })
+            .clamp(0.0, 0.25);
+        let animated = context.options.animations && !context.options.reduced_motion;
+        if animated {
+            // The projection's own clocks advance whether or not a given mode
+            // is still asking for frames. That is deliberate: `is_animated` now
+            // means "this mode still has motion to show", and a mode that has
+            // settled stops requesting frames - but a settled entrance must
+            // *complete*, not freeze part-way, so its clock has to keep
+            // counting while the mode is on screen. Advancing unconditionally
+            // also means a mode that has just settled reports the truth the
+            // next time it is asked about.
+            context.projection.advance_animation(frame_delta);
+            // The mode and the event are observed here, once per presented
+            // frame, because this is the only place that knows a frame is
+            // actually being drawn. A mode that begins late in an ongoing
+            // family therefore starts its own entrance from zero rather than
+            // inheriting the family's age - which is what made a late-entering
+            // approval declare itself unanimated on its first frame and never
+            // fill its gate.
+            let mode = crate::VisualMode::from_projection(context.projection);
+            let event = crate::render::oi::choreography::event_id(context.projection, mode);
+            context.projection.animation.observe_moment(mode, event);
         }
+        // One timeline, resolved once, handed to the whole frame.
+        //
+        // The frame previously received two different notions of time: a
+        // monotonic `motion_time` for the character's position and an
+        // `effect_phase` for everything else, whose units changed with the
+        // visual mode. The result was a discontinuity at every mode change
+        // that no still frame can show and that the existing gates cannot see -
+        // position stayed smooth because it followed a different clock, while
+        // the body and the scene jumped because theirs had just changed
+        // meaning.
+        let mut clock = crate::render::timeline::PresentationClock::resolve(
+            context.projection,
+            presentation_time,
+            animated,
+        );
+        clock.delta = frame_delta;
         crate::render::frame::draw_frame(crate::render::frame::FrameContext {
             width: context.width,
             height: context.height,
@@ -108,12 +154,7 @@ impl FrameRuntime {
             oi_target: context.oi_target,
             chassis_material: context.chassis_material,
             dirty: context.dirty,
-            effect_phase: if context.options.animations && !context.options.reduced_motion {
-                context.projection.animation_phase(presentation_time)
-            } else {
-                0.0
-            },
-            motion_time: presentation_time,
+            clock,
         });
         let geometry = FrameGeometry::for_window(context.width, context.height, context.metrics);
         let mut present_regions = Vec::with_capacity(2);
@@ -160,13 +201,49 @@ impl FrameRuntime {
             context.width,
             context.height,
             context.projection,
+            self.last_frame_delta_ms,
         );
+        // Temporal sampling: a one-shot dump cannot show motion, because it
+        // latches the first frame past the bridge gate. Judging cadence,
+        // packet travel and transition timing needs successive frames of the
+        // same running scene, so a series prefix writes one numbered file per
+        // presented frame. It is opt-in and additive: with no series prefix the
+        // single-dump golden path is unchanged.
+        // Record where the character was drawn, so a temporal gate reads the
+        // trajectory instead of inferring it from pixels. Independent of the
+        // framebuffer series: one records the path, the other the images.
+        crate::platform::telemetry::record_buddy_trajectory(
+            self.presented_frame_sequence,
+            context.projection,
+            self.last_frame_delta_ms,
+        );
+        if let Ok(prefix) = env::var("ATHENA_NATIVE_OI_SERIES") {
+            let ready = context.options.cabinet_only || context.projection.last_frame_sequence > 0;
+            if ready {
+                let path = format!("{prefix}-{:04}.png", self.presented_frame_sequence);
+                if let Err(error) = crate::render::oi::dump_framebuffer(context.oi_target, &path) {
+                    eprintln!("could not write OI series frame: {error}");
+                }
+            }
+        }
         if !self.oi_dumped {
             if let Ok(path) = env::var("ATHENA_NATIVE_OI_DUMP") {
-                if let Err(error) = crate::render::oi::dump_framebuffer(context.oi_target, &path) {
-                    eprintln!("could not write OI framebuffer dump: {error}");
+                // Dump only once a bridge frame has actually been *applied*.
+                // The earlier gate tested `bridge_status`, but `Projection::apply`
+                // sets that field in the same call that installs the frame, so
+                // the condition was already true while the scene still held the
+                // previous contents. Every capture was the pre-bridge default.
+                // `last_frame_sequence` only advances once a frame lands.
+                let ready =
+                    context.options.cabinet_only || context.projection.last_frame_sequence > 0;
+                if ready {
+                    if let Err(error) =
+                        crate::render::oi::dump_framebuffer(context.oi_target, &path)
+                    {
+                        eprintln!("could not write OI framebuffer dump: {error}");
+                    }
+                    self.oi_dumped = true;
                 }
-                self.oi_dumped = true;
             }
         }
         self.redraws += 1;
@@ -178,7 +255,18 @@ impl FrameRuntime {
             self.idle_redraws += 1;
         }
         self.last_draw = Some(now);
+        self.last_frame_delta_ms = (frame_delta * 1000.0).round() as u32;
 
+        // Ask for another frame while the timeline says the frame is still
+        // moving.
+        //
+        // This is what makes a bounded one-shot actually complete. The Success
+        // scene's completion pulse was driven by a clock that was reset entering
+        // the mode and never advanced, because nothing requested the frames
+        // that would advance it - so the pulse was frozen at its initial value
+        // for as long as the mode was on screen and the completion never
+        // visibly happened. The loop asks; the timeline decides.
+        let settling = clock.wants_frames;
         let request_another_frame = if let Some(limit) = self.benchmark_limit {
             if self.redraws >= limit {
                 self.benchmark_done = true;
@@ -187,7 +275,7 @@ impl FrameRuntime {
                 true
             }
         } else {
-            false
+            settling
         };
         Some(FrameDrawResult {
             request_another_frame,
@@ -206,6 +294,7 @@ impl FrameRuntime {
                 event_redraws: self.event_redraws,
                 idle_redraws: self.idle_redraws,
                 presented_frame_sequence: self.presented_frame_sequence,
+                last_frame_delta_ms: self.last_frame_delta_ms,
             },
         });
     }

@@ -69,6 +69,20 @@ impl TextRenderer {
         self.fonts.pixel_sizes()
     }
 
+    /// The Xft face for a role, for the OI glyph atlas rasteriser.
+    ///
+    /// The atlas owns its own GPU texture; this borrows the face the catalog
+    /// already opened so there is no second font selection path.
+    pub(crate) fn font_face(&self, role: FontRole) -> *mut XftFont {
+        self.fonts.font(role)
+    }
+
+    /// The family the body face actually opened.
+    #[allow(dead_code)]
+    pub(crate) fn font_family(&self) -> &'static str {
+        self.fonts.selected_family()
+    }
+
     pub(crate) fn text_width_in(&self, role: FontRole, text: &str) -> i32 {
         let sanitized = text.replace('\0', "");
         if let Some(width) = self.widths.borrow().get(role, &sanitized) {

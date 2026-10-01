@@ -10,7 +10,7 @@ pub(crate) use super::chassis_panels::{
 
 use super::glyphs::static_glyph;
 use super::primitives::*;
-use super::theme::{GRAPHITE, PRIMARY, SECONDARY};
+use super::theme::{PRIMARY, SECONDARY};
 
 const CHASSIS_NOISE: &[u8] = include_bytes!("../../assets/athenabox/chassis_noise.ppm");
 
@@ -63,14 +63,25 @@ impl ChassisMaterial {
         }
     }
 
-    fn draw_surface(&self, rect: PixelRect) {
+    pub(crate) fn draw_surface(&self, rect: PixelRect) {
         if !self.enabled || rect.width <= 0.0 || rect.height <= 0.0 {
             return;
         }
         unsafe {
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, self.texture);
-            glColor3f(1.0, 1.0, 1.0);
+            // Additive at low weight: the texture carries grain and wear, not
+            // the surface value. Modulating it over the lit gradient crushed
+            // the ramp and read as a dirty wash.
+            //
+            // Blending must be ENABLED for the blend function to mean anything.
+            // This set glBlendFunc and then, at the end of the pass, disabled
+            // blending - but never enabled it - so with blending off the
+            // texture replaced the shell gradient outright instead of
+            // enriching it, which is the opposite of what the pass is for.
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            glColor4f(0.10, 0.10, 0.11, 0.35);
             glBegin(GL_QUADS);
             let u = rect.width / 34.0;
             let v = rect.height / 34.0;
@@ -85,6 +96,7 @@ impl ChassisMaterial {
             glEnd();
             glBindTexture(GL_TEXTURE_2D, 0);
             glDisable(GL_TEXTURE_2D);
+            glDisable(GL_BLEND);
         }
     }
 }
@@ -275,42 +287,22 @@ pub(crate) fn draw_chassis(
         (0.016, 0.017, 0.018),
     );
 
+    // The shell and deck are lit surfaces, not flat fills. The construction
+    // lives in the material pass so chassis composition stays readable.
     let shell = inset(chassis, 16.0 * scale);
-    draw_round_rect(
-        shell.x + 4.0 * scale,
-        shell.y + 7.0 * scale,
-        shell.width,
-        shell.height,
-        28.0 * scale,
-        (0.006, 0.007, 0.008),
-    );
-    draw_round_rect(
-        shell.x,
-        shell.y,
-        shell.width,
-        shell.height,
-        28.0 * scale,
-        (0.090, 0.093, 0.095),
-    );
-    material.draw_surface(inset(shell, 10.0 * scale));
+    let shell_radius = 28.0 * scale;
+    crate::render::enclosure::draw_shell(shell, shell_radius, scale, material);
     draw_round_outline_radius(
         shell.x,
         shell.y,
         shell.width,
         shell.height,
-        28.0 * scale,
-        (0.20, 0.21, 0.21),
+        shell_radius,
+        (0.22, 0.23, 0.24),
     );
 
     let deck = inset(chassis, 24.0 * scale);
-    draw_round_rect(
-        deck.x,
-        deck.y,
-        deck.width,
-        deck.height,
-        14.0 * scale,
-        GRAPHITE,
-    );
+    crate::render::enclosure::draw_deck(deck, 14.0 * scale);
     draw_round_outline_radius(
         deck.x,
         deck.y,
@@ -551,6 +543,9 @@ pub(crate) fn draw_chassis(
     );
     draw_encoder(geometry.rail.focus, scale, presentation.focus, false);
     draw_power_button(geometry.rail.power, scale, presentation.display_enabled);
+    // The identity plate's own recessed housing, then every static label on the
+    // deck. The plate body is geometry; its text is drawn by the enclosure
+    // module so the leading can follow the glyph scale.
     let plate = geometry.rail.identity_plate;
     draw_round_rect(
         plate.x,
@@ -572,142 +567,14 @@ pub(crate) fn draw_chassis(
 }
 
 fn draw_static_labels(geometry: &FrameGeometry, _projection: &Projection) {
-    let scale = geometry.scale.max(0.08);
-    // The authored cabinet scale bottoms out near 0.76 at 1280x800. Keep
-    // cabinet labels on a readable matrix instead of rounding them down to
-    // the 2px glyphs that made the native screen look like a dim status HUD.
-    let glyph_scale = (1.55 * scale).max(2.5);
-    let instrument_color = super::theme::rgb(SECONDARY);
-    let heading_color = super::theme::rgb(PRIMARY);
-    let oi_color = (0.62, 0.72, 0.76);
-    with_scissor(geometry.height, geometry.header, || {
-        let header_y = geometry.header.y + (geometry.header.height - 7.0 * glyph_scale) * 0.5;
-        draw_bitmap_text(
-            geometry.header.x + geometry.u(22.0),
-            header_y,
-            "ATHENA",
-            (glyph_scale * 0.82).max(2.25),
-            (0.74, 0.82, 0.86),
-            geometry.header.x + geometry.u(112.0),
-        );
-    });
-
-    for (rect, label, color) in [
-        (
-            geometry.operator_outer,
-            "ATHENA // OPERATOR CONSOLE",
-            heading_color,
-        ),
-        (geometry.oi_outer, "ATHENA OI // GLASS COMPUTE", oi_color),
-    ] {
-        with_scissor(geometry.height, rect, || {
-            draw_bitmap_text(
-                rect.x + geometry.u(24.0),
-                rect.y + geometry.u(14.0),
-                label,
-                (glyph_scale * 0.70).max(2.25),
-                color,
-                rect.right() - geometry.u(24.0),
-            );
-        });
-    }
-
-    let speaker = geometry.rail.speaker;
-    with_scissor(geometry.height, speaker, || {
-        draw_bitmap_text(
-            speaker.x + geometry.u(9.0),
-            speaker.bottom() - geometry.u(17.0),
-            "VENT",
-            (glyph_scale * 0.58).max(2.25),
-            instrument_color,
-            speaker.right() - geometry.u(9.0),
-        );
-    });
-
-    let system = geometry.rail.system_status;
-    with_scissor(geometry.height, system, || {
-        // The three compact indicators keep one crisp glyph each; the module
-        // itself carries the grouped SYS/NET/ACT meaning without clipping a
-        // long label into an unreadable fragment at compact sizes.
-        for (index, label) in ["S", "N", "A"].into_iter().enumerate() {
-            draw_bitmap_text(
-                system.x + geometry.u(5.0) + index as f32 * geometry.u(32.0),
-                system.bottom() - geometry.u(17.0),
-                label,
-                (glyph_scale * 0.56).max(2.25),
-                instrument_color,
-                system.x + geometry.u(5.0) + index as f32 * geometry.u(32.0) + geometry.u(26.0),
-            );
-        }
-    });
-
-    let encoder = geometry.rail.primary_encoder;
-    with_scissor(geometry.height, encoder, || {
-        draw_bitmap_text(
-            encoder.x + geometry.u(12.0),
-            encoder.y + geometry.u(11.0),
-            "ENC",
-            (glyph_scale * 0.62).max(2.25),
-            instrument_color,
-            encoder.right() - geometry.u(8.0),
-        );
-    });
-
-    for (rect, label) in [
-        (geometry.rail.brightness, "BRI"),
-        (geometry.rail.focus, "FOCUS"),
-        (geometry.rail.power, "CRT"),
-    ] {
-        with_scissor(geometry.height, rect, || {
-            let label_scale = (glyph_scale * 0.60).max(2.25);
-            let x = rect.x + (rect.width - bitmap_width(label, label_scale)) * 0.5;
-            draw_bitmap_text(
-                x,
-                rect.y + geometry.u(11.0),
-                label,
-                label_scale,
-                instrument_color,
-                rect.right() - geometry.u(6.0),
-            );
-        });
-    }
-
-    let plate = geometry.rail.identity_plate;
-    with_scissor(geometry.height, plate, || {
-        let plate_scale = (glyph_scale * 0.62).max(2.25);
-        draw_bitmap_text(
-            plate.x + geometry.u(18.0),
-            plate.y + geometry.u(16.0),
-            "ATHENA",
-            plate_scale,
-            (0.70, 0.73, 0.70),
-            plate.right() - geometry.u(18.0),
-        );
-        draw_bitmap_text(
-            plate.x + geometry.u(18.0),
-            plate.y + geometry.u(34.0),
-            "OI // GLASS",
-            (plate_scale * 0.72).max(2.0),
-            instrument_color,
-            plate.right() - geometry.u(18.0),
-        );
-        draw_bitmap_text(
-            plate.x + geometry.u(18.0),
-            plate.y + geometry.u(58.0),
-            "MODEL 001-A",
-            2.0,
-            instrument_color,
-            plate.right() - geometry.u(18.0),
-        );
-        draw_bitmap_text(
-            plate.x + geometry.u(18.0),
-            plate.y + geometry.u(76.0),
-            "SERIAL 0001-A",
-            2.0,
-            instrument_color,
-            plate.right() - geometry.u(18.0),
-        );
-    });
+    // The deck's labels and its identity plate are one concern - fitting a word
+    // to the room it actually has - so they live together in the enclosure
+    // module beside the bay-label fitter they all share.
+    super::enclosure::draw_deck_labels(
+        geometry,
+        super::theme::rgb(SECONDARY),
+        super::theme::rgb(PRIMARY),
+    );
 }
 
 pub(crate) fn bitmap_width(value: &str, scale: f32) -> f32 {
@@ -740,12 +607,20 @@ pub(crate) fn draw_bitmap_text_styled(
     right: f32,
     style: BitmapTextStyle,
 ) {
-    let scale = scale.max(0.5).round().max(1.0);
+    // The information layer draws at 0.5 scale inside its own 2× framebuffer,
+    // which gives one physical dot per glyph cell — half the dot-matrix pitch.
+    // Clamping to 1.0 would cancel the density gain. The clamp is raised to
+    // 0.5 so a sub-half-pixel call cannot produce invisible glyphs.
+    let scale = scale.max(0.5).round().max(0.5);
     let start_x = x;
     let start_y = y;
     let mut x;
     let mut y;
-    let dot_size = (scale * 0.48).round().clamp(1.0, scale);
+    // A lit cell must stay a solid block at every scale. Sizing it at half the
+    // cell and rounding left a 1px dot inside every 2px cell, so scaled type
+    // dissolved into separated specks and stopped being readable. Keep the cell
+    // solid and express the phosphor softness through the glow pass instead.
+    let dot_size = scale.max(1.0);
     let dot_offset = ((scale - dot_size) * 0.5).round();
     let glow_size = (dot_size + (scale * 0.68).round()).max(dot_size + 1.0);
     let glow_offset = ((dot_size - glow_size) * 0.5).round();

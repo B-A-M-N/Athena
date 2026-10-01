@@ -46,7 +46,26 @@ pub(crate) fn run_window(
                 return Err(error);
             }
         };
-    let oi_target = crate::render::oi::OiTarget::new();
+    let mut oi_target = crate::render::oi::OiTarget::new();
+    let _oi_glyph_atlas = {
+        // The atlas rasterises through the catalog's body face after the GL
+        // context is current (this constructor creates its texture), so the
+        // OI text path can use the real font as soon as the window opens.
+        let font = text.font_face(crate::render::fonts::FontRole::Body);
+        let source = crate::render::oi::glyph_atlas::build_oi_glyph_source(display, screen, font);
+        source
+            .map(|source| crate::render::oi::glyph_atlas::OiGlyphAtlas::new(&source))
+            .map_err(|error| format!("could not build the OI glyph atlas: {error}"))
+    };
+    match _oi_glyph_atlas {
+        Ok(atlas) => oi_target.set_glyph_atlas(atlas),
+        Err(error) => {
+            drop(resize_cursors);
+            drop(text);
+            setup.destroy(false);
+            return Err(error);
+        }
+    }
     let chassis_material = crate::render::chassis::ChassisMaterial::new();
     let mut input_method = InputMethod::new(display, window);
     let mut writer = pty
@@ -93,6 +112,7 @@ pub(crate) fn run_window(
     let mut dirty = true;
     let mut terminal_dirty = false;
     let mut oi_motion_dirty = false;
+    let mut transcript_last_click: Option<super::window_pointer::TranscriptClick> = None;
     let mut activity_dirty = false;
     let mut configure_events = 0_u64;
     let mut steady_started: Option<Instant> = None;
@@ -162,6 +182,7 @@ pub(crate) fn run_window(
                     handle_key_press(
                         &mut event,
                         InputEventContext {
+                            projection,
                             display,
                             window,
                             screen,
@@ -190,6 +211,7 @@ pub(crate) fn run_window(
                     handle_button_press(
                         &event,
                         PointerEventContext {
+                            transcript_last_click: &mut transcript_last_click,
                             display,
                             window,
                             core,
@@ -218,6 +240,7 @@ pub(crate) fn run_window(
                     let _ = handle_motion(
                         &event,
                         PointerEventContext {
+                            transcript_last_click: &mut transcript_last_click,
                             display,
                             window,
                             core,
@@ -246,6 +269,7 @@ pub(crate) fn run_window(
                     handle_button_release(
                         &event,
                         PointerEventContext {
+                            transcript_last_click: &mut transcript_last_click,
                             display,
                             window,
                             core,
@@ -378,6 +402,11 @@ pub(crate) fn run_window(
             );
         }
         let now = Instant::now();
+        // Whether the OI needs another frame comes from the mode's own rule
+        // rather than a second, independent threshold. Two answers to "is this
+        // mode animating?" is how Success ended up unanimated while containing a
+        // phase-driven pulse, and how an approval entered after a long
+        // execution declared itself settled on its first frame.
         if options.animations && !options.reduced_motion && projection_is_animated(projection) {
             oi_motion_dirty = true;
             activity_dirty = true;

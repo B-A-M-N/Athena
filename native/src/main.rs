@@ -30,6 +30,7 @@ mod platform;
 mod projection_schema;
 pub(crate) use projection_schema::*;
 mod render;
+use crate::x11::display_probe::parse_layout_size;
 #[cfg(unix)]
 mod window_management;
 #[cfg(unix)]
@@ -40,6 +41,7 @@ pub(crate) const DEFAULT_TEXT_SCALE: f32 = 1.0;
 #[derive(Default)]
 struct Args {
     headless: bool,
+    probe_display: bool,
     dump_layout: bool,
     dump_width: i32,
     dump_height: i32,
@@ -78,6 +80,7 @@ fn parse_args_from(values: impl IntoIterator<Item = String>) -> Result<Args, Str
     while let Some(arg) = values.next() {
         match arg.as_str() {
             "--headless" => args.headless = true,
+            "--probe-display" => args.probe_display = true,
             "--benchmark-frames" => {
                 let value = values.next().ok_or("--benchmark-frames needs a count")?;
                 args.benchmark_frames = Some(
@@ -131,7 +134,7 @@ fn parse_args_from(values: impl IntoIterator<Item = String>) -> Result<Args, Str
             }
             "--help" | "-h" => {
                 println!(
-                    "athena-terminal [--headless] [--benchmark-frames N] [--dump-layout] [--cabinet-only] [--bridge-stdin|--bridge-socket PATH] [--command SHELL_CODE] [--mascot owl|cat|bot|off] [--no-animations] [--reduced-motion] [--text-scale MULTIPLIER]"
+                    "athena-terminal [--headless] [--probe-display] [--benchmark-frames N] [--dump-layout] [--cabinet-only] [--bridge-stdin|--bridge-socket PATH] [--command SHELL_CODE] [--mascot owl|cat|bot|off] [--no-animations] [--reduced-motion] [--text-scale MULTIPLIER]"
                 );
                 println!("  --headless       run the PTY/core slice without opening a window");
                 println!(
@@ -171,23 +174,6 @@ fn parse_args_from(values: impl IntoIterator<Item = String>) -> Result<Args, Str
     Ok(args)
 }
 
-fn parse_layout_size(value: &str) -> Result<(i32, i32), String> {
-    let (width, height) = value
-        .split_once('x')
-        .or_else(|| value.split_once('X'))
-        .ok_or("--dump-layout-size must be WIDTHxHEIGHT")?;
-    let width: i32 = width
-        .parse()
-        .map_err(|_| "--dump-layout-size width must be an integer")?;
-    let height: i32 = height
-        .parse()
-        .map_err(|_| "--dump-layout-size height must be an integer")?;
-    if width <= 0 || height <= 0 {
-        return Err("--dump-layout-size dimensions must be positive".to_owned());
-    }
-    Ok((width, height))
-}
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = match parse_args() {
         Ok(args) => args,
@@ -195,17 +181,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(error.into()),
     };
 
+    #[cfg(unix)]
+    if args.probe_display {
+        return x11::probe_display_json().map_err(Into::into);
+    }
     if args.dump_layout {
-        #[cfg(unix)]
-        {
-            match x11::dump_live_layout_json(args.dump_width, args.dump_height, args.text_scale) {
-                Ok(dump) => {
-                    println!("{}", serde_json::to_string_pretty(&dump)?);
-                    return Ok(());
-                }
-                Err(error) => {
-                    eprintln!("live layout probe unavailable: {error}");
-                }
+        match x11::dump_live_layout_json(args.dump_width, args.dump_height, args.text_scale) {
+            Ok(dump) => {
+                println!("{}", serde_json::to_string_pretty(&dump)?);
+                return Ok(());
+            }
+            Err(error) => {
+                eprintln!("live layout probe unavailable: {error}");
             }
         }
         let metrics = UiFontMetrics::fallback();

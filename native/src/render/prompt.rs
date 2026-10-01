@@ -137,8 +137,32 @@ pub(crate) fn draw_status_cursor(
     });
 }
 
+/// The operator-facing state for the prompt deck.
+///
+/// This mapping is presentation, not schema: it reads projection truth and
+/// decides what the operator is told. The bridge check matters because the
+/// reader publishes DISCONNECTED when the link ends rather than ERROR, and
+/// matching only "ERROR" left a lost bridge reading as READY.
+pub(crate) fn prompt_state(projection: &Projection) -> &'static str {
+    let mode = VisualMode::from_projection(projection);
+    let status = projection.status.to_ascii_lowercase();
+    let bridge = projection.bridge_status.to_ascii_lowercase();
+    if bridge.contains("error") || bridge.contains("disconnect") || status.contains("disconnect") {
+        return "DISCONNECTED";
+    }
+    if matches!(mode, VisualMode::Failure) || status.contains("fail") || status == "blocked" {
+        "FAILURE"
+    } else if matches!(mode, VisualMode::Approval) || status.contains("approval") {
+        "APPROVAL"
+    } else if mode.is_active() || status.contains("work") || status.contains("execut") {
+        "WORKING"
+    } else {
+        "READY"
+    }
+}
+
 fn human_status(projection: &Projection) -> &'static str {
-    match VisualMode::from_projection(projection).prompt_state(projection) {
+    match prompt_state(projection) {
         "APPROVAL" => "WAITING APPROVAL",
         "DISCONNECTED" => "BRIDGE DISCONNECTED",
         "FAILURE"

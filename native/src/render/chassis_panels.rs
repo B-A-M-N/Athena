@@ -6,6 +6,7 @@
 
 use athena_terminal::PixelRect;
 
+use crate::render::material::{draw_recessed_aperture, draw_shallow_display_panel};
 use crate::render::primitives::*;
 use crate::x11::FrameGeometry;
 
@@ -107,52 +108,20 @@ pub(crate) fn draw_operator_well(geometry: &FrameGeometry, focused: bool, scale:
     let outer = geometry.operator_outer;
     draw_recessed_panel(outer, scale, (0.053, 0.055, 0.056), (0.008, 0.011, 0.012));
     let inner = geometry.operator_inner;
-    draw_round_rect(
-        inner.x - 5.0 * scale,
-        inner.y - 5.0 * scale,
-        inner.width + 10.0 * scale,
-        inner.height + 10.0 * scale,
+    // A lit panel rather than a flat fill, and deliberately shallow: this
+    // display must read flatter than the convex CRT beside it.
+    draw_shallow_display_panel(
+        PixelRect {
+            x: inner.x - 5.0 * scale,
+            y: inner.y - 5.0 * scale,
+            width: inner.width + 10.0 * scale,
+            height: inner.height + 10.0 * scale,
+        },
         6.0 * scale,
-        if focused {
-            (0.012, 0.030, 0.031)
-        } else {
-            (0.010, 0.015, 0.016)
-        },
+        focused,
     );
-    // Beveled inner aperture depth shading
-    draw_rect(
-        inner.x - 2.0 * scale,
-        inner.y - 2.0 * scale,
-        inner.width + 4.0 * scale,
-        2.0 * scale,
-        (0.003, 0.005, 0.006),
-    );
-    draw_rect(
-        inner.x - 2.0 * scale,
-        inner.y - 2.0 * scale,
-        2.0 * scale,
-        inner.height + 4.0 * scale,
-        (0.003, 0.005, 0.006),
-    );
-    draw_round_outline_radius(
-        inner.x,
-        inner.y,
-        inner.width,
-        inner.height,
-        2.0 * scale,
-        (0.18, 0.23, 0.23),
-    );
-    draw_rect(
-        inner.x + 8.0 * scale,
-        inner.y + 8.0 * scale,
-        (inner.width - 16.0 * scale).max(0.0),
-        1.0 * scale,
-        if focused {
-            (0.13, 0.39, 0.37)
-        } else {
-            (0.07, 0.15, 0.15)
-        },
-    );
+    // Recessed rim: dark bevel, lit outline, header rule.
+    draw_recessed_aperture(inner, scale, focused);
 }
 
 pub(crate) fn draw_glass_crt_well(geometry: &FrameGeometry, scale: f32) {

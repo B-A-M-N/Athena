@@ -19,7 +19,7 @@ their narrow rendering or OS concerns.
 ## Work Guidance
 
 Use small modules with explicit inputs and outputs. Avoid making `main.rs`,
-`x11.rs`, or `render/oi.rs` the destination for unrelated UI behavior.
+`x11.rs`, or `oi/compose.rs` the destination for unrelated UI behavior.
 
 ## Verification
 
@@ -36,7 +36,7 @@ changes, including the locked offline build used by CI.
 | `x11/event_loop.rs` | Persistent pointer-drag session state and WM fallback timing |
 | `x11/frame_runtime.rs` | Frame cadence, dirty-domain presentation, capture sync, and render counters |
 | `x11/layout_diagnostics.rs` | Live Xft layout snapshots and bounded runtime layout dumps |
-| `x11/window_runtime.rs` | X11 window setup, event dispatch, and lifecycle teardown |
+| `x11/window_runtime.rs` | X11 window setup, event dispatch, OI glyph-atlas lifetime, and teardown |
 | `x11/window_input.rs` | XIM keyboard lookup, prompt editing, terminal bytes, zoom, and presentation controls |
 | `x11/window_pointer.rs` | Pointer scrolling, selection, presentation controls, and WM drag/resize gestures |
 | `x11/window_resize.rs` | Configure-notify surface rebinding, font/PTY resize, and resize diagnostics |

@@ -10,13 +10,15 @@ pub(crate) enum BuddyPose {
     Executing,
     Testing,
     Verifying,
+    Generating,
+    Responding,
     Approval,
     Success,
     Failure,
     Recovering,
 }
 
-pub(crate) const REQUIRED_POSES: [BuddyPose; 14] = [
+pub(crate) const REQUIRED_POSES: [BuddyPose; 16] = [
     BuddyPose::Idle,
     BuddyPose::Listening,
     BuddyPose::Thinking,
@@ -25,6 +27,8 @@ pub(crate) const REQUIRED_POSES: [BuddyPose; 14] = [
     BuddyPose::Reading,
     BuddyPose::Coding,
     BuddyPose::Executing,
+    BuddyPose::Generating,
+    BuddyPose::Responding,
     BuddyPose::Testing,
     BuddyPose::Verifying,
     BuddyPose::Approval,
@@ -33,6 +37,14 @@ pub(crate) const REQUIRED_POSES: [BuddyPose; 14] = [
     BuddyPose::Recovering,
 ];
 
+/// Kept as the state's own mapping for callers that hold a bare state string.
+///
+/// The draw path no longer uses this: it resolves a `CharacterBeat` from the
+/// choreography plan and maps that to a pose, so the state string cannot be
+/// interpreted twice. It is retained because the pose vocabulary and the state
+/// vocabulary are the same sixteen words, and a test needs to check that they
+/// have not drifted - which is only possible while both mappings exist.
+#[cfg(test)]
 pub(crate) fn pose_for_state(state: &str) -> BuddyPose {
     match state.to_ascii_lowercase().as_str() {
         "listen" | "listening" => BuddyPose::Listening,
@@ -42,6 +54,8 @@ pub(crate) fn pose_for_state(state: &str) -> BuddyPose {
         "read" | "reading" => BuddyPose::Reading,
         "code" | "coding" => BuddyPose::Coding,
         "execute" | "executing" | "working" => BuddyPose::Executing,
+        "generate" | "generating" => BuddyPose::Generating,
+        "respond" | "responding" => BuddyPose::Responding,
         "test" | "testing" => BuddyPose::Testing,
         "verify" | "verifying" => BuddyPose::Verifying,
         "approval" => BuddyPose::Approval,

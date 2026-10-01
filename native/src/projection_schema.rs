@@ -1,15 +1,20 @@
-//! Projection bridge DTO schema and animation state.
+//! Projection bridge DTO schema.
 //!
 //! These types define the stable wire contract between Python and the native
 //! binary. Keep this module versioned; do not import Python business rules.
-
+//!
 use std::collections::VecDeque;
 use std::time::Instant;
 
 use serde::Deserialize;
 
-pub(crate) const NATIVE_BRIDGE_SCHEMA_VERSION: u32 = 5;
-pub(crate) const PREVIOUS_NATIVE_BRIDGE_SCHEMA_VERSION: u32 = 4;
+#[cfg(unix)]
+mod animation;
+#[cfg(unix)]
+pub(crate) use animation::{AnimationState, frame_animation_key};
+
+pub(crate) const NATIVE_BRIDGE_SCHEMA_VERSION: u32 = 6;
+pub(crate) const PREVIOUS_NATIVE_BRIDGE_SCHEMA_VERSION: u32 = 5;
 pub(crate) const LEGACY_NATIVE_BRIDGE_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn default_bridge_schema_version() -> u32 {
@@ -68,6 +73,8 @@ pub(crate) struct ProjectionFrame {
     #[serde(default)]
     pub(crate) workspace_tree: Option<Vec<ProjectionTreeNode>>,
     #[serde(default)]
+    pub(crate) search_results: Option<ProjectionSearchResults>,
+    #[serde(default)]
     pub(crate) runtime_tree: Option<Vec<ProjectionTreeNode>>,
     #[serde(default)]
     pub(crate) trace: Option<Vec<String>>,
@@ -85,9 +92,11 @@ pub(crate) struct ProjectionFrame {
 
 #[derive(Debug, Default, Deserialize, Clone)]
 pub(crate) struct ProjectionMessage {
-    // Deliberate bridge-compatibility data: the projection DTO still carries
-    // upstream message identity even though presentation order is authoritative.
+    // Bridge-compatibility identity; presentation order is authoritative and
+    // identity is unused. Defaults stop one missing `id` from blanking the
+    // whole transcript rather than dropping one message.
     #[allow(dead_code)]
+    #[serde(default)]
     pub(crate) id: u64,
     #[serde(default)]
     pub(crate) role: String,
@@ -124,6 +133,14 @@ pub(crate) struct ProjectionAction {
     pub(crate) progress_value: Option<f64>,
     #[serde(default)]
     pub(crate) progress_determinate: bool,
+    /// The operation's own streamed output, in producer order.
+    ///
+    /// Output provenance is part of the wire contract: the global stream is
+    /// not an operation stream, and a monitor that borrowed `trace` or the
+    /// global tail attributed unrelated output to whichever operation happened
+    /// to be active. This field is the only operation-owned output source.
+    #[serde(default)]
+    pub(crate) output: Vec<String>,
 }
 
 impl ProjectionFrame {
@@ -131,9 +148,10 @@ impl ProjectionFrame {
         match self.schema_version {
             NATIVE_BRIDGE_SCHEMA_VERSION => Ok(self),
             PREVIOUS_NATIVE_BRIDGE_SCHEMA_VERSION => {
-                // v4 has defaults for the v5 additions, so normalize it
-                // explicitly rather than treating arbitrary old frames as
-                // current.
+                // v5 has defaults for the v6 additions (`output` is an
+                // operation-owned field that old producers simply omitted), so
+                // normalize it explicitly rather than treating arbitrary old
+                // frames as current.
                 self.schema_version = NATIVE_BRIDGE_SCHEMA_VERSION;
                 Ok(self)
             }
@@ -186,8 +204,37 @@ pub(crate) struct ProjectionAttention {
     pub(crate) related_object_id: Option<String>,
 }
 
+/// The typed search-result projection: navigation structure is not match
+/// evidence; this separates completed zero matches from no search at all.
 #[derive(Debug, Default, Deserialize, Clone)]
-#[allow(dead_code)]
+pub(crate) struct ProjectionSearchResults {
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub(crate) identity: String,
+    #[serde(default)]
+    pub(crate) query: String,
+    #[serde(default)]
+    pub(crate) scope: String,
+    #[serde(default)]
+    pub(crate) status: String,
+    #[serde(default)]
+    pub(crate) results: Vec<ProjectionSearchResult>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+pub(crate) struct ProjectionSearchResult {
+    #[serde(default)]
+    pub(crate) id: String,
+    #[serde(default)]
+    pub(crate) path: String,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub(crate) snippet: String,
+    #[serde(default)]
+    pub(crate) active: bool,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
 pub(crate) struct ProjectionOperation {
     #[serde(default)]
     pub(crate) id: String,
@@ -195,6 +242,7 @@ pub(crate) struct ProjectionOperation {
     pub(crate) capability: String,
     #[serde(default)]
     pub(crate) label: String,
+    #[allow(dead_code)]
     #[serde(default)]
     pub(crate) operation: String,
     #[serde(default)]
@@ -203,16 +251,27 @@ pub(crate) struct ProjectionOperation {
     pub(crate) target: String,
     #[serde(default)]
     pub(crate) state: String,
+    #[allow(dead_code)]
     #[serde(default)]
     pub(crate) action_kind: String,
+    #[allow(dead_code)]
     #[serde(default)]
     pub(crate) mutation_state: String,
+    #[allow(dead_code)]
     #[serde(default)]
     pub(crate) progress: String,
     #[serde(default)]
     pub(crate) progress_value: Option<f64>,
     #[serde(default)]
     pub(crate) progress_determinate: bool,
+    /// The operation's own streamed output, in producer order.
+    ///
+    /// Output provenance is part of the wire contract: the global stream is
+    /// not an operation stream, and a monitor that borrowed `trace` or the
+    /// global tail attributed unrelated output to whichever operation happened
+    /// to be active. This field is the only operation-owned output source.
+    #[serde(default)]
+    pub(crate) output: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -232,6 +291,55 @@ pub(crate) struct ProjectionCodeView {
     pub(crate) mutation_state: String,
     #[serde(default)]
     pub(crate) preview_truncated: bool,
+    /// Positioned diff hunks, when the producer had positions to give.
+    ///
+    /// The string `diff` above cannot say where a removal happened: a removed
+    /// line is not in the source window, so matching trimmed text against the
+    /// window found nothing and the renderer appended it to the end. It also
+    /// marked every duplicate of a changed line, collapsed whitespace-only
+    /// edits, and could mistake a `@@` header for source. Each of those
+    /// produced a plausible picture of the change that was not the change.
+    ///
+    /// These hunks carry the position on both sides, so the viewer places a
+    /// removal where it happened. Empty is a meaningful answer: the producer
+    /// had no positional information, and the renderer must not invent it.
+    #[serde(default)]
+    pub(crate) hunks: Vec<ProjectionDiffHunk>,
+    /// The 1-based line number the source window starts at.
+    ///
+    /// The window is a slice of a longer file when `preview_truncated` is set,
+    /// and numbering it from 1 would claim a position the line does not have.
+    #[serde(default)]
+    pub(crate) start_line: u32,
+    /// The line Athena is currently on, when the diff reports one.
+    ///
+    /// The viewport follows this rather than assuming the last changed line is
+    /// the cursor, which is a claim the producer never made.
+    #[serde(default)]
+    pub(crate) active_line: Option<u32>,
+}
+
+/// One contiguous run of changes, with the position it starts at.
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(default)]
+pub(crate) struct ProjectionDiffHunk {
+    pub(crate) old_start: u32,
+    pub(crate) new_start: u32,
+    pub(crate) lines: Vec<ProjectionDiffLine>,
+}
+
+/// One diff line, with the position it occupies on each side.
+///
+/// An addition has only `new_line`; a removal only `old_line`; context has
+/// both. That is what distinguishes a removal from an addition, and it is not
+/// recoverable from the text.
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(default)]
+pub(crate) struct ProjectionDiffLine {
+    pub(crate) kind: String,
+    pub(crate) old_line: Option<u32>,
+    pub(crate) new_line: Option<u32>,
+    pub(crate) text: String,
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -359,79 +467,22 @@ pub(crate) struct Projection {
     pub(crate) buddy: Option<ProjectionBuddy>,
     pub(crate) model_request: Option<ProjectionModelRequest>,
     pub(crate) workspace_tree: Vec<ProjectionTreeNode>,
+    pub(crate) search_results: Option<ProjectionSearchResults>,
     pub(crate) runtime_tree: Vec<ProjectionTreeNode>,
+    pub(crate) artifact_expanded: bool, // presentation-only operator toggle
     pub(crate) trace: Vec<String>,
     pub(crate) stream_tail: Vec<String>,
     pub(crate) failure: ProjectionFailure,
     pub(crate) conversation: Vec<ProjectionMessage>,
+    pub(crate) transcript_view: crate::render::transcript_scrollback::TranscriptView,
     pub(crate) layout: Option<serde_json::Value>,
     pub(crate) view: ProjectionView,
     pub(crate) animation: AnimationState,
 }
 
-#[derive(Debug, Default, Clone)]
-pub(crate) struct AnimationState {
-    pub(crate) key: String,
-    pub(crate) entered_at_sequence: u64,
-    pub(crate) elapsed: f32,
-    pub(crate) transition_progress: f32,
-    pub(crate) cursor_phase: f32,
-    pub(crate) scan_phase: f32,
-    pub(crate) pulse_phase: f32,
-    pub(crate) grid_phase: f32,
-    pub(crate) code_reveal: f32,
-    pub(crate) activity_phase: f32,
-}
-
-impl AnimationState {
-    pub(crate) fn observe(&mut self, key: String, frame_sequence: u64) {
-        if key == self.key {
-            return;
-        }
-        self.key = key;
-        self.entered_at_sequence = frame_sequence;
-        self.elapsed = 0.0;
-        self.transition_progress = 0.0;
-        self.cursor_phase = 0.0;
-        self.scan_phase = 0.0;
-        self.pulse_phase = 0.0;
-        self.grid_phase = 0.0;
-        self.code_reveal = 0.0;
-        self.activity_phase = 0.0;
-    }
-
-    pub(crate) fn advance(&mut self, delta_seconds: f32) {
-        if !delta_seconds.is_finite() || delta_seconds <= 0.0 {
-            return;
-        }
-        self.elapsed += delta_seconds;
-        self.transition_progress = (self.elapsed / 0.42).clamp(0.0, 1.0);
-        self.cursor_phase = (self.cursor_phase + delta_seconds * 1.10).fract();
-        self.scan_phase = (self.scan_phase + delta_seconds * 0.70).fract();
-        self.pulse_phase = (self.pulse_phase + delta_seconds * 0.90).fract();
-        self.grid_phase = (self.grid_phase + delta_seconds * 0.35).fract();
-        self.code_reveal = (self.code_reveal + delta_seconds / 0.70).clamp(0.0, 1.0);
-        self.activity_phase = (self.activity_phase + delta_seconds * 0.42).fract();
-    }
-
-    pub(crate) fn channel(&self, mode: VisualMode, fallback: f32) -> f32 {
-        if self.key.is_empty() {
-            return fallback;
-        }
-        match mode {
-            VisualMode::Approval | VisualMode::Failure => self.transition_progress,
-            VisualMode::Read => self.cursor_phase,
-            VisualMode::Search => self.scan_phase,
-            VisualMode::Think => self.pulse_phase,
-            VisualMode::Code => self.code_reveal,
-            VisualMode::Execute | VisualMode::Generate | VisualMode::Recover => self.activity_phase,
-            _ => self.elapsed,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum VisualMode {
+    #[default]
     Idle,
     Think,
     Respond,
@@ -508,31 +559,17 @@ impl VisualMode {
         )
     }
 
+    /// Whether this mode should be redrawn at all. Continuous modes always
+    /// need frames; one-shot modes animate until their own entrance settles.
+    /// The duration lives in `render::timeline`, not duplicated as a threshold.
     pub(crate) fn is_animated(self, projection: &Projection) -> bool {
-        match self {
-            Self::Idle | Self::Success => false,
-            // Approval and failure are entrance/settle animations. Once the
-            // decision surface has settled, a static frame prevents a denied
-            // or failed task from looking like it is still progressing.
-            Self::Approval => projection.animation.elapsed < 0.42,
-            Self::Failure => projection.animation.elapsed < 0.36,
-            _ => true,
+        if self == Self::Idle {
+            return false;
         }
-    }
-
-    pub(crate) fn prompt_state(self, projection: &Projection) -> &'static str {
-        let status = projection.status.to_ascii_lowercase();
-        if projection.bridge_status.starts_with("ERROR") || status.contains("disconnect") {
-            "DISCONNECTED"
-        } else if matches!(self, Self::Failure) || status.contains("fail") || status == "blocked" {
-            "FAILURE"
-        } else if matches!(self, Self::Approval) || status.contains("approval") {
-            "APPROVAL"
-        } else if self.is_active() || status.contains("work") || status.contains("execut") {
-            "WORKING"
-        } else {
-            "READY"
+        if self.animates_continuously() {
+            return true;
         }
+        projection.animation.elapsed_since_mode() < crate::render::timeline::ENTRANCE_SECONDS
     }
 }
 
@@ -553,6 +590,10 @@ impl Projection {
             self.status = status;
         }
         self.conversation = frame.conversation;
+        // A selection indexes the previous layout, so new text invalidates it.
+        // Scroll survives: a running conversation keeps following its tail
+        // unless the operator deliberately scrolled back.
+        self.transcript_view.selection = None;
         if let Some(self_host_phase) = frame.self_host_phase {
             self.self_host_phase = self_host_phase;
         }
@@ -600,6 +641,7 @@ impl Projection {
         self.buddy = frame.buddy;
         self.model_request = frame.model_request;
         self.workspace_tree = frame.workspace_tree.unwrap_or_default();
+        self.search_results = frame.search_results;
         self.runtime_tree = frame.runtime_tree.unwrap_or_default();
         self.trace = frame.trace.unwrap_or_default();
         self.stream_tail = frame.stream_tail.unwrap_or_default();
@@ -666,9 +708,9 @@ impl Projection {
         }
     }
 
-    pub(crate) fn animation_phase(&self, fallback: f32) -> f32 {
-        self.animation
-            .channel(VisualMode::from_projection(self), fallback)
+    /// The family episode key for this projection's current mode.
+    pub(crate) fn animation_key(&self) -> String {
+        format!("{:?}", VisualMode::from_projection(self).family())
     }
 
     pub(crate) fn cycle_oi_history(&mut self, delta: i32) -> bool {
@@ -705,54 +747,12 @@ impl Projection {
             let count = self.oi_history.len().saturating_sub(1).max(1);
             return index as f32 / count as f32;
         }
-        let page_count = self.attention_items.len().div_ceil(3).max(1);
+        // Shares the rail's page size; this hardcoded 3, so five pending
+        // approvals claimed two pages and the encoder hid four.
+        let page_count = crate::render::oi::attention_page_count(self);
         if page_count > 1 {
             return self.attention_page.min(page_count - 1) as f32 / (page_count - 1) as f32;
         }
         0.5
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum VisualFamily {
-    Idle,
-    Cognition,
-    Research,
-    Work,
-    Approval,
-    Failure,
-    Recovery,
-    Success,
-}
-
-impl VisualMode {
-    pub(crate) fn family(self) -> VisualFamily {
-        match self {
-            Self::Idle => VisualFamily::Idle,
-            Self::Think | Self::Respond => VisualFamily::Cognition,
-            Self::Inspect | Self::Search | Self::Read => VisualFamily::Research,
-            Self::Code | Self::Execute | Self::Test | Self::Verify | Self::Generate => {
-                VisualFamily::Work
-            }
-            Self::Approval => VisualFamily::Approval,
-            Self::Failure => VisualFamily::Failure,
-            Self::Recover => VisualFamily::Recovery,
-            Self::Success => VisualFamily::Success,
-        }
-    }
-}
-
-pub(crate) fn frame_animation_key(frame: &ProjectionFrame) -> String {
-    let mode = VisualMode::from_raw(
-        frame
-            .visual_mode
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .or(frame.semantic_state.as_deref())
-            .unwrap_or_default(),
-    );
-    // The global animation is one continuous family episode. Operation IDs
-    // change as a task moves between code, execute, test, and verify; they
-    // must not restart the scene's shared motion state.
-    format!("{:?}", mode.family())
 }

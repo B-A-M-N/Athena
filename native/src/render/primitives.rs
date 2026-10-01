@@ -127,38 +127,30 @@ pub(crate) fn draw_rect(x: f32, y: f32, width: f32, height: f32, color: (f32, f3
     }
 }
 
-pub(crate) fn draw_node(x: f32, y: f32, radius: f32, color: (f32, f32, f32)) {
-    draw_round_outline(
-        x - radius - 5.0,
-        y - radius - 5.0,
-        radius * 2.0 + 10.0,
-        radius * 2.0 + 10.0,
-        (color.0 * 0.28, color.1 * 0.28, color.2 * 0.28),
-    );
-    unsafe {
-        glColor3f(color.0, color.1, color.2);
-        glLineWidth(1.5);
-        glBegin(GL_LINE_LOOP);
-        for index in 0..8 {
-            let angle = std::f32::consts::TAU * index as f32 / 8.0;
-            glVertex2f(x + radius * angle.cos(), y + radius * angle.sin());
-        }
-        glEnd();
-    }
-    draw_rect(
-        x - 2.0,
-        y - 2.0,
-        4.0,
-        4.0,
-        (color.0 * 0.82, color.1 * 0.82, color.2 * 0.82),
-    );
+thread_local! {
+    /// The current render density: 1.0 on the dot-matrix layer, 2.0 on the
+    /// information layer. Scissor coordinates are in the current framebuffer's
+    /// physical pixels, so every logical rect must be scaled by this before
+    /// the GL call. Set by the composition when it switches layers.
+    static DENSITY_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+pub(crate) fn set_density_scale(scale: f32) {
+    DENSITY_SCALE.with(|cell| cell.set(scale));
+}
+
+pub(crate) fn current_density_scale() -> f32 {
+    DENSITY_SCALE.with(|cell| cell.get())
 }
 
 pub(crate) fn with_scissor(draw_height: i32, rect: PixelRect, draw: impl FnOnce()) {
-    let x = rect.x.max(0.0).round() as c_int;
-    let width = rect.width.max(0.0).round() as c_int;
-    let height = rect.height.max(0.0).round() as c_int;
-    let y = (draw_height as f32 - rect.bottom()).max(0.0).round() as c_int;
+    let scale = DENSITY_SCALE.with(|cell| cell.get());
+    let x = (rect.x * scale).max(0.0).round() as c_int;
+    let width = (rect.width * scale).max(0.0).round() as c_int;
+    let height = (rect.height * scale).max(0.0).round() as c_int;
+    let y = (draw_height as f32 * scale - rect.bottom() * scale)
+        .max(0.0)
+        .round() as c_int;
     unsafe {
         glEnable(GL_SCISSOR_TEST);
         glScissor(x, y, width, height);

@@ -24,16 +24,22 @@ pub(crate) struct FontCatalog {
     screen: c_int,
     faces: [FontFace; 4],
     pixel_sizes: [i32; 4],
+    /// The family the body face actually opened: "Fira Mono" when the
+    /// preferred face was available, the fallback family otherwise. The OI
+    /// probe reports it so a gate can tell a real Fira capture from a
+    /// monospace fallback without parsing fontconfig output.
+    selected_family: &'static str,
 }
 
 impl FontCatalog {
     pub(crate) fn new(display: *mut Display, screen: c_int, scale: f32) -> Result<Self, String> {
-        let (faces, pixel_sizes) = Self::open_faces(display, screen, scale)?;
+        let (faces, pixel_sizes, selected_family) = Self::open_faces(display, screen, scale)?;
         Ok(Self {
             display,
             screen,
             faces,
             pixel_sizes,
+            selected_family,
         })
     }
 
@@ -41,7 +47,7 @@ impl FontCatalog {
         display: *mut Display,
         screen: c_int,
         scale: f32,
-    ) -> Result<([FontFace; 4], [i32; 4]), String> {
+    ) -> Result<([FontFace; 4], [i32; 4], &'static str), String> {
         let pixel_sizes = Self::sizes_for_scale(scale);
         let roles = [
             (FontRole::Body, false),
@@ -50,6 +56,7 @@ impl FontCatalog {
             (FontRole::Instrument, false),
         ];
         let mut faces: Vec<FontFace> = Vec::with_capacity(roles.len());
+        let mut selected_family: &'static str = "Fira Mono";
         for ((_, bold), pixel_size) in roles.into_iter().zip(pixel_sizes) {
             let family = if bold {
                 format!("Fira Mono:style=Bold:pixelsize={pixel_size}")
@@ -72,6 +79,9 @@ impl FontCatalog {
                     unsafe { XftFontClose(display, face.font) };
                 }
                 return Err("could not open a Fontconfig monospace font".to_owned());
+            }
+            if faces.is_empty() {
+                selected_family = "monospace";
             }
             let sample = CString::new("M").expect("static glyph sample");
             let mut extents = XGlyphInfo {
@@ -98,16 +108,28 @@ impl FontCatalog {
             };
             faces.push(FontFace { font, metrics });
         }
-        Ok(([faces[0], faces[1], faces[2], faces[3]], pixel_sizes))
+        Ok((
+            [faces[0], faces[1], faces[2], faces[3]],
+            pixel_sizes,
+            selected_family,
+        ))
     }
 
+    /// Pixel sizes for the four text roles at a cabinet scale.
+    ///
+    /// The bases are the responsive cabinet contract: 16/16/14/12 in reference
+    /// space, each with a floor that keeps text legible when the window shrinks.
+    /// A later refactor raised the bases to 20/20/18/13 without updating
+    /// `scripts/check-native-layout.py`, which has enforced these bases since
+    /// the responsive cabinet contract landed — so every layout dump disagreed
+    /// with the gate that guards it.
     fn sizes_for_scale(scale: f32) -> [i32; 4] {
         let scale = scale.max(0.1);
         [
-            (20.0 * scale).round().max(16.0) as i32,
-            (20.0 * scale).round().max(16.0) as i32,
-            (18.0 * scale).round().max(15.0) as i32,
-            (13.0 * scale).round().max(12.0) as i32,
+            (16.0 * scale).round().max(16.0) as i32,
+            (16.0 * scale).round().max(16.0) as i32,
+            (14.0 * scale).round().max(14.0) as i32,
+            (12.0 * scale).round().max(12.0) as i32,
         ]
     }
 
@@ -117,7 +139,8 @@ impl FontCatalog {
         if desired == self.pixel_sizes {
             return Ok(false);
         }
-        let (faces, pixel_sizes) = Self::open_faces(self.display, self.screen, scale)?;
+        let (faces, pixel_sizes, selected_family) =
+            Self::open_faces(self.display, self.screen, scale)?;
         unsafe {
             for face in self.faces {
                 XftFontClose(self.display, face.font);
@@ -125,6 +148,7 @@ impl FontCatalog {
         }
         self.faces = faces;
         self.pixel_sizes = pixel_sizes;
+        self.selected_family = selected_family;
         Ok(true)
     }
 
@@ -134,6 +158,11 @@ impl FontCatalog {
 
     pub(crate) fn pixel_sizes(&self) -> [i32; 4] {
         self.pixel_sizes
+    }
+
+    /// The family the body face actually opened.
+    pub(crate) fn selected_family(&self) -> &'static str {
+        self.selected_family
     }
 
     pub(crate) fn font(&self, role: FontRole) -> *mut XftFont {
@@ -166,9 +195,29 @@ mod tests {
 
     #[test]
     fn native_text_sizes_keep_legibility_floor_when_cabinet_shrinks() {
-        assert_eq!(FontCatalog::sizes_for_scale(0.7655), [16, 16, 15, 12]);
-        assert_eq!(FontCatalog::sizes_for_scale(1.0), [20, 20, 18, 13]);
-        assert_eq!(FontCatalog::sizes_for_scale(1.10), [22, 22, 20, 14]);
-        assert_eq!(FontCatalog::sizes_for_scale(1.25), [25, 25, 23, 16]);
+        // Contract: 16/16/14/12 bases with a per-role legibility floor.
+        assert_eq!(FontCatalog::sizes_for_scale(0.7655), [16, 16, 14, 12]);
+        assert_eq!(FontCatalog::sizes_for_scale(1.0), [16, 16, 14, 12]);
+        assert_eq!(FontCatalog::sizes_for_scale(1.10), [18, 18, 15, 13]);
+        assert_eq!(FontCatalog::sizes_for_scale(1.25), [20, 20, 18, 15]);
+    }
+
+    /// The layout gate compares against exactly this arithmetic, so a drift
+    /// here silently fails every visual capture run.
+    #[test]
+    fn text_sizes_match_the_layout_gate_arithmetic() {
+        for scale in [0.75_f32, 0.9, 1.0, 1.1, 1.25, 1.5] {
+            let expected = [
+                (16.0_f32 * scale).round().max(16.0) as i32,
+                (16.0 * scale).round().max(16.0) as i32,
+                (14.0 * scale).round().max(14.0) as i32,
+                (12.0 * scale).round().max(12.0) as i32,
+            ];
+            assert_eq!(
+                FontCatalog::sizes_for_scale(scale),
+                expected,
+                "sizes at scale {scale} do not match the gate"
+            );
+        }
     }
 }

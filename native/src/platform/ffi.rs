@@ -12,6 +12,8 @@ pub(crate) type Atom = c_ulong;
 pub(crate) type Colormap = c_ulong;
 pub(crate) type Cursor = c_ulong;
 pub(crate) type Pixmap = c_ulong;
+pub(crate) type Drawable = c_ulong;
+pub(crate) const Z_PIXMAP: c_int = 2;
 pub(crate) type GLXPixmap = c_ulong;
 pub(crate) type GC = *mut c_void;
 pub(crate) type GLXContext = *mut c_void;
@@ -60,6 +62,7 @@ pub(crate) const GL_STENCIL_TEST: u32 = 0x0b90;
 pub(crate) const GL_BLEND: u32 = 0x0be2;
 pub(crate) const GL_SRC_ALPHA: u32 = 0x0302;
 pub(crate) const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+pub(crate) const GL_ONE: u32 = 0x0001;
 pub(crate) const GL_ALWAYS: u32 = 0x0207;
 pub(crate) const GL_EQUAL: u32 = 0x0202;
 pub(crate) const GL_KEEP: u32 = 0x1e00;
@@ -75,7 +78,6 @@ pub(crate) const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
 pub(crate) const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 pub(crate) const GL_TEXTURE_WRAP_S: u32 = 0x2802;
 pub(crate) const GL_TEXTURE_WRAP_T: u32 = 0x2803;
-pub(crate) const GL_NEAREST: c_int = 0x2600;
 pub(crate) const GL_LINEAR: c_int = 0x2601;
 pub(crate) const GL_REPEAT: c_int = 0x2901;
 pub(crate) const GL_CLAMP_TO_EDGE: c_int = 0x812f;
@@ -93,11 +95,11 @@ pub(crate) const X_BUFFER_OVERFLOW: c_int = -1;
 pub(crate) const MAX_XIM_BUFFER: usize = 16 * 1024;
 pub(crate) const MAX_CACHED_XFT_COLORS: usize = 256;
 pub(crate) const MAX_CACHED_TEXT_WIDTHS: usize = 512;
-pub(crate) const ACTIVE_FRAME_INTERVAL: Duration = Duration::from_millis(100);
+pub(crate) const ACTIVE_FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
-/// Presentation cadence override (ATHENA_NATIVE_FRAME_INTERVAL_MS).  The
-/// 100 ms default stands until a benchmarked lane justifies a faster cadence
-/// (review item 24: measurement first, then change).
+/// Presentation cadence override (ATHENA_NATIVE_FRAME_INTERVAL_MS).  Animated
+/// modes present at approximately 60 Hz; the event loop only requests frames
+/// while `wants_frames` is true, so a settled mode does not spin at this rate.
 pub(crate) fn active_frame_interval() -> Duration {
     match std::env::var("ATHENA_NATIVE_FRAME_INTERVAL_MS")
         .ok()
@@ -398,6 +400,37 @@ pub(crate) struct XftFont {
 pub(crate) type Xim = c_void;
 pub(crate) type Xic = c_void;
 
+#[repr(C)]
+pub(crate) struct XImage {
+    pub(crate) width: c_int,
+    pub(crate) height: c_int,
+    pub(crate) xoffset: c_int,
+    pub(crate) format: c_int,
+    pub(crate) data: *mut c_char,
+    pub(crate) byte_order: c_int,
+    pub(crate) bitmap_unit: c_int,
+    pub(crate) bitmap_bit_order: c_int,
+    pub(crate) bitmap_pad: c_int,
+    pub(crate) depth: c_int,
+    pub(crate) bytes_per_line: c_int,
+    pub(crate) bits_per_pixel: c_int,
+    pub(crate) red_mask: c_ulong,
+    pub(crate) green_mask: c_ulong,
+    pub(crate) blue_mask: c_ulong,
+    pub(crate) obdata: *mut c_void,
+    pub(crate) f: XImageFuncs,
+}
+
+#[repr(C)]
+pub(crate) struct XImageFuncs {
+    pub(crate) create_image: *mut c_void,
+    pub(crate) destroy_image: Option<unsafe extern "C" fn(*mut XImage) -> c_int>,
+    pub(crate) get_pixel: Option<unsafe extern "C" fn(*mut XImage, c_int, c_int) -> c_ulong>,
+    pub(crate) put_pixel: *mut c_void,
+    pub(crate) sub_image: *mut c_void,
+    pub(crate) add_pixel: *mut c_void,
+}
+
 #[link(name = "X11")]
 unsafe extern "C" {
     pub(crate) fn XOpenDisplay(name: *const c_char) -> *mut Display;
@@ -479,6 +512,27 @@ unsafe extern "C" {
         values: *mut c_void,
     ) -> GC;
     pub(crate) fn XFreeGC(display: *mut Display, gc: GC) -> c_int;
+    pub(crate) fn XGetImage(
+        display: *mut Display,
+        drawable: Drawable,
+        x: c_int,
+        y: c_int,
+        width: CUint,
+        height: CUint,
+        plane_mask: c_ulong,
+        format: c_int,
+    ) -> *mut XImage;
+    pub(crate) fn XDestroyImage(image: *mut XImage) -> c_int;
+    pub(crate) fn XSetForeground(display: *mut Display, gc: GC, foreground: c_ulong) -> c_int;
+    pub(crate) fn XFillRectangle(
+        display: *mut Display,
+        drawable: Drawable,
+        gc: GC,
+        x: c_int,
+        y: c_int,
+        width: CUint,
+        height: CUint,
+    ) -> c_int;
     pub(crate) fn XCopyArea(
         display: *mut Display,
         source: Pixmap,
@@ -619,6 +673,7 @@ unsafe extern "C" {
         colormap: Colormap,
     ) -> *mut XftDraw;
     pub(crate) fn XftDrawDestroy(draw: *mut XftDraw);
+    pub(crate) fn XftDrawCreateBitmap(display: *mut Display, drawable: Drawable) -> *mut XftDraw;
     pub(crate) fn XftFontOpenName(
         display: *mut Display,
         screen: c_int,

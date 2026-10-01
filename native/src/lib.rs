@@ -722,3 +722,62 @@ mod tests {
         assert!(terminal.snapshot()[2].starts_with("fourth"));
     }
 }
+
+#[cfg(test)]
+mod layout_separation_tests {
+    use crate::{NativePixelLayout, UiFontMetrics};
+
+    /// The two displays must never touch, at any supported size.
+    ///
+    /// `layout_fits_supported_small_windows` proved every rect stays inside the
+    /// window, which is necessary but not sufficient: two rects can both be
+    /// inside the window and still overlap. The central mullion is what makes
+    /// this read as one instrument rather than two windows, and nothing
+    /// asserted it survived scaling.
+    #[test]
+    fn the_mullion_separates_the_displays_at_every_size() {
+        for (width, height) in [
+            (1, 1),
+            (80, 40),
+            (320, 240),
+            (640, 480),
+            (1170, 659),
+            (1280, 720),
+            (1280, 800),
+            (1672, 941),
+            (1920, 1080),
+        ] {
+            let layout = NativePixelLayout::for_window(width, height, UiFontMetrics::fallback());
+            let operator_right = layout.operator_outer.x + layout.operator_outer.width;
+            let oi_left = layout.oi_outer.x;
+            assert!(
+                oi_left >= operator_right,
+                "the displays overlap at {width}x{height}: operator ends at \
+                 {operator_right}, the CRT starts at {oi_left}"
+            );
+        }
+    }
+
+    /// The canonical design size - the one the reference was measured against -
+    /// must be in the containment set.
+    #[test]
+    fn the_canonical_size_is_contained_and_separated() {
+        let layout = NativePixelLayout::for_window(1672, 941, UiFontMetrics::fallback());
+        assert!(
+            layout.oi_outer.x >= layout.operator_outer.x + layout.operator_outer.width,
+            "the CRT must not start inside the operator display"
+        );
+        for rect in [
+            layout.header,
+            layout.operator_inner,
+            layout.oi_inner,
+            layout.prompt,
+        ] {
+            assert!(rect.x >= 0.0 && rect.y >= 0.0, "{rect:?} starts off-window");
+            assert!(
+                rect.x + rect.width <= 1672.0 && rect.y + rect.height <= 941.0,
+                "{rect:?} ends off-window"
+            );
+        }
+    }
+}

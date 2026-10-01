@@ -1,3 +1,4 @@
+use super::material::draw_vertical_gradient;
 use super::primitives::{draw_outline_rect, draw_rect};
 use super::text::{FontRole, TextRenderer};
 use super::theme::{DIM, OPERATOR_BACKGROUND, PRIMARY, SECONDARY};
@@ -8,6 +9,16 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color as TermColor, NamedColor};
 
+/// The value the operator aperture ramps toward at its foot.
+///
+/// Dimmer than the default cell so text keeps its contrast, but not black: a
+/// screen that falls away entirely at the bottom reads as an unlit void rather
+/// than a display sitting in a housing.
+fn operator_backdrop_floor() -> (f32, f32, f32) {
+    let (r, g, b) = rgb_f32(OPERATOR_BACKGROUND);
+    (r * 0.55, g * 0.62, b * 0.72)
+}
+
 pub(crate) fn draw_terminal_background(
     core: &NativeTerminalCore,
     geometry: &FrameGeometry,
@@ -16,12 +27,19 @@ pub(crate) fn draw_terminal_background(
     // Terminal-only invalidation must be a repaint, not an additive draw.
     // Clearing the entire aperture first removes glyphs left behind by
     // shorter writes, carriage returns, ANSI cursor movement, and scrollback.
-    draw_rect(
-        geometry.operator_viewport.x,
-        geometry.operator_viewport.y,
-        geometry.operator_viewport.width,
-        geometry.operator_viewport.height,
+    //
+    // The repaint used to lay down one perfectly flat rectangle of
+    // OPERATOR_BACKGROUND, which is also the default cell colour - so the
+    // whole operator screen read as a pasted-on textarea rather than a lit
+    // panel, and it overwrote the well treatment the chassis had drawn. The
+    // cell background stays exactly that colour (cell comparison below depends
+    // on it, and a user's own background must still paint over this), but the
+    // aperture itself gets a shallow vertical ramp whose value is chosen so a
+    // default-background cell drawn on top is still the dominant surface.
+    draw_vertical_gradient(
+        geometry.operator_viewport,
         rgb_f32(OPERATOR_BACKGROUND),
+        operator_backdrop_floor(),
     );
     let content = core.renderable_content();
     let columns = core.size().columns.max(1);

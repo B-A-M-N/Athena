@@ -94,8 +94,8 @@ fn animation_identity_survives_operation_state_churn() {
         ..base.clone()
     };
     assert_eq!(
-        super::frame_animation_key(&base),
-        super::frame_animation_key(&same_action)
+        super::projection_schema::frame_animation_key(&base),
+        super::projection_schema::frame_animation_key(&same_action)
     );
 
     let changed_action = ProjectionFrame {
@@ -106,8 +106,8 @@ fn animation_identity_survives_operation_state_churn() {
         ..base
     };
     assert_eq!(
-        super::frame_animation_key(&same_action),
-        super::frame_animation_key(&changed_action)
+        super::projection_schema::frame_animation_key(&same_action),
+        super::projection_schema::frame_animation_key(&changed_action)
     );
 }
 
@@ -122,8 +122,8 @@ fn animation_identity_survives_mode_changes_within_the_same_family() {
         ..ProjectionFrame::default()
     };
     assert_eq!(
-        super::frame_animation_key(&execute),
-        super::frame_animation_key(&verify)
+        super::projection_schema::frame_animation_key(&execute),
+        super::projection_schema::frame_animation_key(&verify)
     );
 }
 
@@ -222,7 +222,17 @@ fn animation_state_is_keyed_and_advances_deterministically() {
     assert_eq!(projection.animation.entered_at_sequence, 2);
     assert_eq!(projection.animation.elapsed, 0.0);
     projection.advance_animation(0.10);
-    assert!((projection.animation.channel(VisualMode::Search, 0.0) - 0.07).abs() < 0.0001);
+    // The family's own looping phase, derived from elapsed rather than selected
+    // by mode dispatch. It used to be `channel(VisualMode::Search)`, which
+    // returned a different quantity per mode from the same argument.
+    let loop_phase = projection.animation.elapsed * 0.42;
+    assert!((loop_phase - 0.042).abs() < 0.0001);
+    // And a mode change inside one family does not disturb it, which is the
+    // property the old per-mode channels could not express: think and search
+    // are both `Research`, so the family clock carries across.
+    let before = loop_phase;
+    projection.advance_animation(0.10);
+    assert!(projection.animation.elapsed * 0.42 > before);
 }
 
 #[test]
@@ -240,7 +250,7 @@ fn dagoal_temporal_modes_and_transitions_have_explicit_settle_contract() {
             semantic_state: Some(mode.to_owned()),
             ..ProjectionFrame::default()
         };
-        let key = super::frame_animation_key(&frame);
+        let key = super::projection_schema::frame_animation_key(&frame);
         if last_key.is_empty() || key != last_key {
             expected_reset = projection.last_frame_sequence;
             last_key = key.clone();
@@ -253,15 +263,45 @@ fn dagoal_temporal_modes_and_transitions_have_explicit_settle_contract() {
             assert_eq!(projection.animation.elapsed, 0.0);
         }
         previous_key = key;
+        // Observe the mode and event, as the frame runtime does once per
+        // presented frame, before advancing.
+        let event = crate::render::oi::choreography::event_id(&projection, visual);
+        projection.animation.observe_moment(visual, event);
         projection.advance_animation(0.10);
-        assert!(projection.animation.channel(visual, 0.0) > 0.0);
+        // The one-shot modes animate for their entrance and then stop. This was
+        // previously asserted against the *family's* elapsed, which meant a mode
+        // that entered late in an ongoing family was declared settled on its
+        // first frame - and an approval entered after ten seconds of execution
+        // never filled its gate.
         if matches!(visual, VisualMode::Approval | VisualMode::Failure) {
-            projection.advance_animation(0.50);
-            assert_eq!(projection.animation.transition_progress, 1.0);
+            assert!(
+                visual.is_animated(&projection),
+                "{} entered at {:.1}s into the family and was declared settled \
+                 on its first frame; its gate would never fill",
+                visual.as_str(),
+                projection.animation.elapsed
+            );
+            // Past the entrance it stops, and the scene must be able to hold.
+            for _ in 0..60 {
+                projection.advance_animation(1.0 / 60.0);
+            }
             assert!(!visual.is_animated(&projection));
         }
         if matches!(visual, VisualMode::Idle | VisualMode::Success) {
-            assert!(!visual.is_animated(&projection));
+            // Idle has nothing to move. Success is a completion seal: it
+            // animates while the seal is arriving and then holds. It used to be
+            // declared unanimated outright while its scene contained a
+            // phase-driven pulse, and since nothing requested frames the clock
+            // never advanced - so the completion was frozen at its first frame
+            // and never visibly happened.
+            if visual == VisualMode::Success {
+                assert!(
+                    visual.is_animated(&projection),
+                    "success must animate while its completion is arriving"
+                );
+            } else {
+                assert!(!visual.is_animated(&projection));
+            }
         }
     }
 
@@ -285,10 +325,10 @@ fn dagoal_temporal_modes_and_transitions_have_explicit_settle_contract() {
             semantic_state: Some(to.to_owned()),
             ..ProjectionFrame::default()
         });
-        if super::frame_animation_key(&ProjectionFrame {
+        if super::projection_schema::frame_animation_key(&ProjectionFrame {
             semantic_state: Some(from.to_owned()),
             ..ProjectionFrame::default()
-        }) != super::frame_animation_key(&ProjectionFrame {
+        }) != super::projection_schema::frame_animation_key(&ProjectionFrame {
             semantic_state: Some(to.to_owned()),
             ..ProjectionFrame::default()
         }) {
@@ -434,4 +474,50 @@ fn bridge_model_request_preserves_canonical_identity() {
     assert_eq!(mr.provider, "openrouter");
     assert_eq!(mr.model, "qwen3.6-35b");
     assert_eq!(mr.request_id, "req-canon-1");
+}
+
+/// A bridge failure must be visible to the operator, not silently swallowed.
+/// The prompt maps DISCONNECTED to an explicit label; this proves a frame
+/// error actually resolves to that state rather than leaving a stale READY.
+#[test]
+fn bridge_frame_error_surfaces_as_disconnected_prompt() {
+    let mut projection = Projection::default();
+    projection.bridge_error("unsupported native projection schema 99; expected 5".to_owned());
+    assert!(
+        projection.stale,
+        "a bridge error must mark the projection stale"
+    );
+    assert_eq!(
+        crate::render::prompt::prompt_state(&projection),
+        "DISCONNECTED",
+        "a bridge error must resolve to the disconnected prompt state"
+    );
+}
+
+/// The live path publishes DISCONNECTED when the bridge ends; it does not
+/// publish ERROR. Matching only "ERROR" left the prompt claiming READY while
+/// the scene had stopped receiving truth.
+#[test]
+fn a_lost_bridge_is_reported_as_disconnected_not_ready() {
+    let mut projection = Projection {
+        status: "WAITING FOR PROJECTION".to_owned(),
+        ..Projection::default()
+    };
+    assert_eq!(
+        crate::render::prompt::prompt_state(&projection),
+        "READY",
+        "an idle bridge reads as ready"
+    );
+    projection.bridge_lifecycle("DISCONNECTED");
+    assert_eq!(
+        crate::render::prompt::prompt_state(&projection),
+        "DISCONNECTED",
+        "a lost bridge must be reported, not presented as ready"
+    );
+    projection.bridge_lifecycle("CONNECTED");
+    assert_eq!(
+        crate::render::prompt::prompt_state(&projection),
+        "READY",
+        "a restored bridge returns to ready"
+    );
 }

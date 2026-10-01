@@ -11,7 +11,6 @@ pub(crate) const DIM: (u8, u8, u8) = (118, 136, 148);
 pub(crate) const FAILURE: (u8, u8, u8) = (190, 105, 112);
 pub(crate) const AMBER: (u8, u8, u8) = (190, 160, 104);
 pub(crate) const SUCCESS: (u8, u8, u8) = (128, 177, 151);
-pub(crate) const GRAPHITE: (f32, f32, f32) = (0.028, 0.030, 0.031);
 
 pub(crate) fn mode_color(mode: &str) -> (u8, u8, u8) {
     if mode.eq_ignore_ascii_case("failure") || mode.eq_ignore_ascii_case("blocked") {

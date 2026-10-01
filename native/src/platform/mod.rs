@@ -19,7 +19,7 @@ pub(crate) use input_method::bounded_lookup_length;
 pub(crate) use input_method::{InputMethod, lookup_key, terminal_key_bytes};
 
 #[path = "telemetry.rs"]
-mod telemetry;
+pub(crate) mod telemetry;
 pub(crate) use telemetry::{
     RenderCounters, RenderStatsContext, finish_steady_interval, process_cpu_seconds,
     write_presentation_sync, write_render_stats,

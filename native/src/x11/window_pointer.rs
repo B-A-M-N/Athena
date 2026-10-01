@@ -2,6 +2,51 @@
 
 use std::time::{Duration, Instant};
 
+/// How long two presses may be apart to count as a double-click.
+const DOUBLE_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// How far apart two presses may be and still count as a double-click.
+const DOUBLE_CLICK_SLOP: i32 = 6;
+
+/// The previous transcript press, for double-click detection.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TranscriptClick {
+    pub(crate) at: Instant,
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+}
+
+/// The transcript's laid-out lines and row height, for pointer hit-testing.
+fn transcript_hit_lines(
+    context: &PointerEventContext<'_>,
+    geometry: &FrameGeometry,
+) -> (
+    Vec<crate::render::transcript_selection::TranscriptLine>,
+    f32,
+    f32,
+) {
+    let body = context.metrics.body;
+    (
+        crate::render::transcript::laid_out_lines(
+            context.projection,
+            geometry.operator_viewport,
+            body,
+            context.metrics.heading,
+        ),
+        body.height,
+        // The measured glyph advance, so hit-testing resolves the same column
+        // the renderer drew. Selection geometry that disagrees with the
+        // displayed text is worse than no selection at all.
+        body.width,
+    )
+}
+
+/// Lines the transcript moves per wheel notch.
+///
+/// Three matches the terminal's own scroll granularity, so the wheel feels the
+/// same wherever the pointer is.
+const SCROLL_LINES: i32 = 3;
+
 use super::*;
 
 pub(crate) struct PointerEventContext<'a> {
@@ -12,6 +57,9 @@ pub(crate) struct PointerEventContext<'a> {
     pub(crate) writer: &'a mut std::fs::File,
     pub(crate) input_buffer: &'a mut InputBuffer,
     pub(crate) selection: &'a mut Selection,
+    /// Previous transcript press, so a second one in quick succession is a
+    /// double-click. `None` before the first press.
+    pub(crate) transcript_last_click: &'a mut Option<TranscriptClick>,
     pub(crate) resize_cursors: &'a mut ResizeCursors,
     pub(crate) width: i32,
     pub(crate) height: i32,
@@ -39,16 +87,57 @@ pub(crate) fn handle_button_press(event: &XEvent, context: PointerEventContext<'
             button.y as f32,
             geometry.oi_inner,
         );
-        let changed = if over_encoder && context.projection.attention_items.len() > 1 {
+        // Order matters: the attention rail lives *inside* the OI aperture,
+        // so a broad `oi_inner` test placed before the rail test swallowed
+        // every rail click and left the `over_attention` branch unreachable.
+        // An approval could be paged only by the encoder, never by the rail it
+        // is drawn in.
+        // The encoder pages the attention rail; the rail itself pages it too,
+        // because an approval is drawn in the rail and paged only from the
+        // encoder was unreachable. Both call the same thing, so they are one
+        // arm rather than two that happen to agree.
+        let over_page =
+            over_attention || (over_encoder && context.projection.attention_items.len() > 1);
+        let changed = if over_page {
             crate::render::oi::cycle_attention_page(context.projection, -1)
         } else if over_encoder || geometry.oi_inner.contains(button.x, button.y) {
             context.projection.cycle_oi_history(-1)
-        } else if over_attention {
-            crate::render::oi::cycle_attention_page(context.projection, -1)
         } else {
             false
         };
-        if !changed {
+        // The wheel belongs to the conversation only when it is over the
+        // operator display *and* a conversation is on screen. It previously
+        // always drove transcript scrollback, so paging the attention rail or
+        // the OI history on the right CRT also scrolled the left transcript -
+        // two displays, one gesture, and the operator could not read history on
+        // one side without losing their place on the other. It also previously
+        // always drove terminal scrollback, which is empty during a
+        // conversation, so scrolling a transcript did nothing at all. Fall
+        // through to the terminal only once the transcript is at its limit.
+        let over_conversation = !context.projection.conversation.is_empty()
+            && geometry.operator_viewport.contains(button.x, button.y);
+        let _scrolled = over_conversation
+            && crate::render::transcript_scrollback::scroll_conversation(
+                context.projection,
+                SCROLL_LINES,
+                geometry.operator_viewport.width - 40.0,
+                geometry.operator_viewport.height,
+                context.metrics.body,
+            );
+        // Scrolling stays owned by the surface under the pointer.
+        //
+        // The fall-through to terminal scrollback was conditioned on the
+        // transcript *moving*, so a wheel gesture over the operator display did
+        // nothing at all when the conversation was already at its limit - and
+        // the gesture was handed to a terminal scrollback that is hidden
+        // behind the transcript, moving content the operator cannot see. The
+        // pointer was over a surface, the surface consumed the gesture, and the
+        // display appeared frozen.
+        //
+        // Ownership is now by position: over the conversation the conversation
+        // takes it, whether or not it had anywhere to go. Terminal scrollback
+        // is reached only when the pointer is genuinely elsewhere.
+        if !changed && !over_conversation {
             context.core.scroll_display(Scroll::Delta(3));
         }
         mark_dirty(context.dirty, context.activity_dirty);
@@ -61,19 +150,63 @@ pub(crate) fn handle_button_press(event: &XEvent, context: PointerEventContext<'
             button.y as f32,
             geometry.oi_inner,
         );
-        let changed = if over_encoder && context.projection.attention_items.len() > 1 {
+        // Order matters: the attention rail lives *inside* the OI aperture,
+        // so a broad `oi_inner` test placed before the rail test swallowed
+        // every rail click and left the `over_attention` branch unreachable.
+        // An approval could be paged only by the encoder, never by the rail it
+        // is drawn in.
+        // The encoder pages the attention rail; the rail itself pages it too,
+        // because an approval is drawn in the rail and paged only from the
+        // encoder was unreachable. Both call the same thing, so they are one
+        // arm rather than two that happen to agree.
+        let over_page =
+            over_attention || (over_encoder && context.projection.attention_items.len() > 1);
+        let changed = if over_page {
             crate::render::oi::cycle_attention_page(context.projection, 1)
         } else if over_encoder || geometry.oi_inner.contains(button.x, button.y) {
             context.projection.cycle_oi_history(1)
-        } else if over_attention {
-            crate::render::oi::cycle_attention_page(context.projection, 1)
         } else {
             false
         };
-        if !changed {
+        // Back towards the live tail, and only over the operator display.
+        let over_conversation = !context.projection.conversation.is_empty()
+            && geometry.operator_viewport.contains(button.x, button.y);
+        let _scrolled = over_conversation
+            && crate::render::transcript_scrollback::scroll_conversation(
+                context.projection,
+                -SCROLL_LINES,
+                geometry.operator_viewport.width - 40.0,
+                geometry.operator_viewport.height,
+                context.metrics.body,
+            );
+        if !changed && !over_conversation {
             context.core.scroll_display(Scroll::Delta(-3));
         }
         mark_dirty(context.dirty, context.activity_dirty);
+    } else if button.button == 2 {
+        // Middle click is the conventional word-select gesture, and it is the
+        // one a trackpad user reaches for. Without it the only way to select a
+        // word was to drag across it exactly, which asks for precision the
+        // transcript does not deserve.
+        if !context.projection.conversation.is_empty() {
+            let geometry =
+                FrameGeometry::for_window(context.width, context.height, context.metrics);
+            if geometry.operator_viewport.contains(button.x, button.y) {
+                let (lines, row_height, cell_width) = transcript_hit_lines(&context, &geometry);
+                let selected = crate::render::transcript_scrollback::select_word(
+                    &mut context.projection.transcript_view.selection,
+                    &lines,
+                    button.x as f32,
+                    button.y as f32,
+                    row_height,
+                    cell_width,
+                );
+                if selected {
+                    *context.selection = None;
+                    mark_dirty(context.dirty, context.activity_dirty);
+                }
+            }
+        }
     } else if button.button == 1 {
         if context.mapped && !context.window_destroyed {
             set_input_focus_if_mapped(context.display, context.window, context.mapped);
@@ -143,6 +276,59 @@ pub(crate) fn handle_button_press(event: &XEvent, context: PointerEventContext<'
                     .input_buffer
                     .set_cursor_chars(offset, button.state & SHIFT_MASK != 0);
                 mark_dirty(context.dirty, context.activity_dirty);
+            } else if !context.projection.conversation.is_empty()
+                && geometry.operator_viewport.contains(button.x, button.y)
+            {
+                // The transcript occupies the operator viewport, so the
+                // terminal's cell selection described text that was not on
+                // screen. Select against the transcript's own layout.
+                let (lines, row_height, cell_width) = transcript_hit_lines(&context, &geometry);
+                // A second press in quick succession, in the same place, is a
+                // double-click and selects the whole word. Every text surface
+                // behaves this way, and without it the only way to select a word
+                // is to drag across it exactly. Middle click already does this
+                // for trackpads; a desktop mouse has no middle click.
+                let now = Instant::now();
+                let double = (*context.transcript_last_click).is_some_and(|last| {
+                    now.duration_since(last.at) < DOUBLE_CLICK_WINDOW
+                        && (last.x - button.x).abs() < DOUBLE_CLICK_SLOP
+                        && (last.y - button.y).abs() < DOUBLE_CLICK_SLOP
+                });
+                *context.transcript_last_click = Some(TranscriptClick {
+                    at: now,
+                    x: button.x,
+                    y: button.y,
+                });
+                let began = if double {
+                    crate::render::transcript_scrollback::select_word(
+                        &mut context.projection.transcript_view.selection,
+                        &lines,
+                        button.x as f32,
+                        button.y as f32,
+                        row_height,
+                        cell_width,
+                    )
+                } else {
+                    crate::render::transcript_scrollback::begin_selection(
+                        &mut context.projection.transcript_view.selection,
+                        &lines,
+                        button.x as f32,
+                        button.y as f32,
+                        row_height,
+                        cell_width,
+                    )
+                };
+                if began {
+                    *context.selection = None;
+                    mark_dirty(context.dirty, context.activity_dirty);
+                }
+            } else if geometry.oi_inner.contains(button.x, button.y) {
+                // A click on the OI that is not an attention action toggles
+                // artifact expansion: the operator asks for more detail on the
+                // primary surface, and Buddy yields. A second click collapses
+                // it again. Presentation-only — the task state is untouched.
+                context.projection.artifact_expanded = !context.projection.artifact_expanded;
+                mark_dirty(context.dirty, context.activity_dirty);
             } else if let Some(cell) = geometry.cell_at(button.x, button.y) {
                 *context.selection = Some((cell, cell));
                 mark_dirty(context.dirty, context.activity_dirty);
@@ -189,6 +375,21 @@ pub(crate) fn handle_motion(event: &XEvent, context: PointerEventContext<'_>) ->
                     | crate::render::chassis::PresentationControl::Focus
             ) {
                 context.presentation.activate(control, motion.x, &geometry);
+                mark_dirty(context.dirty, context.activity_dirty);
+            }
+        } else if context.projection.transcript_view.selection.is_some() {
+            let geometry =
+                FrameGeometry::for_window(context.width, context.height, context.metrics);
+            let (lines, row_height, cell_width) = transcript_hit_lines(&context, &geometry);
+            let moved = crate::render::transcript_scrollback::extend_selection(
+                &mut context.projection.transcript_view.selection,
+                &lines,
+                motion.x as f32,
+                motion.y as f32,
+                row_height,
+                cell_width,
+            );
+            if moved {
                 mark_dirty(context.dirty, context.activity_dirty);
             }
         } else if let (Some((anchor, _)), Some(cell)) =

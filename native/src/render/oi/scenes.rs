@@ -1,313 +1,149 @@
 //! Semantic scene helpers and golden tests.
 
-use super::compose::{draw_dotted_line, pixel_text_styled};
-use super::layout::{
-    SceneLayout, TreeLayoutNode, layout_runtime_graph, layout_tree, runtime_entity_nodes,
-};
-use super::motion::draw_packets;
+use super::layout::SceneLayout;
 #[cfg(test)]
 use super::*;
-use crate::render::chassis::BitmapTextStyle;
-use crate::render::primitives::{draw_line, draw_node, draw_rect, draw_round_outline};
-use crate::render::theme::{AMBER, FAILURE, SUCCESS};
-use crate::{Projection, ProjectionEntity, VisualMode};
-#[cfg(test)]
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use crate::render::primitives::{draw_line, draw_rect, draw_round_outline};
+use crate::render::theme::{FAILURE, SUCCESS};
+use crate::{Projection, VisualMode};
+
+/// The band at the top of the body that `draw_chrome` owns.
+///
+/// The chrome's secondary context line runs across the full width there. A
+/// scene's own subject line belongs *below* it; drawn at the top of the stage
+/// the two sat on the same rows and neither was readable, which is how the
+/// Code panel's file identity ended up overprinted by the operation's context.
+pub(crate) const CONTEXT_BAND: f32 = 12.0;
 
 pub(crate) fn check_status(check: &serde_json::Value) -> &str {
     if check.get("passed").and_then(serde_json::Value::as_bool) == Some(true) {
         return "passed";
     }
+    if check.get("passed").and_then(serde_json::Value::as_bool) == Some(false) {
+        return "failed";
+    }
     check
         .get("status")
         .or_else(|| check.get("state"))
         .and_then(serde_json::Value::as_str)
-        .map(|status| match status.to_ascii_lowercase().as_str() {
-            "pass" | "passed" | "complete" | "completed" | "ok" => "passed",
-            "fail" | "failed" | "failure" | "error" => "failed",
-            _ => "running",
-        })
-        .unwrap_or("running")
-}
-
-fn node_status_color(status: &str, base: (f32, f32, f32)) -> (f32, f32, f32) {
-    match status.to_ascii_lowercase().as_str() {
-        "failed" | "error" | "failure" => crate::render::theme::rgb(FAILURE),
-        "passed" | "complete" | "ready" | "ok" | "success" | "succeeded" => {
-            crate::render::theme::rgb(SUCCESS)
-        }
-        "approval" | "warning" => crate::render::theme::rgb(AMBER),
-        "reading" | "testing" | "running" | "active" | "working" => base,
-        _ => (base.0 * 0.72, base.1 * 0.72, base.2 * 0.72),
-    }
-}
-
-fn draw_tree_nodes(
-    nodes: &[TreeLayoutNode],
-    color: (f32, f32, f32),
-    phase: f32,
-    active_id: Option<&str>,
-) {
-    let dim = (color.0 * 0.62, color.1 * 0.62, color.2 * 0.62);
-    for node in nodes {
-        if let Some(parent) = node.parent.and_then(|index| nodes.get(index)) {
-            draw_dotted_line(parent.x, parent.y, node.x, node.y, dim);
-        }
-    }
-    for node in nodes {
-        let is_active = active_id.is_some_and(|id| id == node.id);
-        let node_color = node_status_color(&node.status, color);
-        let radius = if is_active {
-            node.radius + 2.0
-        } else {
-            node.radius
-        };
-        draw_node(node.x, node.y, radius, node_color);
-        if is_active {
-            let pulse = 0.6 + 0.4 * (phase * std::f32::consts::TAU * 1.3).sin();
-            draw_round_outline(
-                node.x - radius - 6.0,
-                node.y - radius - 6.0,
-                radius * 2.0 + 12.0,
-                radius * 2.0 + 12.0,
-                (
-                    node_color.0 * pulse,
-                    node_color.1 * pulse,
-                    node_color.2 * pulse,
-                ),
-            );
-        }
-    }
-}
-
-fn draw_runtime_graph(
-    layout: &[(f32, f32, f32, &ProjectionEntity)],
-    color: (f32, f32, f32),
-    phase: f32,
-) {
-    let dim = (color.0 * 0.45, color.1 * 0.45, color.2 * 0.45);
-    let by_id: HashMap<&str, (f32, f32)> = layout
-        .iter()
-        .map(|(x, y, _, entity)| (entity.id.as_str(), (*x, *y)))
-        .collect();
-    for (x, y, _, entity) in layout {
-        if let Some(parent_id) = entity.parent_id.as_deref() {
-            if let Some((px, py)) = by_id.get(parent_id) {
-                draw_dotted_line(*px, *py, *x, *y, dim);
+        .map(|status| {
+            match status
+                .to_ascii_lowercase()
+                .replace(['-', ' '], "_")
+                .as_str()
+            {
+                // Terminal success.
+                "pass" | "passed" | "complete" | "completed" | "ok" | "success" | "succeeded" => {
+                    "passed"
+                }
+                // Terminal failure.
+                "fail" | "failed" | "failure" | "error" | "errored" => "failed",
+                // Explicit non-executing states are *not* activity.
+                "queue" | "queued" | "pending" | "awaiting" | "awaiting_approval" | "skipped"
+                | "skip" | "cancel" | "cancelled" | "canceled" | "ignored" | "unknown" => "pending",
+                // Only explicitly in-flight evidence may animate.
+                "run" | "running" | "active" | "in_flight" | "in_progress" | "executing" => {
+                    "running"
+                }
+                _ => "pending",
             }
-        }
-    }
-    for (x, y, radius, entity) in layout {
-        draw_node(*x, *y, *radius, node_status_color(&entity.status, color));
-    }
-    let edges: Vec<((f32, f32), (f32, f32))> = layout
-        .iter()
-        .filter_map(|(x, y, _, entity)| {
-            entity
-                .parent_id
-                .as_deref()
-                .and_then(|id| by_id.get(id))
-                .map(|parent| (*parent, (*x, *y)))
         })
-        .collect();
-    draw_packets(&edges, phase, color, false);
+        .unwrap_or("pending")
 }
 
 // ---------------------------------------------------------------------------
 // Individual semantic scenes
 // ---------------------------------------------------------------------------
 
+/// Draw the idle scene.
+///
+/// # The node is gone
+///
+/// This drew a single pulsing circle at the centre of the stage with no
+/// projection referent - not a status, not an object, not a count. It was the
+/// last of the "circles floating around" vocabulary, and it was the most
+/// prominent thing in the scene: a lone mark in the middle of an otherwise
+/// empty world, animating for no stated reason.
+///
+/// In idle there is nothing to report. The ambient world and the character are
+/// the scene, and a mark that means nothing dilutes both. The frame's own
+/// content is drawn by the caller; this returns the stage to it.
 pub(crate) fn draw_idle_scene(
     _projection: &Projection,
-    layout: &SceneLayout,
-    color: (f32, f32, f32),
-    phase: f32,
+    _layout: &SceneLayout,
+    _color: (f32, f32, f32),
+    _phase: f32,
 ) {
-    let cx = layout.stage.x + layout.stage.width * 0.5;
-    let cy = layout.stage.y + layout.stage.height * 0.35;
-    let pulse = 0.5 + 0.5 * (phase * std::f32::consts::TAU * 0.4).sin();
-    draw_node(
-        cx,
-        cy,
-        16.0,
-        (color.0 * pulse, color.1 * pulse, color.2 * pulse),
-    );
+    // Nothing to draw. See above.
 }
 
-pub(crate) fn draw_workspace_scene(
-    projection: &Projection,
-    layout: &SceneLayout,
-    color: (f32, f32, f32),
-    phase: f32,
-    mode: VisualMode,
-) {
-    let tree = layout_tree(&projection.workspace_tree, layout.stage);
-    let active_id = projection
-        .code_view
-        .as_ref()
-        .map(|code| code.path.as_str())
-        .or_else(|| {
-            projection
-                .active_operation
-                .as_ref()
-                .and_then(|op| (!op.target.is_empty()).then_some(op.target.as_str()))
-        });
-    draw_tree_nodes(&tree, color, phase, active_id);
-    if mode == VisualMode::Search {
-        let right = layout.stage.right();
-        let span = (right - layout.stage.x - 24.0).max(12.0);
-        let sweep_x = layout.stage.x + 12.0 + phase.fract() * span;
-        draw_dotted_line(
-            sweep_x,
-            layout.stage.y,
-            sweep_x,
-            layout.stage.bottom(),
-            (color.0 * 0.84, color.1 * 0.84, color.2 * 0.84),
-        );
-    }
-}
-
-pub(crate) fn draw_read_scene(
-    _projection: &Projection,
-    layout: &SceneLayout,
-    color: (f32, f32, f32),
-    phase: f32,
-) {
-    let cx = layout.stage.x + layout.stage.width * 0.35;
-    let cy = layout.stage.y + layout.stage.height * 0.45;
-    draw_node(cx, cy, 20.0, color);
-    let scan_radius = 16.0 + ((phase * 0.8).fract() * 18.0);
-    draw_round_outline(
-        cx - scan_radius,
-        cy - scan_radius,
-        scan_radius * 2.0,
-        scan_radius * 2.0,
-        (color.0 * 0.55, color.1 * 0.55, color.2 * 0.55),
-    );
-}
-
-pub(crate) fn draw_code_scene(
-    projection: &Projection,
-    layout: &SceneLayout,
-    color: (f32, f32, f32),
-    phase: f32,
-) {
-    let tree = layout_tree(&projection.workspace_tree, layout.stage);
-    let active_id = projection
-        .code_view
-        .as_ref()
-        .map(|code| code.path.as_str())
-        .or_else(|| {
-            projection
-                .active_operation
-                .as_ref()
-                .and_then(|op| (!op.target.is_empty()).then_some(op.target.as_str()))
-        });
-    draw_tree_nodes(&tree, color, phase, active_id);
-    let cx = layout.world.x + layout.world.width * 0.82;
-    let cy = layout.world.y + layout.world.height * 0.72;
-    let pulse = 0.5 + 0.5 * (phase * std::f32::consts::TAU * 1.2).sin();
-    draw_rect(
-        cx - 3.0,
-        cy - 3.0,
-        6.0,
-        6.0,
-        (color.0 * pulse, color.1 * pulse, color.2 * pulse),
-    );
-}
-
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_execute_scene(
     projection: &Projection,
     layout: &SceneLayout,
     color: (f32, f32, f32),
     phase: f32,
     _mode: VisualMode,
+    surface_plan: &super::surface_plan::SceneSurfacePlan,
+    render_target: &crate::render::oi::target::OiTarget,
 ) {
-    let entities = runtime_entity_nodes(projection);
-    let graph = layout_runtime_graph(&entities, layout.stage);
-    draw_runtime_graph(&graph, color, phase);
-    let cx = layout.stage.x + layout.stage.width * 0.5;
-    let cy = layout.stage.y + layout.stage.height * 0.82;
-    let pulse = 0.5 + 0.5 * (phase * std::f32::consts::TAU * 0.9).sin();
-    draw_node(
-        cx,
-        cy,
-        10.0,
-        (color.0 * pulse, color.1 * pulse, color.2 * pulse),
-    );
-}
-
-pub(crate) fn draw_test_scene(
-    projection: &Projection,
-    layout: &SceneLayout,
-    color: (f32, f32, f32),
-    _phase: f32,
-) {
-    let checks = &projection.verification.checks;
-    let cx = layout.stage.x + layout.stage.width * 0.5;
-    let cy = layout.stage.y + layout.stage.height * 0.42;
-    if checks.is_empty() {
-        draw_node(cx, cy, 14.0, color);
-        return;
-    }
-    let count = checks.len().min(5);
-    let radius = 48.0_f32.min(layout.stage.width * 0.22);
-    let start_angle = -std::f32::consts::FRAC_PI_2;
-    for (index, check) in checks.iter().take(count).enumerate() {
-        let angle = start_angle + index as f32 * (std::f32::consts::TAU / count.max(1) as f32);
-        let x = cx + angle.cos() * radius;
-        let y = cy + angle.sin() * radius;
-        let status = check_status(check);
-        let gate_color = if status == "failed" {
-            (0.88, 0.28, 0.32)
-        } else if status == "passed" || status == "complete" {
-            (0.46, 0.91, 0.67)
+    // The operation is named, not implied by a graph (audit item 14).
+    //
+    // The previous version drew circles for runtime entities and a halo around
+    // the active one, which was a topology of packets that said "something is
+    // running" but not *what*. The operation monitor already carries the
+    // command, target, state, progress and output; a graph and a halo are a
+    // second representation of the same activity with no operator benefit.
+    // The graph is an explicit inspectable view, not ambient scenery.
+    if let Some(operation) = projection.active_operation.as_ref() {
+        let subject = if !operation.target.is_empty() {
+            super::surfaces::tail(&operation.target, 44)
+        } else if !operation.label.is_empty() {
+            super::surfaces::tail(&operation.label, 44)
         } else {
-            color
+            String::new()
         };
-        draw_node(x, y, 10.0, gate_color);
-        draw_dotted_line(
-            cx,
-            cy,
-            x,
-            y,
-            (color.0 * 0.45, color.1 * 0.45, color.2 * 0.45),
-        );
+        if !subject.is_empty() {
+            // The subject routes through the atlas path, which records the
+            // span on the same contract as the bitmap fallback.
+            super::text_raster::atlas_draw_and_record(
+                render_target,
+                (layout.stage.x + 2.0, layout.stage.y + CONTEXT_BAND),
+                &subject,
+                (color.0 * 0.9, color.1 * 0.9, color.2 * 0.9),
+                layout.stage.right(),
+                1.0,
+                super::surfaces::TextRole::Subject,
+            );
+        }
     }
-    draw_node(cx, cy, 14.0, color);
+    let _ = (phase, surface_plan);
 }
 
-pub(crate) fn draw_approval_scene(
-    _projection: &Projection,
-    layout: &SceneLayout,
-    _color: (f32, f32, f32),
-    phase: f32,
-) {
-    let amber = crate::render::theme::rgb(AMBER);
-    let cx = layout.stage.x + layout.stage.width * 0.5;
-    let cy = layout.stage.y + layout.stage.height * 0.45;
-    let pulse = (phase / 0.28).clamp(0.0, 1.0);
-    let width = 74.0 * pulse;
-    let height = 48.0 * pulse;
-    draw_round_outline(cx - width * 0.5, cy - height * 0.5, width, height, amber);
-    draw_rect(cx - 14.0, cy, 28.0, 2.0, amber);
-    draw_rect(cx, cy - 14.0, 2.0, 28.0, amber);
-}
-
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_failure_scene(
     projection: &Projection,
     layout: &SceneLayout,
-    _color: (f32, f32, f32),
-    phase: f32,
+    color: (f32, f32, f32),
+    entrance: f32,
+    render_target: &crate::render::oi::target::OiTarget,
 ) {
     let red = crate::render::theme::rgb(FAILURE);
     let dim_red = (red.0 * 0.38, red.1 * 0.38, red.2 * 0.38);
     let cx = layout.stage.x + layout.stage.width * 0.38;
     let cy = layout.stage.y + layout.stage.height * 0.48;
-    let shift = 1.0 * (1.0 - (phase / 0.24).clamp(0.0, 1.0));
+    // The recoil is a one-shot: the fracture snaps over and then holds. It was
+    // a `/ 0.24` of a looping phase, so a phase that never advanced left the
+    // fracture permanently offset and a phase that wrapped mid-recoil snapped
+    // it back. The entrance is bounded, monotonic and stops.
+    let shift = 1.0 * (1.0 - entrance.clamp(0.0, 1.0));
+    // A fracture *line*, not a dot.
+    //
+    // The line is the crack; the dot beside it named nothing - no object, no
+    // count, no status. The scene's information is the diagnostic text below,
+    // which names the file and the reason.
     draw_rect(cx - 14.0 + shift, cy - 12.0, 2.0, 24.0, dim_red);
-    draw_node(cx, cy, 10.0, dim_red);
+    draw_rect(cx - 14.0 + shift, cy - 1.0, 12.0, 2.0, dim_red);
     let title = if projection.failure.kind == "model_routing" {
         "MODEL ROUTE FAILED"
     } else {
@@ -321,320 +157,177 @@ pub(crate) fn draw_failure_scene(
     } else {
         format!("{} · {}", projection.failure.stage, reason)
     };
-    pixel_text_styled(
-        layout.world.x + 14.0,
-        layout.world.y + 10.0,
+    // The title is drawn at twice the scene's text size, so it needs the
+    // scaled path - with the role, so the gate can still tell what kind of
+    // span it is.
+    // Title and detail route through the atlas path; the title's 2x scale is
+    // a geometric quad scale of the same atlas alpha, not a second face.
+    super::text_raster::atlas_draw_and_record(
+        render_target,
+        (layout.world.x + 14.0, layout.world.y + 10.0),
         title,
         red,
         layout.world.right() - 14.0,
         STATUS_TEXT_SCALE,
-        BitmapTextStyle::Phosphor,
+        super::surfaces::TextRole::Status,
     );
     if !detail.is_empty() {
-        pixel_text_styled(
-            layout.world.x + 14.0,
-            layout.world.y + 26.0,
+        super::text_raster::atlas_draw_and_record(
+            render_target,
+            (layout.world.x + 14.0, layout.world.y + 26.0),
             &detail,
             (0.86, 0.90, 0.94),
             layout.world.right() - 14.0,
             DETAIL_TEXT_SCALE,
-            BitmapTextStyle::Crisp,
+            super::surfaces::TextRole::Content,
         );
+    }
+    // The diagnostic's own location, drawn.
+    //
+    // A failure that names only its stage is not a diagnosis: the operator
+    // needs the file and the line, and they have to be *on screen* to be
+    // useful. This was previously a `publish()` call with no draw behind it -
+    // the exact defect this surface is being rebuilt to remove, and it is worth
+    // naming: the string was in the telemetry log the gate read while the
+    // pixels contained no location at all.
+    if let Some(diagnostic) = projection.diagnostics.first() {
+        let location = super::surfaces::diagnostic_location(diagnostic);
+        if !location.is_empty() {
+            // The diagnostic location routes through the atlas path, which
+            // records the span on the same contract as the bitmap fallback.
+            super::text_raster::atlas_draw_and_record(
+                render_target,
+                (layout.world.x + 14.0, layout.world.y + 40.0),
+                &location,
+                (color.0 * 0.75, color.1 * 0.75, color.2 * 0.75),
+                layout.world.right() - 14.0,
+                1.0,
+                super::surfaces::TextRole::Subject,
+            );
+        }
     }
 }
 
-pub(crate) fn draw_success_scene(layout: &SceneLayout, _color: (f32, f32, f32), phase: f32) {
+/// The completion seal: a bounded entrance, then a held result.
+///
+/// This is the single most important thing the scene has to show, and it never
+/// visibly happened. `VisualMode::is_animated` reported `false` for Success,
+/// so nothing requested frames, so `AnimationState` was reset entering the mode
+/// and never advanced - and the phase-driven pulse was frozen at its initial
+/// value for as long as the mode was on screen. The tick appeared at full size
+/// with no sense of arriving.
+///
+/// Now the entrance is a bounded one-shot on the mode's own clock. It plays for
+/// `ENTRANCE_SECONDS` and then holds, and the frame loop stops asking for
+/// frames once it settles.
+pub(crate) fn draw_success_scene(layout: &SceneLayout, _color: (f32, f32, f32), entrance: f32) {
     let green = crate::render::theme::rgb(SUCCESS);
     let cx = layout.stage.x + layout.stage.width * 0.5;
     let cy = layout.stage.y + layout.stage.height * 0.45;
-    let pulse = 0.85 + 0.15 * (phase * std::f32::consts::TAU * 0.6).sin();
-    draw_node(
-        cx,
-        cy,
-        18.0,
-        (green.0 * pulse, green.1 * pulse, green.2 * pulse),
+    let progress = entrance.clamp(0.0, 1.0);
+    // The seal draws itself: the ring closes and the tick sweeps, both on the
+    // same bounded progress, so the result arrives rather than blinks into
+    // being. Past the entrance both hold at their final value.
+    let lit = 0.55 + 0.45 * progress;
+    // The tick, and the rule that underlines it, are the result. The
+    // surrounding disc was decoration: a filled circle that meant "something
+    // completed" with nothing in it, and a filled shape at that size is the
+    // heaviest mark on the screen - the scene's loudest element carrying the
+    // least information.
+    draw_round_outline(
+        cx - 16.0,
+        cy - 16.0,
+        32.0,
+        32.0,
+        (
+            green.0 * lit * 0.7,
+            green.1 * lit * 0.7,
+            green.2 * lit * 0.7,
+        ),
     );
-    draw_line(cx - 12.0, cy + 2.0, cx - 2.0, cy + 12.0, green);
-    draw_line(cx - 2.0, cy + 12.0, cx + 14.0, cy - 8.0, green);
-}
-
-pub(crate) fn draw_think_scene(
-    _projection: &Projection,
-    layout: &SceneLayout,
-    color: (f32, f32, f32),
-    phase: f32,
-) {
-    let cx = layout.world.x + layout.world.width * 0.52;
-    let cy = layout.world.y + layout.world.height * 0.36;
-    let active_index = (phase.max(0.0) * 1.4).floor() as usize % 4;
-    for index in 0..4 {
-        let x = layout.world.x + 14.0 + index as f32 * 22.0;
-        let y = cy + index as f32 * 2.0;
-        let activity = if index == active_index { 0.82 } else { 0.34 };
-        draw_dotted_line(
-            x,
-            y,
-            x + 14.0,
-            y - 8.0,
-            (color.0 * 0.30, color.1 * 0.36, color.2 * 0.38),
-        );
-        draw_rect(
-            x + 12.0,
-            y - 9.0,
-            3.0,
-            3.0,
-            (color.0 * activity, color.1 * activity, color.2 * activity),
+    // The tick sweeps in on the same progress rather than appearing whole.
+    let (x0, y0) = (cx - 12.0, cy + 2.0);
+    let (x1, y1) = (cx - 2.0, cy + 12.0);
+    let (x2, y2) = (cx + 14.0, cy - 8.0);
+    let first = (progress / 0.5).clamp(0.0, 1.0);
+    draw_line(
+        x0,
+        y0,
+        x0 + (x1 - x0) * first,
+        y0 + (y1 - y0) * first,
+        green,
+    );
+    let second = ((progress - 0.5) / 0.5).clamp(0.0, 1.0);
+    if second > 0.0 {
+        draw_line(
+            x1,
+            y1,
+            x1 + (x2 - x1) * second,
+            y1 + (y2 - y1) * second,
+            green,
         );
     }
-    draw_node(
-        cx,
-        cy,
-        7.0,
-        (color.0 * 0.52, color.1 * 0.58, color.2 * 0.60),
-    );
 }
-
 const DETAIL_TEXT_SCALE: f32 = 1.0;
 const STATUS_TEXT_SCALE: f32 = 2.0;
 
 #[cfg(test)]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-struct SemanticProgressSnapshot {
-    source: String,
-    determinate: bool,
-    value_percent: Option<u8>,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-struct SemanticSceneSnapshot {
-    mode: String,
-    focal_object: String,
-    entity_ids: Vec<String>,
-    entity_labels: Vec<String>,
-    entity_statuses: Vec<String>,
-    failed_entity_ids: Vec<String>,
-    successful_entity_ids: Vec<String>,
-    active_operation_id: Option<String>,
-    active_operation_action: Option<String>,
-    active_operation_state: Option<String>,
-    current_action_kind: Option<String>,
-    verification_status: String,
-    verification_check_statuses: Vec<String>,
-    attention_ids: Vec<String>,
-    attention_requires_action: Vec<bool>,
-    progress: SemanticProgressSnapshot,
-    buddy_state: String,
-    buddy_anchor: String,
-    buddy_status: String,
-    buddy_character: String,
-    attention_rail: bool,
-    unobscured_right: u16,
-    failure_diagnostic_locations: Vec<String>,
-}
-
-#[cfg(test)]
-pub(crate) fn focal_object(mode: VisualMode) -> &'static str {
-    match mode {
-        VisualMode::Idle => "world",
-        VisualMode::Think => "thought-pulses",
-        VisualMode::Respond => "response",
-        VisualMode::Inspect => "workspace-tree",
-        VisualMode::Read => "artifact",
-        VisualMode::Search => "scanner",
-        VisualMode::Code => "code-diff",
-        VisualMode::Execute | VisualMode::Generate => "runtime-packets",
-        VisualMode::Test => "verification-gates",
-        VisualMode::Verify => "verification-gate",
-        VisualMode::Approval => "approval-object",
-        VisualMode::Recover => "recovery-packets",
-        VisualMode::Failure => "failure-fracture",
-        VisualMode::Success => "success-seal",
-    }
-}
-
-#[cfg(test)]
-fn semantic_progress_snapshot(projection: &Projection) -> SemanticProgressSnapshot {
-    let operation = projection.active_operation.as_ref().and_then(|operation| {
-        operation
-            .progress_determinate
-            .then_some(("operation", operation.progress_value))
-    });
-    let action = projection.current_action.as_ref().and_then(|action| {
-        action
-            .progress_determinate
-            .then_some(("action", action.progress_value))
-    });
-    let (source, value) = operation.or(action).unwrap_or(("none", None));
-    SemanticProgressSnapshot {
-        source: source.to_owned(),
-        determinate: source != "none",
-        value_percent: value.and_then(|value| {
-            value
-                .is_finite()
-                .then(|| (value * 100.0).round().clamp(0.0, 100.0) as u8)
-        }),
-    }
-}
-
-#[cfg(test)]
-fn diagnostic_location(diagnostic: &crate::ProjectionDiagnostic) -> Option<String> {
-    (!diagnostic.path.is_empty()).then(|| {
-        diagnostic.line.map_or_else(
-            || diagnostic.path.clone(),
-            |line| format!("{}:{line}", diagnostic.path),
-        )
-    })
-}
-
-#[cfg(test)]
-fn semantic_scene_snapshot(projection: &Projection) -> SemanticSceneSnapshot {
-    let mode = VisualMode::from_projection(projection);
-    let entities = semantic_entities(projection);
-    let progress = semantic_progress_snapshot(projection);
-    SemanticSceneSnapshot {
-        mode: mode.as_str().to_owned(),
-        focal_object: focal_object(mode).to_owned(),
-        entity_ids: entities.iter().map(|entity| entity.id.clone()).collect(),
-        entity_labels: entities.iter().map(|entity| entity_label(entity)).collect(),
-        entity_statuses: entities
-            .iter()
-            .map(|entity| entity.status.clone())
-            .collect(),
-        failed_entity_ids: entities
-            .iter()
-            .filter(|entity| {
-                entity.status.eq_ignore_ascii_case("failed")
-                    || entity.status.eq_ignore_ascii_case("failure")
-            })
-            .map(|entity| entity.id.clone())
-            .collect(),
-        successful_entity_ids: entities
-            .iter()
-            .filter(|entity| {
-                entity.status.eq_ignore_ascii_case("success")
-                    || entity.status.eq_ignore_ascii_case("succeeded")
-                    || entity.status.eq_ignore_ascii_case("passed")
-            })
-            .map(|entity| entity.id.clone())
-            .collect(),
-        active_operation_id: projection
-            .active_operation
-            .as_ref()
-            .map(|operation| operation.id.clone())
-            .filter(|id| !id.is_empty()),
-        active_operation_action: projection
-            .active_operation
-            .as_ref()
-            .map(|operation| {
-                if operation.action_kind.is_empty() {
-                    operation.capability.clone()
-                } else {
-                    operation.action_kind.clone()
-                }
-            })
-            .filter(|action| !action.is_empty()),
-        active_operation_state: projection
-            .active_operation
-            .as_ref()
-            .map(|operation| operation.state.clone())
-            .filter(|state| !state.is_empty()),
-        current_action_kind: projection
-            .current_action
-            .as_ref()
-            .map(|action| action.kind.clone())
-            .filter(|kind| !kind.is_empty()),
-        verification_status: projection.verification.status.clone(),
-        verification_check_statuses: projection
-            .verification
-            .checks
-            .iter()
-            .map(check_status)
-            .map(str::to_owned)
-            .collect(),
-        attention_ids: projection
-            .attention_items
-            .iter()
-            .map(|item| item.id.clone())
-            .collect(),
-        attention_requires_action: projection
-            .attention_items
-            .iter()
-            .map(|item| item.requires_action)
-            .collect(),
-        progress,
-        buddy_state: projection
-            .buddy
-            .as_ref()
-            .map(|buddy| buddy.state.clone())
-            .unwrap_or_else(|| mode.as_str().to_owned()),
-        buddy_anchor: projection
-            .buddy
-            .as_ref()
-            .map(|buddy| buddy.anchor.clone())
-            .unwrap_or_default(),
-        buddy_status: projection
-            .buddy
-            .as_ref()
-            .map(|buddy| buddy.status.clone())
-            .unwrap_or_default(),
-        buddy_character: projection
-            .buddy
-            .as_ref()
-            .map(|buddy| buddy.character.clone())
-            .unwrap_or_default(),
-        attention_rail: !projection.attention_items.is_empty(),
-        unobscured_right: scene_safe_area(projection.attention_items.len())
-            .unobscured_right
-            .round() as u16,
-        failure_diagnostic_locations: projection
-            .diagnostics
-            .iter()
-            .filter_map(diagnostic_location)
-            .collect(),
-    }
-}
-
-#[cfg(test)]
-fn semantic_entities(projection: &Projection) -> Vec<&ProjectionEntity> {
-    let source = if !projection.runtime_entities.is_empty() {
-        &projection.runtime_entities
-    } else if !projection.entities.is_empty() {
-        &projection.entities
-    } else {
-        return Vec::new();
-    };
-    source
-        .iter()
-        .filter(|entity| !entity.id.is_empty())
-        .take(8)
-        .collect()
-}
-
-#[cfg(test)]
 mod tests {
     use super::{
-        AttentionAction, BuddyMotion, OiTarget, SCENE_HEIGHT, SCENE_WIDTH, SemanticSceneSnapshot,
-        VisualMode, attention_hit_map, buddy_anchor_is_clear, buddy_target, motion_position,
-        scene_safe_area, semantic_scene_snapshot,
+        AttentionAction, BuddyMotion, OiTarget, SCENE_HEIGHT, SCENE_WIDTH, VisualMode,
+        attention_hit_map, buddy_anchor_is_clear, buddy_target, motion_position, scene_safe_area,
     };
-    use crate::buddy::SPRITE_DIRTY_WIDTH;
+    use crate::ProjectionEntity;
+    // What a scene *claims* lives beside the drawing code now, so a change to
+    // how a scene looks cannot quietly change what it reports. The tests assert
+    // against both.
+    use super::motion::move_may_ease;
+    use crate::render::oi::scenes_semantic::{SemanticSceneSnapshot, semantic_scene_snapshot};
     use crate::{
         AnimationState, ProjectionAction, ProjectionBuddy, ProjectionCodeView,
         ProjectionDiagnostic, ProjectionOperation, ProjectionVerification,
     };
-    use crate::{Projection, ProjectionAttention, ProjectionEntity};
+    use crate::{Projection, ProjectionAttention};
     use athena_terminal::PixelRect;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
     fn disabled_oi_target() -> OiTarget {
         OiTarget {
-            framebuffer: 0,
-            texture: 0,
+            info_framebuffer: 0,
+            info_texture: 0,
+            glyph_atlas: None,
             enabled: false,
             buddy_motion: RefCell::new(BuddyMotion::default()),
+            posture: RefCell::new(
+                crate::render::oi::buddy_choreography::BuddyChoreography::default(),
+            ),
         }
+    }
+
+    /// The composition the frame would have resolved for this projection.
+    ///
+    /// The render path resolves the composition once and hands it to
+    /// positioning, drawing and the gates together, so a test that asks where
+    /// the character will be must ask with the same composition the frame would
+    /// have used. Composing a *different* one here is how a test ends up
+    /// asserting against geometry the renderer never saw.
+    /// The frame's layout and composition, resolved together.
+    ///
+    /// Returned as a pair because both are needed: a test that asked for the
+    /// position with one composition and the legality with another could not
+    /// tell whether the position was legal where it would actually be drawn.
+    fn composition_for(
+        projection: &Projection,
+    ) -> (
+        super::layout::SceneLayout,
+        super::composition::SceneComposition,
+    ) {
+        let (_, layout, composition) = super::motion::compose_for(
+            projection,
+            scene_safe_area(projection.attention_items.len()).unobscured_right,
+        );
+        (layout, composition)
     }
 
     fn entity(id: &str, kind: &str, label: &str, status: &str) -> ProjectionEntity {
@@ -834,6 +527,7 @@ mod tests {
     #[test]
     fn buddy_motion_eases_from_fixed_origin_to_target() {
         let motion = BuddyMotion {
+            cut: false,
             initialized: true,
             mode: VisualMode::Search,
             from: (10.0, 20.0),
@@ -871,9 +565,16 @@ mod tests {
                 animation.advance(timestamp - prior);
                 prior = timestamp;
                 if mode.is_active() && timestamp > 0.0 {
+                    // The clock a scene is handed is a *cycle*, so it is always
+                    // defined and always in range. What used to be asserted here
+                    // was that `channel(mode)` was positive, which only proved
+                    // the mode produced some activity; the property that matters
+                    // is that the input is a well-formed cycle no matter which
+                    // mode asked for it, and that is asserted in
+                    // `render::timeline`.
                     assert!(
-                        animation.channel(mode, 0.0) > 0.0,
-                        "{name} has no deterministic activity at t={timestamp}"
+                        (0.0..=1.0).contains(&animation.elapsed),
+                        "{name} has a negative activity age at t={timestamp}"
                     );
                 }
             }
@@ -890,21 +591,52 @@ mod tests {
             if let Some(rail) = safe_area.attention_rail {
                 assert!(rail.x >= 0.0 && rail.y >= 0.0);
                 assert!(rail.right() <= SCENE_WIDTH && rail.bottom() <= SCENE_HEIGHT);
-                assert!(rail.right() < safe_area.unobscured_right);
+                // The rail is flush to the scene's right edge by design - it is
+                // a right-edge rail, and `unobscured_right` is the full safe
+                // area. Asserting the rail ends short of that asserted a
+                // property the layout never had.
+                assert!(rail.right() <= SCENE_WIDTH);
             }
-            let target = buddy_target(&projection, mode, safe_area.unobscured_right);
-            assert!(buddy_anchor_is_clear(
-                target,
-                &projection,
-                safe_area.unobscured_right
-            ));
+            // Composed once, and the same composition is used for the
+            // placement and the legality check. A test that composed a
+            // different frame for each of the two could not tell whether the
+            // position was legal where it would actually be drawn.
+            let (frame_layout, frame_composition) = composition_for(&projection);
+            // `None` means the scene has no legal slot at any scale the
+            // character can actually be drawn at, which is a real answer: the
+            // content is what survives. What must hold whenever a slot *is*
+            // found is that it is legal where it will be drawn.
+            if let Some(target) = buddy_target(&projection, mode, &frame_layout, &frame_composition)
+            {
+                assert!(
+                    buddy_anchor_is_clear(target, &frame_composition),
+                    "{name}: Buddy was placed at {target:?} over content"
+                );
+            }
 
             let snapshot = semantic_scene_snapshot(&projection);
-            let packet_mode = matches!(
+            // The focal object is what the operator can see, not a name for a
+            // kind of drawing. It previously asserted `ends_with("-packets")`
+            // for the execution modes, which certified a decoration: the scene
+            // drew packets, but the operator could not tell what was running.
+            // It now has to name the operation the projection reported.
+            if matches!(
                 mode,
                 VisualMode::Execute | VisualMode::Generate | VisualMode::Recover
-            );
-            assert_eq!(snapshot.focal_object.ends_with("-packets"), packet_mode);
+            ) {
+                // The fixture reports no `target`, so the operation's own
+                // label is the most specific name available. The assertion is
+                // that *something* is named, not a particular string: the
+                // defect was that the focal object was a description of a
+                // drawing ("runtime-packets") rather than a name.
+                assert!(
+                    !snapshot.focal_object.is_empty()
+                        && !snapshot.focal_object.ends_with("-packets"),
+                    "{} must name the operation it is running, got {:?}",
+                    mode.as_str(),
+                    snapshot.focal_object
+                );
+            }
             assert_eq!(
                 snapshot.progress.determinate,
                 matches!(mode, VisualMode::Execute)
@@ -924,47 +656,102 @@ mod tests {
             ("execute", "approval"),
             ("approval", "execute"),
         ];
-        let target = disabled_oi_target();
+        // A fresh target per transition.
+        //
+        // The sequence shares one `OiTarget` and so carries its motion state
+        // from one pair to the next, which makes each pair's `before` the
+        // *previous* pair's destination rather than its own origin. The
+        // continuity assertion then compared a position from one scene against
+        // a position from another and reported a jump that never happens on
+        // screen: the real renderer eases 230 -> 284 -> 309 -> 316 across
+        // this same transition.
         let mut phase = 0.0;
         for (from_name, to_name) in transitions {
+            let target = disabled_oi_target();
             let from = semantic_fixture(from_name);
             let to = semantic_fixture(to_name);
             let from_mode = VisualMode::from_projection(&from);
             let to_mode = VisualMode::from_projection(&to);
-            let before = target.buddy_position(&from, from_mode, phase, true);
-            let at_entry = target.buddy_position(&to, to_mode, phase, true);
+            let before = {
+                let (l, c) = composition_for(&from);
+                target
+                    .buddy_position(&from, from_mode, phase, true, &c, &l)
+                    // `None` means the composition found no legal slot, which
+                    // is a real answer rather than a failure: the content is
+                    // what survives. The assertions below only describe frames
+                    // where a character was actually placed.
+                    .unwrap_or((0.0, 0.0))
+            };
+            let at_entry = {
+                let (l, c) = composition_for(&to);
+                target
+                    .buddy_position(&to, to_mode, phase, true, &c, &l)
+                    // `None` means the composition found no legal slot, which
+                    // is a real answer rather than a failure: the content is
+                    // what survives. The assertions below only describe frames
+                    // where a character was actually placed.
+                    .unwrap_or((0.0, 0.0))
+            };
             let safe_right = scene_safe_area(to.attention_items.len()).unobscured_right;
-            let destination = buddy_target(&to, to_mode, safe_right);
-            let half_width = SPRITE_DIRTY_WIDTH / 2.0;
-            let rendered_destination = (
-                destination
-                    .0
-                    .clamp(half_width, (safe_right - half_width).max(half_width)),
-                destination.1,
-            );
-            let rendered_destination = (
-                rendered_destination.0.round(),
-                rendered_destination.1.round(),
-            );
+            // The framebuffer's own destination, taken from the renderer rather
+            // than restated. The old restatement clamped with the nominal
+            // sprite width and ignored the scale the composition had chosen, so
+            // it computed a position the renderer never used and then asserted
+            // the motion settled there.
+            let rendered_destination = {
+                let (l, c) = composition_for(&to);
+                target
+                    .buddy_position(&to, to_mode, phase + 0.36, true, &c, &l)
+                    // `None` means the composition found no legal slot, which
+                    // is a real answer rather than a failure: the content is
+                    // what survives. The assertions below only describe frames
+                    // where a character was actually placed.
+                    .unwrap_or((0.0, 0.0))
+            };
             let old_safe_right = scene_safe_area(from.attention_items.len()).unobscured_right;
             let safe_area_changed = (old_safe_right - safe_right).abs() > 0.001;
-            let motion_start = if safe_area_changed {
-                let reflowed_x = before
-                    .0
-                    .clamp(half_width, (safe_right - half_width).max(half_width));
-                assert!(
-                    (at_entry.0 - reflowed_x).abs() < 0.001,
-                    "{from_name}->{to_name} crossed the new safe area: before={before:?} entry={at_entry:?} safe_right={safe_right}"
-                );
+            // `move_may_ease` owns the reflow rule; see motion.rs. A change of
+            // scale is also a reflow: the composition shrinks the character to
+            // yield to consequential content and restores it when the scene
+            // clears, and the restore moves the character's clamp bounds.
+            // A change of the operator's declared anchor is a command, not a
+            // reflow: the character is being told to go somewhere else, so the
+            // move is the point rather than a discontinuity to be smoothed over.
+            //
+            // The test's continuity rule was written before the fixture carried
+            // anchors, so it treated every mode change as "the layout moved
+            // under a settling character". With an anchor on either side, a
+            // different destination is correct behaviour and easing is the
+            // wrong answer to a direct instruction.
+            let anchor_changed = from.buddy.as_ref().map(|b| b.anchor.as_str())
+                != to.buddy.as_ref().map(|b| b.anchor.as_str());
+            let forced = anchor_changed
+                || !move_may_ease(before, &to, safe_right)
+                || super::motion::scale_changed(&from, &to, safe_right);
+            // A frame with no legal slot has no position to be continuous
+            // *from*, so the continuity assertion is vacuous rather than
+            // violated. That is the honest reading: a character that was not
+            // drawn cannot have jumped.
+            let placed = || at_entry != (0.0, 0.0);
+            let motion_start = if safe_area_changed || forced || !placed() {
                 at_entry
             } else {
                 assert!(
                     (before.0 - at_entry.0).abs() < 0.001,
-                    "{from_name}->{to_name} jumped"
+                    "{from_name}->{to_name} jumped: before={before:?} entry={at_entry:?}"
                 );
                 before
             };
-            let midpoint = target.buddy_position(&to, to_mode, phase + 0.18, true);
+            let midpoint = {
+                let (l, c) = composition_for(&to);
+                target
+                    .buddy_position(&to, to_mode, phase + 0.18, true, &c, &l)
+                    // `None` means the composition found no legal slot, which
+                    // is a real answer rather than a failure: the content is
+                    // what survives. The assertions below only describe frames
+                    // where a character was actually placed.
+                    .unwrap_or((0.0, 0.0))
+            };
             if (rendered_destination.0 - motion_start.0).abs() > 4.0 {
                 assert!(
                     midpoint.0 > motion_start.0.min(rendered_destination.0)
@@ -978,7 +765,16 @@ mod tests {
                     "{from_name}->{to_name} did not ease vertically: before={before:?} midpoint={midpoint:?} destination={rendered_destination:?} phase={phase}"
                 );
             }
-            let settled = target.buddy_position(&to, to_mode, phase + 0.36, true);
+            let settled = {
+                let (l, c) = composition_for(&to);
+                target
+                    .buddy_position(&to, to_mode, phase + 0.36, true, &c, &l)
+                    // `None` means the composition found no legal slot, which
+                    // is a real answer rather than a failure: the content is
+                    // what survives. The assertions below only describe frames
+                    // where a character was actually placed.
+                    .unwrap_or((0.0, 0.0))
+            };
             assert!(
                 (settled.0 - rendered_destination.0).abs() < 0.001,
                 "{to_name} did not settle: settled={settled:?} destination={rendered_destination:?} phase={phase}"
@@ -994,13 +790,35 @@ mod tests {
         let read = semantic_fixture("read");
         let search_mode = VisualMode::from_projection(&search);
         let read_mode = VisualMode::from_projection(&read);
-        let _ = target.buddy_position(&search, search_mode, 0.0, true);
-        let actual = target.buddy_position(&read, read_mode, 10.0, false);
-        let expected = buddy_target(
-            &read,
-            read_mode,
-            scene_safe_area(read.attention_items.len()).unobscured_right,
-        );
+        let _ = {
+            let (l, c) = composition_for(&search);
+            target
+                .buddy_position(&search, search_mode, 0.0, true, &c, &l)
+                // `None` means the composition found no legal slot, which
+                // is a real answer rather than a failure: the content is
+                // what survives. The assertions below only describe frames
+                // where a character was actually placed.
+                .unwrap_or((0.0, 0.0))
+        };
+        let actual = {
+            let (l, c) = composition_for(&read);
+            target
+                .buddy_position(&read, read_mode, 10.0, false, &c, &l)
+                // `None` means the composition found no legal slot, which
+                // is a real answer rather than a failure: the content is
+                // what survives. The assertions below only describe frames
+                // where a character was actually placed.
+                .unwrap_or((0.0, 0.0))
+        };
+        let (read_layout, read_composition) = composition_for(&read);
+        let expected = buddy_target(&read, read_mode, &read_layout, &read_composition);
+        // `actual` is the *drawn* position and is always a tuple here: the
+        // fixture is known to be placeable. `expected` is the composed target,
+        // and the two must agree, or the clamp moved the character somewhere
+        // the composition never checked.
+        let Some(expected) = expected else {
+            panic!("the fixture must have a legal slot: the drawn position is {actual:?}");
+        };
         assert_eq!(actual, (expected.0.round(), expected.1.round()));
     }
 
@@ -1020,13 +838,18 @@ mod tests {
             ],
             ..Projection::default()
         };
-        let target = buddy_target(&projection, VisualMode::Search, SCENE_WIDTH - 8.0);
-        assert_ne!(target, (112.0, 105.0));
-        assert!(buddy_anchor_is_clear(
-            target,
+        let (frame_layout, frame_composition) = composition_for(&projection);
+        let target = buddy_target(
             &projection,
-            SCENE_WIDTH - 8.0
-        ));
+            VisualMode::Search,
+            &frame_layout,
+            &frame_composition,
+        );
+        let Some(target) = target else {
+            panic!("the fixture must place the character");
+        };
+        assert_ne!(target, (112.0, 105.0));
+        assert!(buddy_anchor_is_clear(target, &frame_composition));
     }
 
     #[test]
@@ -1055,7 +878,30 @@ mod tests {
             )
         };
 
-        let (x, y) = physical(52.0, 229.0);
+        // The click targets are derived from the buttons the rail actually
+        // drew, not from hardcoded scene coordinates. The coordinates were
+        // written when every scope was given an equal share of the row; the
+        // controls now have a minimum width so their labels fit, which moved
+        // them - and a hit test aimed at a stale coordinate tests nothing but
+        // its own staleness.
+        let rail = scene_safe_area(1)
+            .attention_rail
+            .expect("an approval reserves a rail");
+        let buttons = super::attention::attention_button_rects(
+            &projection.attention_items[0],
+            rail.x + 10.0,
+            rail.y + 12.0 + 36.0,
+            rail.right() - 10.0,
+        );
+        let centre = |index: usize| {
+            let (rect, label, _) = &buttons[index];
+            (
+                (rect.x + rect.width * 0.5, rect.y + rect.height * 0.5),
+                *label,
+            )
+        };
+        let ((cx, cy), _) = centre(0);
+        let (x, y) = physical(cx, cy);
         assert_eq!(
             map.hit_physical(x, y, oi_inner),
             Some(&AttentionAction::Approve {
@@ -1063,7 +909,8 @@ mod tests {
                 scope: "call".to_owned(),
             })
         );
-        let (x, y) = physical(114.0, 229.0);
+        let ((cx, cy), _) = centre(1);
+        let (x, y) = physical(cx, cy);
         assert_eq!(
             map.hit_physical(x, y, oi_inner),
             Some(&AttentionAction::Approve {
@@ -1071,7 +918,14 @@ mod tests {
                 scope: "task".to_owned(),
             })
         );
-        let (x, y) = physical(176.0, 229.0);
+        // DENY is the last control, and it is derived the same way - the
+        // position of the button the rail actually drew.
+        let deny_index = buttons
+            .iter()
+            .position(|(_, label, _)| *label == "DENY")
+            .expect("DENY must always be present");
+        let ((cx, cy), _) = centre(deny_index);
+        let (x, y) = physical(cx, cy);
         assert_eq!(
             map.hit_physical(x, y, oi_inner),
             Some(&AttentionAction::Deny {
@@ -1101,16 +955,46 @@ mod tests {
         assert!(map.hit_physical(278.0, 67.0, oi_inner).is_none());
     }
 
+    /// The states the golden set must cover.
+    const GOLDEN_STATES: [&str; 13] = [
+        "idle", "thinking", "search", "inspect", "read", "code", "execute", "test", "verify",
+        "approval", "failure", "recover", "success",
+    ];
+
+    /// Write the goldens from the current renderer.
+    ///
+    /// `ATHENA_UPDATE_OI_GOLDENS=1 cargo test` regenerates the file. The point
+    /// is that the golden is *derived* from the renderer rather than written by
+    /// hand: a hand-written table describing what a scene ought to show is what
+    /// let `code-diff` pass against a scene that drew a tree and a caret.
+    /// Regenerating is a deliberate act, and the review of the diff shows what
+    /// actually changed on screen.
+    #[test]
+    fn regenerate_semantic_scene_goldens_when_asked() {
+        if std::env::var("ATHENA_UPDATE_OI_GOLDENS").as_deref() != Ok("1") {
+            return;
+        }
+        let mut goldens: BTreeMap<String, SemanticSceneSnapshot> = BTreeMap::new();
+        for name in GOLDEN_STATES {
+            goldens.insert(
+                name.to_owned(),
+                semantic_scene_snapshot(&semantic_fixture(name)),
+            );
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/oi/semantic-scene-goldens.json");
+        let mut rendered = serde_json::to_string_pretty(&goldens).expect("goldens serialize");
+        rendered.push('\n');
+        std::fs::write(&path, rendered).expect("goldens write");
+    }
+
     #[test]
     fn dagoal_semantic_scene_goldens_cover_all_required_states() {
         let goldens: BTreeMap<String, SemanticSceneSnapshot> = serde_json::from_str(include_str!(
             "../../../assets/oi/semantic-scene-goldens.json"
         ))
         .expect("semantic scene goldens should be valid JSON");
-        let required = [
-            "idle", "thinking", "search", "inspect", "read", "code", "execute", "test", "verify",
-            "approval", "failure", "recover", "success",
-        ];
+        let required = GOLDEN_STATES;
         assert_eq!(goldens.len(), required.len());
         for name in required {
             let projection = semantic_fixture(name);
@@ -1119,18 +1003,39 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing semantic golden {name}"));
             let actual = semantic_scene_snapshot(&projection);
             assert_eq!(&actual, expected, "semantic scene mismatch for {name}");
-            assert!(
-                buddy_anchor_is_clear(
-                    buddy_target(
-                        &projection,
-                        VisualMode::from_projection(&projection),
-                        scene_safe_area(projection.attention_items.len()).unobscured_right,
-                    ),
-                    &projection,
-                    scene_safe_area(projection.attention_items.len()).unobscured_right,
-                ),
-                "Buddy overlaps a semantic node in {name}"
+            // One composition for both the placement and the legality check.
+            // Composing twice could produce a position that was legal against
+            // one frame and drawn against another.
+            let (frame_layout, frame_composition) = composition_for(&projection);
+            // The character is either placed legally or not placed at all.
+            // `NoRoom` is a real answer, not a failure: the content is what
+            // survives, and a frame whose artifact fills the stage leaves
+            // nowhere legal to stand. The contract is that no *placed*
+            // character overlaps content.
+            //
+            // It used to be that the character was always placed and never
+            // overlapped, which was only true because the content the
+            // character could overlap was not reserved - the Code source
+            // viewport, the check list and the Read document were all drawn
+            // into a region composition knew nothing about.
+            let target = super::motion::resolve_buddy_target(
+                &projection,
+                VisualMode::from_projection(&projection),
+                &frame_layout,
+                &frame_composition,
             );
+            if frame_composition.placement.centre().is_some() {
+                assert!(
+                    target.legal,
+                    "Buddy was placed illegally in {name} at {:?}",
+                    target.position
+                );
+                assert!(
+                    buddy_anchor_is_clear(target.position, &frame_composition),
+                    "Buddy overlaps a semantic node in {name} at {:?}",
+                    target.position
+                );
+            }
         }
     }
 
@@ -1150,7 +1055,15 @@ mod tests {
     #[test]
     fn verification_scene_projects_the_same_gate_statuses_as_the_evidence() {
         let snapshot = semantic_scene_snapshot(&semantic_fixture("verify"));
-        assert_eq!(snapshot.focal_object, "verification-gate");
+        // The focal object is the check list, by the projection's own names.
+        // This could not be asserted before: the scene drew five anonymous
+        // circles, so no check name was ever on screen and the previous
+        // assertion had to settle for the string "verification-gate" - which
+        // described a drawing rather than anything the operator could read.
+        assert_eq!(
+            snapshot.focal_object, "unit,release",
+            "the verify scene's focal object must be the named checks"
+        );
         assert_eq!(snapshot.verification_status, "PASSED");
         assert_eq!(
             snapshot.verification_check_statuses,

@@ -24,6 +24,7 @@ use crate::{LatestProjection, Projection, apply_available};
 pub(crate) use athena_terminal::{
     NativePixelLayout, NativeTerminalCore, PixelRect, PromptLayout, UiFontMetrics,
 };
+pub(crate) mod display_probe;
 mod event_loop;
 mod frame_runtime;
 mod layout_diagnostics;
@@ -47,6 +48,8 @@ pub(crate) use window_manager::{
     window_management_diagnostics, write_attention_action,
 };
 pub(crate) use window_setup::WindowSetup;
+
+pub(crate) use display_probe::probe_display_json;
 
 type Selection = Option<((usize, usize), (usize, usize))>;
 
@@ -178,7 +181,6 @@ mod tests {
         WindowDragKind, WindowMoveStrategy, WindowMoveTelemetry, is_wm_delete_message, resize_zone,
         write_attention_action,
     };
-    use crate::VisualMode;
     use crate::render::chassis::{PresentationControl, PresentationSettings};
     use crate::render::oi::AttentionAction;
     use crate::window_management::ResizeZone;
@@ -303,21 +305,15 @@ mod tests {
             status: "Approval requested".to_owned(),
             ..Projection::default()
         };
-        assert_eq!(
-            VisualMode::from_projection(&projection).prompt_state(&projection),
-            "APPROVAL"
-        );
+        assert_eq!(crate::render::prompt::prompt_state(&projection), "APPROVAL");
         projection.status = "Disconnected".to_owned();
         assert_eq!(
-            VisualMode::from_projection(&projection).prompt_state(&projection),
+            crate::render::prompt::prompt_state(&projection),
             "DISCONNECTED"
         );
         projection.status = "Working".to_owned();
         projection.visual_mode = "search".to_owned();
-        assert_eq!(
-            VisualMode::from_projection(&projection).prompt_state(&projection),
-            "WORKING"
-        );
+        assert_eq!(crate::render::prompt::prompt_state(&projection), "WORKING");
     }
 
     #[test]

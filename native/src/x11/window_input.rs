@@ -26,6 +26,9 @@ pub(crate) struct InputEventContext<'a> {
     pub(crate) presentation: &'a mut PresentationSettings,
     pub(crate) dirty: &'a mut bool,
     pub(crate) activity_dirty: &'a mut bool,
+    /// The live projection, so a copy can consult the transcript selection the
+    /// operator made over the conversation rather than only terminal cells.
+    pub(crate) projection: &'a mut Projection,
 }
 
 pub(crate) fn handle_key_press(event: &mut XEvent, context: InputEventContext<'_>) {
@@ -38,18 +41,46 @@ pub(crate) fn handle_key_press(event: &mut XEvent, context: InputEventContext<'_
     if key_event.state & (CONTROL_MASK | SHIFT_MASK) == (CONTROL_MASK | SHIFT_MASK)
         && matches!(keysym, k if k == 'c' as c_ulong || k == 'C' as c_ulong)
     {
-        if let Some(selected) = context.input_buffer.selected_text() {
+        // The transcript is a peer of the terminal, not a guest inside it.
+        let transcript = context
+            .projection
+            .transcript_view
+            .selection
+            .map(|selection| {
+                let body = context.metrics.body;
+                let heading = context.metrics.heading;
+                let geometry = crate::x11::FrameGeometry::for_window(
+                    context.width,
+                    context.height,
+                    *context.metrics,
+                );
+                let lines = crate::render::transcript::laid_out_lines(
+                    context.projection,
+                    geometry.operator_viewport,
+                    body,
+                    heading,
+                );
+                // The original message texts, so the copy is a byte-exact span of
+                // what Athena said rather than a reconstruction of the wrapped
+                // display.
+                let sources = crate::render::transcript::transcript_sources(context.projection);
+                crate::render::transcript_selection::selected_text(
+                    &lines,
+                    &selection,
+                    Some(&sources),
+                )
+            });
+        if let Some(text) = transcript.filter(|text| !text.is_empty()) {
+            context.clipboard.own(context.display, context.window, text);
+        } else if let Some(selected) = context.input_buffer.selected_text() {
             context
                 .clipboard
                 .own(context.display, context.window, selected.to_owned());
         } else if let Some((anchor, extent)) = *context.selection {
             let (start, end) = selection_bounds(anchor, extent);
             let end = (end.0.saturating_add(1), end.1);
-            context.clipboard.own(
-                context.display,
-                context.window,
-                context.core.selection_text(start, end),
-            );
+            let text = context.core.selection_text(start, end);
+            context.clipboard.own(context.display, context.window, text);
         }
     } else if key_event.state & (CONTROL_MASK | SHIFT_MASK) == (CONTROL_MASK | SHIFT_MASK)
         && matches!(keysym, k if k == 'v' as c_ulong || k == 'V' as c_ulong)
