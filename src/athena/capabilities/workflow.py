@@ -24,7 +24,20 @@ from athena.capabilities.workflow_graph import load_workflow_graph
 from athena.capabilities.workflow_workspace import cancel_safe_cleanup, stage_disposable_workspace
 
 
+def _workflow_resource_keys(arguments, workspace):
+    """Canonical workflow resource identity for run ordering."""
+    workflow_id = str(arguments.get("workflow_id") or "")
+    run_id = str(arguments.get("run_id") or "")
+    if run_id:
+        return (f"workflow:run:{run_id}",)
+    if workflow_id:
+        return (f"workflow:def:{workflow_id}",)
+    return ()
+
 class WorkflowCapability:
+
+
+
     descriptor = native_descriptor(
         id="workflow",
         description=(
@@ -98,6 +111,7 @@ class WorkflowCapability:
             }
         ),
         resources=frozenset({ResourceClass.WORKFLOW}),
+        resource_key_resolver=_workflow_resource_keys,
         origin=CapabilityOrigin.NATIVE,
     )
 

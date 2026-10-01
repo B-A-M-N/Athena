@@ -115,6 +115,14 @@ def _extract_json(content: bytes, truncated: bool) -> ExtractionResult:
     )
 
 
+def _artifact_resource_keys(arguments, workspace):
+    """Canonical artifact resource identity for CAS ordering."""
+    ref = str(arguments.get("ref") or arguments.get("artifact_uri") or "")
+    if ref:
+        return (f"artifact:{ref}",)
+    return ()
+
+
 class ArtifactCapability:
     descriptor = CapabilityDescriptor(
         id="artifacts",
@@ -209,6 +217,7 @@ class ArtifactCapability:
             ],
         },
         effects=frozenset({EffectClass.READ_LOCAL}),
+        resource_key_resolver=_artifact_resource_keys,
         origin=CapabilityOrigin.NATIVE,
     )
 
@@ -506,6 +515,9 @@ def _result(
         output=output,
         metadata=dict(metadata or {}),
     )
+
+
+
 
 
 __all__ = ["ArtifactCapability", "ExtractionResult", "MimeExtractorRegistry"]

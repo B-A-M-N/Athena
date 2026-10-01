@@ -82,7 +82,18 @@ _GLOBAL_AUTHORITY = frozenset(
 )
 
 
+def _memory_resource_keys(arguments, workspace):
+    """Canonical memory resource identity for scoped ordering."""
+    scope = str(arguments.get("scope") or "")
+    scope_id = str(arguments.get("scope_id") or "")
+    if scope:
+        return (f"memory:{scope}:{scope_id}" if scope_id else f"memory:{scope}",)
+    return ("memory:workspace",)
+
 class MemoryCapability:
+
+
+
     descriptor = native_descriptor(
         id="memory",
         description=(
@@ -94,6 +105,7 @@ class MemoryCapability:
         input_schema=_INPUT_SCHEMA,
         effects=frozenset({EffectClass.READ_LOCAL, EffectClass.WRITE_LOCAL}),
         resources=frozenset({ResourceClass.MEMORY}),
+        resource_key_resolver=_memory_resource_keys,
         origin=CapabilityOrigin.NATIVE,
     )
 

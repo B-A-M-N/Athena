@@ -56,6 +56,25 @@ def _result(
     )
 
 
+def _git_resource_keys(arguments, workspace):
+    """Canonical git resource identities for dispatcher resource ordering."""
+    import os
+
+    keys: list[str] = []
+    root = os.path.realpath(os.path.abspath(workspace.root)) if workspace else ""
+    for name in ("path", "repo", "target"):
+        value = arguments.get(name)
+        if isinstance(value, str) and value:
+            if root and not os.path.isabs(value):
+                value = os.path.join(root, value)
+            keys.append(os.path.realpath(value) if root else value)
+    if not keys:
+        keys.append(root or "git")
+    return tuple(keys)
+
+
+
+
 class GitCapability:
     """Expose safe project history and working-tree observations."""
 
@@ -108,6 +127,7 @@ class GitCapability:
             }
         ),
         effects=frozenset({EffectClass.READ_LOCAL}),
+        resource_key_resolver=_git_resource_keys,
         origin=CapabilityOrigin.NATIVE,
     )
 
@@ -297,6 +317,8 @@ def _run_git(
         return 124, "", "git command timed out"
     except FileNotFoundError:
         return 127, "", "git executable not found"
+
+
 
 
 __all__ = ["GitCapability"]

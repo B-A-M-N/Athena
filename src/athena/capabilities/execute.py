@@ -47,6 +47,18 @@ _INPUT_SCHEMA = {
 }
 
 
+def _execute_resource_keys(arguments, workspace):
+    """Canonical execution resource identity: the effective cwd."""
+    import os
+
+    cwd = str(arguments.get("cwd") or arguments.get("workdir") or "")
+    if cwd and workspace:
+        if not os.path.isabs(cwd):
+            cwd = os.path.join(workspace.root, cwd)
+        return (os.path.realpath(cwd),)
+    return (os.path.realpath(os.path.abspath(workspace.root)),) if workspace else ()
+
+
 class ExecuteCapability:
     descriptor = native_descriptor(
         id="execute",
@@ -58,6 +70,7 @@ class ExecuteCapability:
         ),
         input_schema=_INPUT_SCHEMA,
         effects=frozenset({EffectClass.EXECUTE, EffectClass.SPAWN_PROCESS}),
+        resource_key_resolver=_execute_resource_keys,
         tags=frozenset(
             {
                 "execute",

@@ -20,7 +20,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from athena.concurrency import run_blocking
 from athena.protocol.ids import new_id
@@ -131,9 +131,19 @@ class ComputationalCheckpointManifest:
 
 
 class CheckpointManager:
-    def __init__(self, root: str = "/tmp/athena-checkpoints") -> None:
+    def __init__(self, root: str, ref_store: Any | None = None) -> None:
+        """Create a checkpoint manager with a mandatory durable root.
+
+        ``ref_store`` is an optional durable checkpoint-ref port; when absent,
+        refs.json under the root remains the ownership authority. Ephemeral
+        test roots are explicit constructor arguments, not a default.
+        """
+        if not root:
+            raise ValueError("checkpoint manager requires a durable root")
         self._root = Path(root)
         self._refs_path = self._root / "refs.json"
+        self._ref_store = ref_store
+        self._loaded_refs: dict[str, dict] | None = None
 
     @property
     def root(self) -> str:
@@ -233,6 +243,39 @@ class CheckpointManager:
             self._persist_refs(refs)
         return removed
 
+
+    async def reconcile(self) -> dict[str, list[str]]:
+        """Classify ledger→files and files→ledger state deterministically.
+
+        Returns {"orphaned": [...], "missing": [...], "matched": [...]}.
+        - orphaned: snapshot exists on disk but has no durable ref record
+        - missing: ref record exists but the snapshot/manifest is absent
+        - matched: ref record and snapshot both present
+        """
+        refs = self._load_refs()
+        orphaned: list[str] = []
+        missing: list[str] = []
+        matched: list[str] = []
+        known = set(refs)
+        # Files → ledger: snapshots present without a ref record.
+        if self._root.is_dir():
+            for path in self._root.iterdir():
+                if not path.is_dir():
+                    continue
+                checkpoint_id = path.name
+                if checkpoint_id in known:
+                    continue
+                orphaned.append(checkpoint_id)
+        # Ledger → files: ref records without a snapshot.
+        for checkpoint_id, record in refs.items():
+            manifest = self._root / f"{checkpoint_id}.manifest.json"
+            snapshot = self._root / checkpoint_id
+            if manifest.is_file() and snapshot.is_dir():
+                matched.append(checkpoint_id)
+            else:
+                missing.append(checkpoint_id)
+        return {"orphaned": sorted(orphaned), "missing": sorted(missing), "matched": sorted(matched)}
+
     async def release(self, checkpoint_id: str, *, owner: str) -> bool:
         """Release one owner and garbage-collect an unreferenced snapshot."""
         refs = self._load_refs()
@@ -281,6 +324,9 @@ class CheckpointManager:
         self._persist_refs(refs)
 
     def _load_refs(self) -> dict[str, dict]:
+        """Load refs from the durable store when present, else refs.json."""
+        if self._ref_store is not None and self._loaded_refs is not None:
+            return self._loaded_refs
         try:
             value = json.loads(self._refs_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, OSError, TypeError, ValueError):
@@ -288,6 +334,34 @@ class CheckpointManager:
         if not isinstance(value, dict):
             return {}
         return {str(key): dict(record) for key, record in value.items() if isinstance(record, dict)}
+
+    async def load_refs_durable(self) -> dict[str, dict]:
+        """Load refs through the durable store when injected."""
+        if self._ref_store is None:
+            return self._load_refs()
+        if self._loaded_refs is None:
+            self._loaded_refs = await self._ref_store.load()
+        return self._loaded_refs
+
+    async def persist_refs_durable(self, refs: dict[str, dict]) -> None:
+        """Persist refs through the durable store when injected."""
+        if self._ref_store is not None:
+            for checkpoint_id, record in refs.items():
+                await self._ref_store.upsert(str(checkpoint_id), dict(record))
+            self._loaded_refs = dict(refs)
+            return
+        self._persist_refs(refs)
+
+    async def delete_ref_durable(self, checkpoint_id: str) -> None:
+        """Remove a ref record through the durable store when injected."""
+        if self._ref_store is not None:
+            await self._ref_store.delete(checkpoint_id)
+            if self._loaded_refs is not None:
+                self._loaded_refs.pop(checkpoint_id, None)
+            return
+        refs = self._load_refs()
+        refs.pop(checkpoint_id, None)
+        self._persist_refs(refs)
 
     def _persist_refs(self, refs: dict[str, dict]) -> None:
         self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -757,5 +831,38 @@ async def run_checkpoint_worker(operation: str, **kwargs) -> dict:
         raise TypeError("checkpoint worker returned a non-object result")
     return payload
 
+
+
+    async def reconcile(self) -> dict[str, list[str]]:
+        """Classify ledger→files and files→ledger state deterministically.
+
+        Returns {"orphaned": [...], "missing": [...], "matched": [...]}.
+        - orphaned: snapshot exists on disk but has no durable ref record
+        - missing: ref record exists but the snapshot/manifest is absent
+        - matched: ref record and snapshot both present
+        """
+        refs = self._load_refs()
+        orphaned: list[str] = []
+        missing: list[str] = []
+        matched: list[str] = []
+        known = set(refs)
+        # Files → ledger: snapshots present without a ref record.
+        if self._root.is_dir():
+            for path in self._root.iterdir():
+                if not path.is_dir():
+                    continue
+                checkpoint_id = path.name
+                if checkpoint_id in known:
+                    continue
+                orphaned.append(checkpoint_id)
+        # Ledger → files: ref records without a snapshot.
+        for checkpoint_id, record in refs.items():
+            manifest = self._root / f"{checkpoint_id}.manifest.json"
+            snapshot = self._root / checkpoint_id
+            if manifest.is_file() and snapshot.is_dir():
+                matched.append(checkpoint_id)
+            else:
+                missing.append(checkpoint_id)
+        return {"orphaned": sorted(orphaned), "missing": sorted(missing), "matched": sorted(matched)}
 
 __all__ = ["CheckpointConflict", "CheckpointManager", "ComputationalCheckpointManifest"]

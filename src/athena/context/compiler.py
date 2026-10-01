@@ -74,10 +74,10 @@ from athena.protocol.messages import (
 )
 from athena.protocol.models import ModelRequest
 from athena.protocol.tasks import TaskSpec
+from athena.strategy import is_explicit_response_turn
 from athena.strategy import (
     StrategyAffordance,
     StrategyGuidance,
-    is_explicit_response_turn,
     select_strategy,
 )
 
@@ -965,7 +965,7 @@ class ContextCompiler:
         registry: Any,
         descriptors: list[CapabilityDescriptor],
         task: TaskSpec | None,
-    ) -> tuple[list[CapabilityDescriptor], dict[str, Mapping[str, Any]], str]:
+    ) -> tuple[list[CapabilityDescriptor], dict[str, dict[str, Any]], str]:
         return await ContextRetrieval(self)._select_relevant_capabilities(
             registry, descriptors, task
         )
@@ -1007,9 +1007,16 @@ class ContextCompiler:
         if _has_audio(audio_inputs):
             caps.add(CAP_AUDIO_INPUT)
         minimum_tokens = compiled_tokens + self.reserve_output + self.safety_margin
+        # Canonical task-class routing dimension (audit item 12): the plan is
+        # the primary source; legacy tasks without a plan use a conservative
+        # stable fallback rather than an empty string.
+        plan = getattr(task, "execution_plan", None)
+        work_class = getattr(plan, "work_class", None) if plan is not None else None
+        task_class = str(getattr(work_class, "value", work_class) or "non_coding")
         return ModelRequirements(
             required_capabilities=frozenset(caps),
             minimum_context_window_tokens=minimum_tokens,
+            task_class=task_class,
         )
 
     async def _collect_entries(
@@ -1458,6 +1465,8 @@ def _strategy_affordance(
         proof.setdefault("validation_state", record["validation_state"])
     if record.get("lifecycle_state"):
         proof.setdefault("lifecycle_state", record["lifecycle_state"])
+    if record.get("discovery_pass"):
+        proof.setdefault("discovery_pass", record["discovery_pass"])
     return StrategyAffordance(
         id=descriptor.id,
         description=str(record.get("description") or descriptor.description),

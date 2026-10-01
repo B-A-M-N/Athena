@@ -20,6 +20,20 @@ _GAP_KINDS = (
     "unanswered_question",
 )
 
+def _research_resource_keys(arguments, workspace):
+    """Canonical research resource identity for source/evidence ordering."""
+    import hashlib
+
+    source_id = str(arguments.get("source_id") or "")
+    uri = str(arguments.get("uri") or "")
+    if source_id:
+        return (f"research:source:{source_id}",)
+    if uri:
+        digest = hashlib.sha256(uri.encode()).hexdigest()[:16]
+        return (f"research:uri:{digest}",)
+    return ()
+
+
 RESEARCH_DESCRIPTOR = native_descriptor(
     id="research",
     description=(
@@ -205,6 +219,7 @@ RESEARCH_DESCRIPTOR = native_descriptor(
         }
     ),
     resources=frozenset({ResourceClass.RESEARCH}),
+    resource_key_resolver=_research_resource_keys,
     origin=CapabilityOrigin.NATIVE,
 )
 
