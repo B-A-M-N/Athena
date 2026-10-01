@@ -32,7 +32,10 @@ from athena.protocol.tasks import (
     WorkspaceSpec,
 )
 from athena.reality.candidate_verification import CandidateVerificationService
-from athena.strategy import MUTATION, resolve_turn_intent
+from athena.strategy import (
+    MUTATION,
+    resolve_turn_intent,
+)
 from athena.reality.completion import CompletionJournal
 from athena.verification import VerificationPlanner
 

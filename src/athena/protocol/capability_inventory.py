@@ -13,6 +13,20 @@ __all__ = ["EffectiveCapabilityInventory", "EffectiveCapability"]
 
 
 @dataclass(frozen=True)
+class DependencyRequirement:
+    """A dependency request that can be inspected/resolved by policy."""
+
+    name: str
+    manager: str = "python"
+    version: str | None = None
+    reason: str = ""
+    required_for: str | None = None
+
+    def key(self) -> str:
+        return f"{self.manager}:{self.name}:{self.version or '*'}"
+
+
+@dataclass(frozen=True)
 class EffectiveCapability:
     descriptor: CapabilityDescriptor
     dependency_ready: bool

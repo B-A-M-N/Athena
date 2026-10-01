@@ -4,10 +4,80 @@ from __future__ import annotations
 
 import hashlib
 import json
+import enum
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
-__all__ = ["WorkNode", "TaskWorkGraph", "WorkGraphError"]
+__all__ = [
+    "EvidenceRef",
+    "WorkGraphError",
+    "WorkNode",
+    "WorkNodeStatus",
+    "TaskWorkGraph",
+]
+
+
+class WorkNodeStatus(str, enum.Enum):
+    """Explicit node lifecycle (audit item 8)."""
+
+    PENDING = "PENDING"
+    IN_PROGRESS = "IN_PROGRESS"
+    VERIFIED = "VERIFIED"
+    FAILED = "FAILED"
+    BLOCKED = "BLOCKED"
+    STALE = "STALE"
+
+    @classmethod
+    def transitions(cls) -> dict[str, frozenset[str]]:
+        """Valid transitions from each state."""
+        return {
+            cls.PENDING.value: frozenset({cls.IN_PROGRESS.value, cls.BLOCKED.value}),
+            cls.IN_PROGRESS.value: frozenset(
+                {cls.IN_PROGRESS.value, cls.VERIFIED.value, cls.FAILED.value, cls.BLOCKED.value}
+            ),
+            cls.VERIFIED.value: frozenset({cls.STALE.value}),
+            cls.FAILED.value: frozenset({cls.IN_PROGRESS.value}),
+            cls.BLOCKED.value: frozenset({cls.IN_PROGRESS.value}),
+            cls.STALE.value: frozenset({cls.IN_PROGRESS.value}),
+        }
+
+
+@dataclass(frozen=True)
+class EvidenceRef:
+    """Typed proof reference (audit item 8).
+
+    Replaces raw evidence strings. A node transitions to VERIFIED only when
+    resolved verification receipts (or a verification service confirmation)
+    supply the required evidence obligations.
+    """
+
+    source_kind: str  # "verification_receipt" | "capability_result" | "external_receipt" | ...
+    source_id: str
+    revision: str | None = None
+    digest: str | None = None
+    task_id: str | None = None
+    verification_status: str = "VERIFIED"
+
+    def to_record(self) -> dict[str, Any]:
+        return {
+            "source_kind": self.source_kind,
+            "source_id": self.source_id,
+            **({"revision": self.revision} if self.revision else {}),
+            **({"digest": self.digest} if self.digest else {}),
+            **({"task_id": self.task_id} if self.task_id else {}),
+            "verification_status": self.verification_status,
+        }
+
+    @classmethod
+    def from_record(cls, data: dict[str, Any]) -> "EvidenceRef":
+        return cls(
+            source_kind=str(data.get("source_kind") or ""),
+            source_id=str(data.get("source_id") or ""),
+            revision=data.get("revision"),
+            digest=data.get("digest"),
+            task_id=data.get("task_id"),
+            verification_status=str(data.get("verification_status") or "VERIFIED"),
+        )
 
 
 class WorkGraphError(ValueError):
@@ -19,7 +89,7 @@ class WorkNode:
     node_id: str
     kind: str
     title: str
-    status: str = "PENDING"
+    status: WorkNodeStatus = WorkNodeStatus.PENDING
     dependencies: tuple[str, ...] = ()
     acceptance_criteria: tuple[str, ...] = ()
     evidence: tuple[str, ...] = ()
@@ -28,20 +98,46 @@ class WorkNode:
     diagnosis: str | None = None
     failure_fingerprint: str | None = None
     activated: bool = False
+    evidence_refs: tuple[EvidenceRef, ...] = ()
 
     def to_record(self) -> dict[str, Any]:
         record = asdict(self)
+        record["status"] = self.status.value if isinstance(self.status, WorkNodeStatus) else str(self.status)
         for key in ("dependencies", "acceptance_criteria", "evidence", "assumptions"):
             record[key] = list(record[key])
+        record["evidence_refs"] = [
+            ref.to_record() if isinstance(ref, EvidenceRef) else dict(ref)
+            for ref in self.evidence_refs
+        ]
         return record
 
     @classmethod
     def from_record(cls, record: dict[str, Any]) -> "WorkNode":
+        raw_status = str(record.get("status") or "PENDING")
+        try:
+            status = WorkNodeStatus(raw_status)
+        except ValueError:
+            raise WorkGraphError(f"unknown work node status: {raw_status!r}")
+        refs: list[EvidenceRef] = []
+        for raw_ref in record.get("evidence_refs") or ():
+            if isinstance(raw_ref, EvidenceRef):
+                refs.append(raw_ref)
+            elif isinstance(raw_ref, dict):
+                ref = EvidenceRef.from_record(raw_ref)
+                if not ref.source_kind or not ref.source_id:
+                    raise WorkGraphError(
+                        f"evidence reference for {record.get('node_id')!r} is malformed"
+                    )
+                refs.append(ref)
+            else:
+                raise WorkGraphError(
+                    f"evidence reference for {record.get('node_id')!r} must be an object"
+                )
         return cls(
             node_id=str(record["node_id"]),
             kind=str(record["kind"]),
             title=str(record["title"]),
-            status=str(record.get("status") or "PENDING"),
+            status=status,
             dependencies=tuple(str(value) for value in record.get("dependencies") or ()),
             acceptance_criteria=tuple(
                 str(value) for value in record.get("acceptance_criteria") or ()
@@ -52,7 +148,16 @@ class WorkNode:
             diagnosis=record.get("diagnosis"),
             failure_fingerprint=record.get("failure_fingerprint"),
             activated=bool(record.get("activated", False)),
+            evidence_refs=tuple(refs),
         )
+
+
+class EvidenceResolutionPort(Protocol):
+    """Authoritative evidence resolution; serialized status is not proof."""
+
+    def resolve(self, ref: EvidenceRef) -> str:
+        """Return the current verification status for one typed evidence ref."""
+        ...
 
 
 @dataclass
@@ -60,6 +165,10 @@ class TaskWorkGraph:
     task_id: str
     revision: int = 0
     nodes: dict[str, WorkNode] = field(default_factory=dict)
+    # Optional authoritative resolver. When present, ``_validate()`` and
+    # ``stale_for_evidence_revision()`` consult it rather than trusting
+    # serialized ``verification_status``.
+    evidence_resolver: EvidenceResolutionPort | None = field(default=None, repr=False)
 
     def initialize(self, *, objective: str, acceptance_criteria: tuple[str, ...]) -> None:
         if self.nodes:
@@ -116,12 +225,12 @@ class TaskWorkGraph:
         node = self.nodes.get(node_id)
         if node is None:
             raise WorkGraphError(f"unknown work node {node_id!r}")
-        if node.status == "VERIFIED":
+        if node.status == WorkNodeStatus.VERIFIED:
             return node
         updated = WorkNode(
             **{
                 **node.to_record(),
-                "status": "IN_PROGRESS",
+                "status": WorkNodeStatus.IN_PROGRESS,
                 "evidence": tuple(dict.fromkeys((*node.evidence, *evidence))),
                 "activated": True,
             }
@@ -134,53 +243,145 @@ class TaskWorkGraph:
         self,
         node_id: str,
         *,
-        status: str,
+        status: str | WorkNodeStatus,
         evidence: tuple[str, ...] = (),
         diagnosis: str | None = None,
         checkpoint_id: str | None = None,
+        evidence_refs: tuple[EvidenceRef, ...] = (),
     ) -> WorkNode:
         node = self.nodes.get(node_id)
         if node is None:
             raise WorkGraphError(f"unknown work node {node_id!r}")
-        if status == "VERIFIED" and any(
-            self.nodes[dependency].status != "VERIFIED"
+        if isinstance(status, str):
+            try:
+                status = WorkNodeStatus(status)
+            except ValueError:
+                raise WorkGraphError(f"unknown work node status: {status!r}")
+
+        allowed = WorkNodeStatus.transitions().get(node.status.value, frozenset())
+        if status.value not in allowed:
+            raise WorkGraphError(
+                f"work node {node_id!r} cannot transition from {node.status.value} to {status.value}"
+            )
+
+        if status == WorkNodeStatus.VERIFIED and any(
+            self.nodes[dependency].status != WorkNodeStatus.VERIFIED
             for dependency in node.dependencies
         ):
             raise WorkGraphError(f"work node {node_id!r} has unverified dependencies")
-        if status == "VERIFIED" and not node.activated:
+        if status == WorkNodeStatus.VERIFIED and not node.activated:
             raise WorkGraphError(f"work node {node_id!r} was not activated by the kernel")
-        if status in {"FAILED", "BLOCKED"} and not diagnosis:
+        # VERIFIED requires resolved verification receipts, not raw strings.
+        if status == WorkNodeStatus.VERIFIED:
+            if not evidence_refs:
+                raise WorkGraphError(
+                    f"work node {node_id!r} requires resolved evidence references "
+                    "to verify; raw evidence strings are not proof"
+                )
+            unverified = [
+                ref.source_id
+                for ref in evidence_refs
+                if ref.verification_status != "VERIFIED"
+            ]
+            if unverified:
+                raise WorkGraphError(
+                    f"work node {node_id!r} has unverified evidence: {unverified}"
+                )
+        if status in {WorkNodeStatus.FAILED, WorkNodeStatus.BLOCKED} and not diagnosis:
             raise WorkGraphError(f"work node {node_id!r} requires a changed diagnosis")
-        if status == "IN_PROGRESS" and node.status in {"FAILED", "BLOCKED"}:
+        if status == WorkNodeStatus.IN_PROGRESS and node.status in {
+            WorkNodeStatus.FAILED, WorkNodeStatus.BLOCKED, WorkNodeStatus.STALE
+        }:
             normalized = " ".join(str(diagnosis or "").casefold().split())
             previous = " ".join(str(node.diagnosis or "").casefold().split())
             if not normalized or normalized == previous:
                 raise WorkGraphError(
                     f"work node {node_id!r} requires a materially changed diagnosis"
                 )
+        evidence_record = tuple(dict.fromkeys((*node.evidence, *evidence)))
         updated = WorkNode(
             **{
                 **node.to_record(),
                 "status": status,
-                "evidence": tuple(dict.fromkeys((*node.evidence, *evidence))),
+                "evidence": evidence_record,
                 "diagnosis": diagnosis if diagnosis is not None else node.diagnosis,
                 "checkpoint_id": checkpoint_id or node.checkpoint_id,
                 "failure_fingerprint": _failure_fingerprint(diagnosis)
-                if status in {"FAILED", "BLOCKED"}
+                if status in {WorkNodeStatus.FAILED, WorkNodeStatus.BLOCKED}
                 else None,
+                "evidence_refs": tuple(evidence_refs) if evidence_refs else node.evidence_refs,
             }
         )
         self.nodes[node_id] = updated
         self.revision += 1
         return updated
 
+    def stale_for_evidence_revision(
+        self,
+        evidence_source_ids: tuple[str, ...],
+        *,
+        resolver: EvidenceResolutionPort | None = None,
+    ) -> tuple[str, ...]:
+        """Mark VERIFIED nodes STALE when a cited evidence source changes revision.
+
+        When a resolver is supplied (or the graph has one), a node is stale
+        when the authoritative resolver says the receipt is no longer
+        current — serialized ``verification_status`` alone is not proof.
+        """
+        affected = set(evidence_source_ids)
+        authority = resolver or self.evidence_resolver
+        if not affected:
+            return ()
+        directly_stale: list[str] = []
+        for node_id, node in self.nodes.items():
+            if node.status != WorkNodeStatus.VERIFIED:
+                continue
+            for ref in node.evidence_refs:
+                if ref.source_id not in affected:
+                    continue
+                if authority is not None and authority.resolve(ref) == "VERIFIED":
+                    continue  # authoritative resolver still says current
+                directly_stale.append(node_id)
+                break
+        if not directly_stale:
+            return ()
+        stale_set = set(directly_stale)
+        changed = True
+        while changed:
+            changed = False
+            for node_id, node in self.nodes.items():
+                if (
+                    node.status == WorkNodeStatus.VERIFIED
+                    and set(node.dependencies) & stale_set
+                    and node_id not in stale_set
+                ):
+                    stale_set.add(node_id)
+                    changed = True
+        newly_stale: list[str] = []
+        for node_id in sorted(stale_set):
+            node = self.nodes[node_id]
+            if node.status == WorkNodeStatus.VERIFIED:
+                updated = WorkNode(
+                    **{
+                        **node.to_record(),
+                        "status": WorkNodeStatus.STALE,
+                    }
+                )
+                self.nodes[node_id] = updated
+                self.revision += 1
+                newly_stale.append(node_id)
+        return tuple(newly_stale)
+
     def ready_nodes(self) -> tuple[WorkNode, ...]:
         return tuple(
             node
             for node in self.nodes.values()
             if node.kind != "objective"
-            if node.status == "PENDING"
-            and all(self.nodes[dependency].status == "VERIFIED" for dependency in node.dependencies)
+            if node.status == WorkNodeStatus.PENDING
+            and all(
+                self.nodes[dependency].status == WorkNodeStatus.VERIFIED
+                for dependency in node.dependencies
+            )
         )
 
     def invalidation_set(self, invalidated: tuple[str, ...]) -> tuple[str, ...]:
@@ -190,7 +391,7 @@ class TaskWorkGraph:
             changed = False
             for node in self.nodes.values():
                 if (
-                    node.status == "VERIFIED"
+                    node.status == WorkNodeStatus.VERIFIED
                     and set(node.dependencies) & invalidated_ids
                     and node.node_id not in invalidated_ids
                 ):
@@ -226,6 +427,21 @@ class TaskWorkGraph:
             if unknown:
                 raise WorkGraphError(f"unknown work dependencies: {sorted(unknown)}")
         self._assert_acyclic()
+        self._validate_evidence()
+
+    def _validate_evidence(self) -> None:
+        """Reject VERIFIED nodes whose authoritative resolver disagrees."""
+        if self.evidence_resolver is None:
+            return
+        for node in self.nodes.values():
+            if node.status != WorkNodeStatus.VERIFIED:
+                continue
+            for ref in node.evidence_refs:
+                if self.evidence_resolver.resolve(ref) != "VERIFIED":
+                    raise WorkGraphError(
+                        f"work node {node.node_id!r} cites evidence "
+                        f"{ref.source_id!r} that is no longer verified"
+                    )
 
     def _assert_acyclic(self) -> None:
         visited: set[str] = set()

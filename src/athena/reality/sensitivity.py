@@ -1,8 +1,10 @@
-"""Project-sensitivity and opaque-execution classification for RealityGate.
+"""Compatibility vocabulary for legacy RealityGate descriptors.
 
-Subordinate to :class:`athena.reality.gate.RealityGate`. This module owns
-static allowlists and request-level risk predicates; the gate owns routing,
-checkpoint management, and recovery decisions.
+This module is the migration adapter for native descriptors that predate
+``CapabilityDescriptor.reality_semantics``. New descriptors should declare
+reality semantics directly; generated, MCP, remote, and pack capabilities
+all enter the classifier through the descriptor contract. Once all built-in
+descriptors supply semantics, this vocabulary is deleted.
 """
 
 from __future__ import annotations

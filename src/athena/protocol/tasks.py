@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any, Mapping
 
 from athena.protocol.artifacts import ArtifactRef
+from athena.protocol.evidence import EvidenceObligation
 from athena.protocol.messages import utcnow
 
 
@@ -153,6 +154,24 @@ class VerificationType(str, enum.Enum):
     MANUAL = "manual"
 
 
+
+
+class EvidenceAuthority(str, enum.Enum):
+    """Typed provenance for a verification specification (audit item 5).
+
+    Proof authority must never depend on command text. Only trusted service
+    code may create elevated origins; model-declared criteria default to
+    PROJECT_DERIVED, never TRUSTED_ACCEPTANCE.
+    """
+
+    USER_DECLARED = "user_declared"
+    PROJECT_DERIVED = "project_derived"
+    SERVICE_DERIVED = "service_derived"
+    TRUSTED_ACCEPTANCE = "trusted_acceptance"
+    EXTERNAL_EVIDENCE = "external_evidence"
+    OPERATOR_ASSERTION = "operator_assertion"
+
+
 @dataclass(frozen=True)
 class VerificationSpec:
     type: VerificationType
@@ -160,6 +179,9 @@ class VerificationSpec:
     path: str | None = None
     predicate: str | None = None
     capability: str | None = None
+    # Typed provenance (audit item 5). Determines proof independence.
+    # Only trusted service code may set TRUSTED_ACCEPTANCE.
+    evidence_authority: EvidenceAuthority = EvidenceAuthority.PROJECT_DERIVED
 
 
 @dataclass(frozen=True)
@@ -275,6 +297,9 @@ class TaskExecutionPlan:
     speculation_depth: SpeculationDepth
     isolation_floor: MutationMode
     verification_floor: VerificationStrength
+    # Neutral completion-evidence obligation (audit item 9). Optional so
+    # existing plans remain valid during migration.
+    evidence_obligation: EvidenceObligation | None = None
 
     @classmethod
     def from_record(cls, raw: Mapping[str, Any]) -> "TaskExecutionPlan":
@@ -284,6 +309,12 @@ class TaskExecutionPlan:
             except (TypeError, ValueError):
                 return default
 
+        obligation_raw = raw.get("evidence_obligation")
+        obligation = (
+            EvidenceObligation.from_record(obligation_raw)
+            if isinstance(obligation_raw, dict)
+            else None
+        )
         return cls(
             work_class=_enum(WorkClass, raw.get("work_class"), WorkClass.NON_CODING),
             speculation_depth=_enum(
@@ -295,15 +326,24 @@ class TaskExecutionPlan:
                 raw.get("verification_floor"),
                 VerificationStrength.NONE,
             ),
+            evidence_obligation=obligation,
         )
 
-    def to_record(self) -> dict[str, str]:
-        return {
+    def to_record(self) -> dict[str, Any]:
+        record: dict[str, Any] = {
             "work_class": self.work_class.value,
             "speculation_depth": self.speculation_depth.value,
             "isolation_floor": self.isolation_floor.value,
             "verification_floor": self.verification_floor.value,
         }
+        if self.evidence_obligation is not None:
+            record["evidence_obligation"] = {
+                "allowed_kinds": sorted(self.evidence_obligation.allowed_kinds),
+                "required_resource_ids": list(self.evidence_obligation.required_resource_ids),
+                "causal_proof_required": self.evidence_obligation.causal_proof_required,
+                "external_receipt_required": self.evidence_obligation.external_receipt_required,
+            }
+        return record
 
 
 @dataclass(frozen=True)

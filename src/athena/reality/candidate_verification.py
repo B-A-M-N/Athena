@@ -22,7 +22,10 @@ from athena.protocol.tasks import (
     WorkClass,
     WorkspaceSpec,
 )
-from athena.strategy import MUTATION, resolve_turn_intent
+from athena.strategy import (
+    MUTATION,
+    resolve_turn_intent,
+)
 from athena.verification import (
     VerificationPlanner,
     proof_subsumes,
@@ -515,10 +518,19 @@ def _criterion_independence(criterion: Criterion) -> str:
         return "unproven"
     if verification.type is VerificationType.MANUAL:
         return "unproven"
-    if verification.type is VerificationType.COMMAND:
-        command = str(verification.command or "").casefold()
-        if any(token in command for token in ("hidden", "acceptance", "release")):
+    # Typed provenance is the sole authority on proof independence (audit
+    # item 5). Command text never grants extra authority.
+    authority = getattr(verification, "evidence_authority", None)
+    if authority is not None:
+        value = getattr(authority, "value", str(authority))
+        if value == "trusted_acceptance":
             return "trusted_acceptance"
+        if value == "external_evidence":
+            return "independent_external"
+        if value == "user_declared":
+            return "declared"
+        if value == "operator_assertion":
+            return "unproven"
     return "declared"
 
 

@@ -31,6 +31,17 @@ from typing import TYPE_CHECKING, Any
 
 from athena.concurrency import run_blocking
 from athena.protocol.ids import new_id
+from athena.worldstate.dependencies import DependencyKind, DependencyRef
+
+
+@dataclass(frozen=True)
+class DependencyChange:
+    """One observed dependency change; typed invalidation authority (item 5)."""
+
+    kind: DependencyKind
+    reference: str
+    revision: str | None = None
+    digest: str | None = None
 
 if TYPE_CHECKING:  # pragma: no cover
     from athena.worldstate.store import WorldStateStore
@@ -52,9 +63,17 @@ class Claim:
     task_id: str | None
     text: str
     status: str
-    evidence: dict  # execution/capability proof
-    depends_on_paths: tuple[str, ...] = ()  # files this claim covers
+    evidence: dict
     invalidated_by: list[dict] = field(default_factory=list)
+    depends_on: tuple[DependencyRef, ...] = ()
+
+    @property
+    def depends_on_paths(self) -> tuple[str, ...]:
+        """Compatibility view of workspace-path dependencies."""
+        return tuple(
+            ref.reference for ref in self.depends_on
+            if ref.kind == DependencyKind.WORKSPACE_PATH
+        )
 
 
 class ClaimRegistry:
@@ -95,15 +114,24 @@ class ClaimRegistry:
         text: str,
         evidence: dict,
         task_id: str | None = None,
+        depends_on: tuple[DependencyRef, ...] = (),
         depends_on_paths: tuple[str, ...] = (),
     ) -> Claim:
+        """Record a claim with typed dependency refs.
+
+        ``depends_on_paths`` is a compatibility decoder converted immediately
+        into typed workspace-path refs; new callers should use ``depends_on``.
+        """
+        refs = tuple(depends_on or ())
+        for path in (depends_on_paths or ()):
+            refs = (*refs, DependencyRef.workspace_path(str(path)))
         claim = Claim(
             id=new_id("claim"),
             task_id=task_id,
             text=text,
             status=ClaimStatus.VERIFIED,
             evidence=dict(evidence),
-            depends_on_paths=tuple(depends_on_paths or ()),
+            depends_on=refs,
         )
         self._claims[claim.id] = claim
         if self._store is not None and claim.task_id is not None:
@@ -116,6 +144,7 @@ class ClaimRegistry:
                         "status": claim.status,
                         "evidence": claim.evidence,
                         "depends_on_paths": list(claim.depends_on_paths),
+                        "depends_on": [ref.to_record() for ref in claim.depends_on],
                     }
                 )
             )
@@ -136,17 +165,98 @@ class ClaimRegistry:
         await self.flush()
         records = await self._store.claims_for_task(task_id)
         for rec in records:
+            raw_refs = rec.get("depends_on") or ()
+            refs = tuple(
+                DependencyRef.from_record(dict(ref)) if isinstance(ref, dict) else DependencyRef.workspace_path(str(ref))
+                for ref in raw_refs
+                if ref
+            )
+            if not refs:
+                refs = tuple(
+                    DependencyRef.workspace_path(str(path))
+                    for path in (rec.get("depends_on_paths") or ())
+                )
             claim = Claim(
                 id=rec["id"],
                 task_id=rec.get("task_id"),
                 text=rec.get("text") or "",
                 status=rec.get("status") or ClaimStatus.VERIFIED,
                 evidence=rec.get("evidence") or {},
-                depends_on_paths=tuple(rec.get("depends_on_paths") or ()),
+                depends_on=refs,
                 invalidated_by=list(rec.get("invalidated_by") or []),
             )
             self._claims[claim.id] = claim
         return len(records)
+
+    def invalidate_dependencies(
+        self,
+        changes: list[DependencyChange],
+        *,
+        mutation_id: str | None = None,
+        mutation_sequence: int | None = None,
+        mutation_event_sequence: int | None = None,
+    ) -> list[Claim]:
+        """Mark claims STALE when a typed dependency they cite has changed.
+
+        This is the typed invalidation authority (item 5). Path mutation is
+        one resolver among the eight dependency kinds; artifact revision,
+        capability-result, external-receipt, research-evidence, workflow-run,
+        environment-fingerprint, and database-resource changes all use the
+        same boundary.
+        """
+        flipped: list[Claim] = []
+        for claim in self._claims.values():
+            if claim.status != ClaimStatus.VERIFIED:
+                continue
+            # A claim with no typed dependencies is unscoped: it depends on
+            # the whole workspace, so any observed change makes it stale.
+            has_typed = bool(claim.depends_on)
+            path_changes = [c for c in changes if c.kind == DependencyKind.WORKSPACE_PATH]
+            if not has_typed and path_changes:
+                matched = True
+            else:
+                matched = any(
+                    _dependency_matches(ref, change)
+                    for ref in claim.depends_on
+                    for change in changes
+                )
+            if not matched:
+                continue
+            claim.status = ClaimStatus.STALE
+            path_refs = sorted({
+                c.reference
+                for c in changes
+                if c.kind == DependencyKind.WORKSPACE_PATH
+            })
+            reason: dict[str, Any] = {
+                "dependencies": [
+                    {"kind": c.kind.value if hasattr(c.kind, "value") else str(c.kind),
+                     "reference": c.reference}
+                    for c in changes
+                ],
+            }
+            if path_refs:
+                reason["paths"] = path_refs
+            if mutation_id is not None:
+                reason["mutation_id"] = mutation_id
+            if mutation_sequence is not None:
+                reason["mutation_sequence"] = mutation_sequence
+            if mutation_event_sequence is not None:
+                reason["mutation_event_sequence"] = mutation_event_sequence
+            claim.invalidated_by.append(reason)
+            flipped.append(claim)
+            if self._store is not None and claim.task_id is not None:
+                self._persist(
+                    self._store.invalidate_dependencies(
+                        claim.task_id,
+                        [c for c in changes],
+                        mutation_id=mutation_id,
+                        mutation_sequence=mutation_sequence,
+                        mutation_event_sequence=mutation_event_sequence,
+                    )
+                )
+            _logger.info("claim %s STALE (%s)", claim.id, claim.text[:60])
+        return flipped
 
     def invalidate_for_paths(
         self,
@@ -156,42 +266,14 @@ class ClaimRegistry:
         mutation_sequence: int | None = None,
         mutation_event_sequence: int | None = None,
     ) -> list[Claim]:
-        """Mark claims STALE when a path they depend on has been mutated.
-
-        Returns the claims whose status changed so callers can surface it.
-        Persistence stays best-effort background here: the registry API is
-        synchronous (both watcher and orchestrator call it without awaiting),
-        and the mutation boundary that DOES need the write committed before
-        proceeding awaits ``WorldStateStore.invalidate_for_paths`` directly.
-        """
-        changed = set(changed_paths)
-        flipped: list[Claim] = []
-        for claim in self._claims.values():
-            if claim.status != ClaimStatus.VERIFIED:
-                continue
-            if any(_paths_overlap(claim.depends_on_paths, p) for p in changed):
-                claim.status = ClaimStatus.STALE
-                reason: dict[str, Any] = {"paths": sorted(changed)}
-                if mutation_id is not None:
-                    reason["mutation_id"] = mutation_id
-                if mutation_sequence is not None:
-                    reason["mutation_sequence"] = mutation_sequence
-                if mutation_event_sequence is not None:
-                    reason["mutation_event_sequence"] = mutation_event_sequence
-                claim.invalidated_by.append(reason)
-                flipped.append(claim)
-                if self._store is not None and claim.task_id is not None:
-                    self._persist(
-                        self._store.invalidate_for_paths(
-                            claim.task_id,
-                            sorted(changed),
-                            mutation_id=mutation_id,
-                            mutation_sequence=mutation_sequence,
-                            mutation_event_sequence=mutation_event_sequence,
-                        )
-                    )
-                _logger.info("claim %s STALE (%s)", claim.id, claim.text[:60])
-        return flipped
+        """Path convenience wrapper constructing DependencyChange objects."""
+        changes = [DependencyChange(DependencyKind.WORKSPACE_PATH, str(p)) for p in changed_paths]
+        return self.invalidate_dependencies(
+            changes,
+            mutation_id=mutation_id,
+            mutation_sequence=mutation_sequence,
+            mutation_event_sequence=mutation_event_sequence,
+        )
 
     def contradict(self, claim_id: str, because: str) -> Claim | None:
         claim = self._claims.get(claim_id)
@@ -202,6 +284,31 @@ class ClaimRegistry:
         if self._store is not None:
             self._persist(self._store.mark_contradicted(claim.id, because))
         return claim
+
+
+def _dependency_matches(ref: DependencyRef, change: DependencyChange) -> bool:
+    """Whether one typed ref matches one observed dependency change.
+
+    Workspace-path refs use prefix semantics (unchanged from _paths_overlap);
+    other kinds match by exact reference.
+    """
+    if ref.kind != change.kind:
+        return False
+    if ref.kind == DependencyKind.WORKSPACE_PATH:
+        # Prefix matching: a change under a watched directory ref makes it stale.
+        pat = ref.reference
+        if not pat or pat == "*":
+            return True
+        return change.reference == pat or change.reference.startswith(pat.rstrip("/") + "/")
+    if ref.reference != change.reference:
+        return False
+    # A revision/digest change marks it stale; same revision means current.
+    if change.revision is not None and ref.revision is not None:
+        return ref.revision != change.revision
+    if change.digest is not None and ref.digest is not None:
+        return ref.digest != change.digest
+    # No revision/digest on either side: the reference itself changed.
+    return True
 
 
 def _paths_overlap(patterns: tuple[str, ...], path: str) -> bool:
@@ -524,6 +631,5 @@ class TaskWorldState:
             return []
 
         # Do not initialize the process-wide default executor for this small
-        # observation.  Embedded/test hosts may hang while that executor is
-        # shut down even after the Git child has exited.
+        # observation; embedded hosts may hang during its shutdown.
         return await run_blocking(_git)

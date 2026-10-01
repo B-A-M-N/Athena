@@ -9,15 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import enum
-import hashlib
 import json
-import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
-from urllib.parse import urlsplit, urlunsplit
 
+from athena.protocol import identity
+from athena.protocol.reality_semantics import RealitySemantics
 from athena.protocol.tasks import (
     AutonomyLevel,
     CapabilityPolicy,
@@ -208,6 +207,10 @@ class ExternalEffectContract:
     compensatable: bool = False
     approval_floor: str = "ask"
     identity_fields: tuple[str, ...] = ()
+    # Canonical identity resolver owned by the capability adapter. When
+    # present, it replaces the generic field-based fallback for this
+    # operation. Receives arguments (+ optional workspace) and returns str.
+    identity_resolver: Any = None
 
     def __post_init__(self) -> None:
         normalized = frozenset(
@@ -304,9 +307,18 @@ class CapabilityDescriptor:
     external_effects: Mapping[str, ExternalEffectContract] | None = None
     resources: frozenset[ResourceClass] | None = None
     retry_policy: RetryPolicy | None = None  # None = derive from effects
+    # Per-operation retry policy override (audit item 7). When absent, the
+    # exact resolved operation effects derive the policy instead of the
+    # capability-wide envelope.
+    operation_retry_policies: Mapping[str, RetryPolicy] | None = None
+    # Executable per-operation retry resolver. Precedence over the static map.
+    retry_policy_resolver: Callable[[Mapping[str, Any], frozenset[EffectClass] | None], RetryPolicy] | None = None
     # Original provider schema, when a remote integration exposes a richer
     # contract than Athena's execution validator currently understands.
     source_schema: Mapping[str, Any] | None = None
+    # Descriptor-owned reality semantics (audit item 3). When present,
+    # Reality uses these instead of capability-name vocabulary.
+    reality_semantics: RealitySemantics | None = None
 
     def __post_init__(self) -> None:
         """Attach the native operation contract at descriptor creation.
@@ -375,10 +387,33 @@ class CapabilityDescriptor:
             )
         return frozenset(effects)
 
-    def resolve_retry_policy(self) -> RetryPolicy:
-        """Return the effective retry policy, deriving from effects if unset."""
+    def resolve_retry_policy(
+        self,
+        arguments: Mapping[str, Any] | None = None,
+        resolved_effects: frozenset[EffectClass] | None = None,
+    ) -> RetryPolicy:
+        """Return the effective retry policy for the concrete operation.
+
+        Precedence: explicit resolver → static per-operation policy → exact
+        resolved operation effects → descriptor envelope. The capability-wide
+        envelope is the last fallback, not the authority.
+        """
+        if self.retry_policy_resolver is not None:
+            try:
+                return self.retry_policy_resolver(arguments or {}, resolved_effects)
+            except (TypeError, ValueError):
+                pass
+        # An explicit descriptor-wide policy is deliberate and wins over the
+        # derived operation envelope.
         if self.retry_policy is not None:
             return self.retry_policy
+        op = str(
+            (arguments or {}).get("operation") or (arguments or {}).get("action") or ""
+        ).lower()
+        if self.operation_retry_policies is not None and op in self.operation_retry_policies:
+            return self.operation_retry_policies[op]
+        if resolved_effects is not None:
+            return _default_retry_policy(resolved_effects)
         return _default_retry_policy(self.effects)
 
     def resolve_cache_policy(self, arguments: Mapping[str, Any]) -> CachePolicy:
@@ -404,6 +439,15 @@ class CapabilityDescriptor:
         if self.effects & {EffectClass.WRITE_LOCAL, EffectClass.DELETE}:
             return frozenset({ResourceClass.FILESYSTEM})
         return frozenset()
+
+    def resolve_reality_semantics(
+        self,
+        arguments: Mapping[str, Any],
+    ) -> RealitySemantics | None:
+        """Return reality semantics for the concrete operation, if declared."""
+        if self.reality_semantics is None:
+            return None
+        return self.reality_semantics.resolve(dict(arguments))
 
     def resolve_external_effect_contract(
         self,
@@ -431,28 +475,19 @@ class CapabilityDescriptor:
         if contract is None:
             return None
         operation = str(arguments.get("operation") or arguments.get("action") or "").lower()
-        if self.id == "network" and operation == "http_transaction":
-            return _canonical_http_identity(arguments)
-        if self.id == "service" and operation == "service_transaction":
-            unit = str(arguments.get("unit") or "").strip()
-            service_operation = str(arguments.get("service_operation") or "").lower()
-            scope = "user" if bool(arguments.get("user_scope")) else "system"
-            return f"systemd:{scope}:{unit}:{service_operation}"
-        if self.id == "database" and operation == "database_transaction":
-            raw_path = str(arguments.get("path") or "")
-            if workspace is not None and workspace.root and not os.path.isabs(raw_path):
-                raw_path = os.path.join(workspace.root, raw_path)
-            path = os.path.realpath(raw_path)
-            sql_digest = hashlib.sha256(
-                str(arguments.get("sql") or "").strip().encode()
-            ).hexdigest()
-            return f"sqlite:{path}:{sql_digest}"
+        # A capability-owned resolver is the canonical identity authority.
+        # The generic protocol layer does not know capability-specific IDs.
+        if contract.identity_resolver is not None:
+            try:
+                return contract.identity_resolver(arguments, workspace)
+            except (TypeError, ValueError):
+                pass
 
         # Custom contracts remain deterministic without allowing callers to
         # select the durable key. Field order is contract-defined and values
         # are serialized canonically.
         values = {
-            field: _canonical_identity_value(field, arguments.get(field))
+            field: identity.canonical_identity_value(field, arguments.get(field))
             for field in contract.identity_fields
         }
         encoded = json.dumps(values, sort_keys=True, separators=(",", ":"))
@@ -483,6 +518,17 @@ class CapabilityDescriptor:
                 operation: sorted(effect.value for effect in effects)
                 for operation, effects in self.operation_effects.items()
             }
+        if self.resources is not None:
+            record["resources"] = sorted(resource.value for resource in self.resources)
+        record["retry_policy"] = self.resolve_retry_policy().value
+        if self.operation_retry_policies is not None:
+            record["operation_retry_policies"] = {
+                op: policy.value for op, policy in self.operation_retry_policies.items()
+            }
+        if self.retry_policy_resolver is not None:
+            record["dynamic_retry_policy"] = True
+        if self.resource_key_resolver is not None:
+            record["dynamic_resource_key"] = True
         if self.effect_resolver is not None:
             record["dynamic_effects"] = True
         record["cache_policy"] = self.cache_policy.value
@@ -499,6 +545,15 @@ class CapabilityDescriptor:
             record["external_effects"] = {
                 operation: contract.to_record()
                 for operation, contract in self.external_effects.items()
+            }
+        if self.reality_semantics is not None:
+            record["reality_semantics"] = {
+                "workspace_binding": self.reality_semantics.workspace_binding,
+                "opaque_execution": self.reality_semantics.opaque_execution,
+                "reversible": self.reality_semantics.reversible,
+                "environment_mutation": self.reality_semantics.environment_mutation,
+                "verification_floor": self.reality_semantics.verification_floor,
+                "dynamic": self.reality_semantics.operation_resolver is not None,
             }
         return record
 
@@ -814,42 +869,6 @@ class Capability(Protocol):
     ) -> CapabilityResult: ...
 
 
-def _canonical_http_identity(arguments: Mapping[str, Any]) -> str:
-    method = str(arguments.get("method") or "GET").upper()
-    parsed = urlsplit(str(arguments.get("url") or ""))
-    hostname = (parsed.hostname or "").casefold().rstrip(".")
-    try:
-        port = parsed.port
-    except ValueError:
-        port = None
-    default_port = (parsed.scheme.casefold() == "http" and port == 80) or (
-        parsed.scheme.casefold() == "https" and port == 443
-    )
-    if ":" in hostname and not hostname.startswith("["):
-        hostname = f"[{hostname}]"
-    netloc = hostname
-    if port is not None and not default_port:
-        netloc = f"{netloc}:{port}"
-    normalized_url = urlunsplit(
-        (
-            parsed.scheme.casefold(),
-            netloc,
-            parsed.path or "/",
-            parsed.query,
-            "",
-        )
-    )
-    return f"{method} {normalized_url}"
-
-
-def _canonical_identity_value(field: str, value: Any) -> Any:
-    if field.endswith("path") or field == "path":
-        return os.path.realpath(str(value or ""))
-    if isinstance(value, str):
-        return value.strip()
-    return value
-
-
 __all__ = [
     "Availability",
     "CachePolicy",
@@ -859,6 +878,7 @@ __all__ = [
     "CapabilityExecutor",
     "CapabilityInventory",
     "ExternalEffectContract",
+    "RealitySemantics",
     "ExternalEffectPhase",
     "ExternalEffectReceipt",
     "CapabilityOrigin",

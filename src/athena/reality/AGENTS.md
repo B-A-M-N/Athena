@@ -26,8 +26,8 @@ Run reality, dispatcher, shadow, and completion tests.
 
 | Path | Contract |
 |------|----------|
-| `sensitivity.py` | Static operation/capability vocabulary used by risk classification; subordinate to `RealityGate` and not a predicate authority. |
-| `request_risk.py` | Concrete request sensitivity, workspace-binding, and opaque-execution predicates; subordinate to `RealityGate`. |
+| `sensitivity.py` | Compatibility vocabulary for pre-semantics native descriptors; the canonical source is `CapabilityDescriptor.reality_semantics`. Removal condition: all built-in descriptors declare semantics. |
+| `request_risk.py` | Request sensitivity, workspace-binding, and opaque-execution predicates; descriptor `reality_semantics` is the canonical source, this module's vocabulary is the migration fallback. |
 | `classification_operations.py` | Concrete request-to-facts adaptation for the deterministic classifier; subordinate to `RealityGate`. |
 | `transaction_state.py` | Atomic checkpoint-binding persistence for restart reconciliation; subordinate to `RealityGate`. |
 | `transaction_operations.py` | Checkpoint compensation, progress, restart reconciliation, and finalization mechanics; subordinate to `RealityGate`. |

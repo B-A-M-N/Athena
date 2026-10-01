@@ -32,11 +32,27 @@ def is_project_sensitive(
     descriptor: CapabilityDescriptor,
 ) -> bool:
     """Classify mutation risk without relying on operation names alone."""
-    capability_id = str(request.capability_id)
-    operation = str(
-        (request.arguments or {}).get("operation") or (request.arguments or {}).get("action") or ""
-    ).casefold()
+    args = request.arguments or {}
+    operation = str(args.get("operation") or args.get("action") or "").casefold()
     effect_set = set(effects or ())
+
+    # Descriptor-owned reality semantics are the canonical source. The
+    # legacy vocabulary is a compatibility fallback for descriptors that
+    # have not been migrated yet.
+    semantics = descriptor.resolve_reality_semantics(request.arguments or {})
+    if semantics is not None:
+        if semantics.workspace_binding == "project":
+            return True
+        if semantics.workspace_binding == "unbound":
+            return False
+        if semantics.workspace_binding == "process":
+            # Read-only is an explicit semantic property or exact effect set,
+            # not inferred from "not opaque + not reversible + not mutating".
+            return not _explicitly_read_only(semantics, effect_set)
+        # fall through to the legacy vocabulary below when the binding is
+        # unknown but other semantics exist.
+
+    capability_id = str(request.capability_id)
 
     # Arbitrary process/code execution is opaque: it can rewrite a project
     # regardless of whether the source happens to contain a write command.
@@ -76,10 +92,31 @@ def is_project_sensitive(
     )
 
 
+def _explicitly_read_only(semantics, effect_set: set) -> bool:
+    """Whether semantics or the exact resolved effects declare read-only.
+
+    The absence of mutation flags does NOT prove read-only: a descriptor may
+    be non-opaque, non-reversible, and non-mutating yet still write through
+    a declared effect path. Read-only requires an explicit local-read-only
+    effect set or a semantic statement.
+    """
+    mutation_effects = {EffectClass.WRITE_LOCAL, EffectClass.DELETE}
+    if effect_set and not (effect_set & mutation_effects):
+        # Exact resolved effects contain no local mutation classes: the
+        # operation is observation-only by its declared envelope.
+        return True
+    # The legacy semantics vocabulary has no explicit read_only field;
+    # the negative triple is not proof. Fall through to conservative.
+    return False
+
+
 def is_workspace_bound(
     request: CapabilityRequest,
     descriptor: CapabilityDescriptor,
 ) -> bool:
+    semantics = descriptor.resolve_reality_semantics(request.arguments or {})
+    if semantics is not None and semantics.workspace_binding != "unknown":
+        return semantics.workspace_binding in {"project", "process"}
     capability_id = str(request.capability_id)
     if capability_id in PROJECT_CAPABILITIES | PROCESS_CAPABILITIES:
         return True
@@ -100,6 +137,20 @@ def is_opaque_execution(
     mutated before any effect crosses into reality.  Reads and declared-path
     mutations are not opaque.
     """
+    semantics = descriptor.resolve_reality_semantics(request.arguments or {})
+    if semantics is not None:
+        # Descriptor-owned semantics decide opacity; trusted orchestration
+        # and verification remain exempt below.
+        if semantics.opaque_execution:
+            pass  # fall through to the trusted-origin check
+        elif not (
+            EffectClass.EXECUTE in set(effects or ())
+            or EffectClass.SPAWN_PROCESS in set(effects or ())
+        ):
+            # The descriptor explicitly declares non-opaque and the effects
+            # confirm no opaque execution class.
+            return False
+
     capability_id = str(request.capability_id)
     effect_set = set(effects or ())
     origin = getattr(descriptor.origin, "value", descriptor.origin)

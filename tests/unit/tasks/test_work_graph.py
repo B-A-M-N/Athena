@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from athena.protocol.messages import CapabilityResultBlock
 from athena.kernel.kernel import AgentKernel
 
-from athena.tasks.work_graph import TaskWorkGraph, WorkGraphError
+from athena.tasks.work_graph import EvidenceRef, TaskWorkGraph, WorkGraphError
 
 
 def _graph() -> TaskWorkGraph:
@@ -27,11 +27,22 @@ def _graph() -> TaskWorkGraph:
 def test_work_graph_retains_verified_milestone_and_invalidates_dependents():
     graph = _graph()
     graph.activate("baseline", evidence=("kernel-selected",))
-    graph.update("baseline", status="VERIFIED", evidence=("pytest baseline",), checkpoint_id="cp-1")
+    graph.update(
+        "baseline",
+        status="VERIFIED",
+        evidence=("pytest baseline",),
+        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="pytest-baseline"),),
+        checkpoint_id="cp-1",
+    )
     assert graph.ready_nodes() == (graph.nodes["implementation"],)
     graph.activate("implementation", evidence=("kernel-selected",))
-    graph.update("implementation", status="VERIFIED", evidence=("acceptance pass",))
-    graph.update("baseline", status="PENDING", diagnosis="baseline source changed")
+    graph.update(
+        "implementation",
+        status="VERIFIED",
+        evidence=("acceptance pass",),
+        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="acceptance-pass"),),
+    )
+    graph.update("baseline", status="STALE", diagnosis="baseline source changed")
     assert graph.invalidation_set(("baseline",)) == ("implementation",)
     assert graph.nodes["baseline"].checkpoint_id == "cp-1"
 
@@ -51,7 +62,13 @@ def test_work_graph_rejects_cycles_unknown_dependencies_and_verified_early():
 def test_work_graph_restart_round_trip_preserves_identity():
     graph = _graph()
     graph.activate("baseline", evidence=("kernel-selected",))
-    graph.update("baseline", status="VERIFIED", evidence=("proof",), checkpoint_id="cp")
+    graph.update(
+        "baseline",
+        status="VERIFIED",
+        evidence=("proof",),
+        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="proof"),),
+        checkpoint_id="cp",
+    )
     restored = TaskWorkGraph.from_record(graph.to_record())
     assert restored.digest() == graph.digest()
     assert restored.nodes["baseline"].checkpoint_id == "cp"
@@ -156,9 +173,14 @@ async def test_kernel_captures_canonical_checkpoint_for_verified_milestone(tmp_p
 def test_work_graph_verification_requires_kernel_activation():
     graph = _graph()
     with pytest.raises(WorkGraphError):
-        graph.update("baseline", status="VERIFIED", evidence=("service:not yet selected",))
+        graph.update("baseline", status="VERIFIED", evidence_refs=())
     graph.activate("baseline", evidence=("kernel-selected",))
-    graph.update("baseline", status="VERIFIED", evidence=("service:trusted",))
+    graph.update(
+        "baseline",
+        status="VERIFIED",
+        evidence=("service:trusted",),
+        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="service:trusted"),),
+    )
     assert graph.nodes["baseline"].status == "VERIFIED"
 
 
@@ -190,6 +212,7 @@ async def test_interrupted_complex_task_preserves_verified_milestone_and_revises
         "architecture",
         status="VERIFIED",
         evidence=("service:dependency:parser-adapter",),
+        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="parser-adapter"),),
     )
     graph.activate("baseline", evidence=("kernel-selected:baseline",))
     graph.update(
@@ -218,6 +241,7 @@ async def test_interrupted_complex_task_preserves_verified_milestone_and_revises
         "baseline",
         status="VERIFIED",
         evidence=("service:adapter-contract-reproduced",),
+        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="adapter-contract"),),
     )
     assert restored.nodes["architecture"].status == "VERIFIED"
     assert restored.nodes["baseline"].evidence[-1] == "service:adapter-contract-reproduced"

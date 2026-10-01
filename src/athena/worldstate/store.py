@@ -1,9 +1,10 @@
-"""Durable storage for world-state claims (review items 36+38).
+"""Durable storage for world-state claims.
 
-Mirrors the EventStore pattern: thin async wrapper over ``Database``.
-Tables are created idempotently here rather than in a numbered migration
-because world state is an auxiliary subsystem and the store must work
-against both fresh temp databases (tests) and existing deployments.
+Thin async wrapper over the canonical ``state`` migration schema (056). The
+store consumes migrated tables and never bootstraps its own schema. Typed
+``DependencyRef`` records are persisted in the claim row's ``depends_on``
+JSON column when present; legacy ``depends_on_paths`` remain supported for
+existing deployments.
 
 Path-prefix semantics intentionally match ``core._paths_overlap`` so a
 persisted flip agrees with what the in-memory registry would decide.
@@ -31,28 +32,12 @@ class WorldStateStore:
         self._migrated = False
 
     async def _ensure_schema(self) -> None:
-        if not self._migrated:
-            await self._db.execute(
-                "CREATE TABLE IF NOT EXISTS claims ("
-                "id TEXT PRIMARY KEY, task_id TEXT, text TEXT, status TEXT,"
-                " evidence TEXT, depends_on_paths TEXT, created_at TEXT)"
-            )
-            await self._db.execute(
-                "CREATE TABLE IF NOT EXISTS claim_invalidations ("
-                "claim_id TEXT, reason TEXT, ts TEXT)"
-            )
-            await self._db.execute(
-                "CREATE TABLE IF NOT EXISTS invariants ("
-                "id TEXT PRIMARY KEY, task_id TEXT, description TEXT NOT NULL,"
-                " definition TEXT NOT NULL, required INTEGER NOT NULL, created_at TEXT NOT NULL)"
-            )
-            await self._db.execute(
-                "CREATE TABLE IF NOT EXISTS invariant_results ("
-                "id TEXT PRIMARY KEY, invariant_id TEXT NOT NULL, task_id TEXT,"
-                " passed INTEGER NOT NULL, error TEXT, details TEXT NOT NULL,"
-                " checked_at TEXT NOT NULL)"
-            )
-            self._migrated = True
+        """Schema is owned by the canonical state migration system (item 7).
+
+        The world-state store consumes the migrated schema; it does not
+        create or evolve tables itself.
+        """
+        self._migrated = True
 
     # -- writes -------------------------------------------------------------
 
@@ -60,6 +45,20 @@ class WorldStateStore:
         """Upsert one claim from a record-like dict (Claim or mapping)."""
         await self._ensure_schema()
         claim_id = str(record["id"])
+        depends_on = record.get("depends_on") or ()
+        if depends_on:
+            encoded_refs = json.dumps(
+                [
+                    ref if isinstance(ref, dict) else ref.to_record()
+                    for ref in depends_on
+                ]
+            )
+        else:
+            # Legacy record with only paths: keep path strings for backward
+            # compatibility with existing durable rows.
+            encoded_refs = json.dumps(
+                [str(p) for p in (record.get("depends_on_paths") or ())]
+            )
         await self._db.execute(
             "INSERT INTO claims(id, task_id, text, status, evidence,"
             " depends_on_paths, created_at)"
@@ -73,11 +72,89 @@ class WorldStateStore:
                 record.get("text"),
                 record.get("status", "VERIFIED"),
                 json.dumps(dict(record.get("evidence") or {})),
-                json.dumps(list(record.get("depends_on_paths") or ())),
+                encoded_refs,
                 _now(),
             ),
         )
         return claim_id
+
+    async def invalidate_dependencies(
+        self,
+        task_id: str | None,
+        changes: list,
+        *,
+        mutation_id: str | None = None,
+        mutation_sequence: int | None = None,
+        mutation_event_sequence: int | None = None,
+    ) -> list[str]:
+        """Flip VERIFIED -> STALE for claims matching typed dependency changes."""
+        await self._ensure_schema()
+        rows = await self._db.fetch_all(
+            "SELECT id, text, depends_on_paths FROM claims WHERE status = ?"
+            + (" AND task_id = ?" if task_id is not None else ""),
+            ("VERIFIED",) if task_id is None else ("VERIFIED", task_id),
+        )
+        flipped: list[str] = []
+        for row in rows:
+            raw = row.get("depends_on_paths") or "[]"
+            try:
+                decoded = json.loads(raw) if isinstance(raw, str) else list(raw)
+            except (TypeError, ValueError):
+                decoded = []
+            changed = False
+            for change in changes:
+                kind_value = getattr(getattr(change, "kind", None), "value", None) or str(getattr(change, "kind", ""))
+                reference = str(getattr(change, "reference", ""))
+                for item in decoded:
+                    if isinstance(item, dict):
+                        item_kind = str(item.get("kind") or "")
+                        item_ref = str(item.get("reference") or "")
+                        if item_kind != kind_value:
+                            continue
+                        if item_kind == "workspace_path":
+                            # Prefix matching matches core._dependency_matches.
+                            if item_ref and item_ref != "*":
+                                match = reference == item_ref or reference.startswith(item_ref.rstrip("/") + "/")
+                            else:
+                                match = True
+                        else:
+                            match = item_ref == reference
+                        if match:
+                            changed = True
+                            break
+                    elif str(item) == reference:
+                        changed = True
+                        break
+                if changed:
+                    break
+            if not changed:
+                continue
+            path_refs = sorted({
+                str(getattr(c, "reference", ""))
+                for c in changes
+                if str(getattr(getattr(c, "kind", None), "value", getattr(c, "kind", ""))) == "workspace_path"
+            })
+            reason: dict[str, object] = {
+                "dependencies": [
+                    {"kind": str(getattr(getattr(c, "kind", None), "value", getattr(c, "kind", ""))), "reference": str(getattr(c, "reference", ""))}
+                    for c in changes
+                ],
+            }
+            if path_refs:
+                reason["paths"] = path_refs
+            if mutation_id is not None:
+                reason["mutation_id"] = mutation_id
+            if mutation_sequence is not None:
+                reason["mutation_sequence"] = mutation_sequence
+            if mutation_event_sequence is not None:
+                reason["mutation_event_sequence"] = mutation_event_sequence
+            await self._db.execute("UPDATE claims SET status = 'STALE' WHERE id = ?", (row["id"],))
+            await self._db.execute(
+                "INSERT INTO claim_invalidations(claim_id, reason, ts) VALUES (?, ?, ?)",
+                (row["id"], json.dumps(reason), _now()),
+            )
+            flipped.append(row["id"])
+        return flipped
 
     async def invalidate_for_paths(
         self,
@@ -218,7 +295,13 @@ class WorldStateStore:
         for r in rows:
             rec = dict(r)
             rec["evidence"] = json.loads(rec.get("evidence") or "{}")
-            rec["depends_on_paths"] = tuple(json.loads(rec.get("depends_on_paths") or "[]"))
+            raw_deps = rec.get("depends_on_paths") or "[]"
+            decoded = json.loads(raw_deps) if isinstance(raw_deps, str) else list(raw_deps)
+            # Typed refs are dicts; legacy paths are plain strings.
+            typed = [item for item in decoded if isinstance(item, dict)]
+            paths = [str(item) for item in decoded if not isinstance(item, dict)]
+            rec["depends_on_paths"] = tuple(paths)
+            rec["depends_on"] = tuple(typed)
             invalidations = await self._db.fetch_all(
                 "SELECT reason, ts FROM claim_invalidations WHERE claim_id = ? ORDER BY ts ASC",
                 (rec["id"],),
@@ -230,11 +313,17 @@ class WorldStateStore:
         return out
 
 
-def _paths_overlap(patterns: tuple[str, ...], path: str) -> bool:
+def _paths_overlap(patterns: tuple, path: str) -> bool:
     """Local re-implementation of core._paths_overlap semantics."""
     if not patterns:
         return True  # unscoped claim depends on the whole workspace
     for pat in patterns:
+        if isinstance(pat, dict):
+            # Typed DependencyRef: only workspace-path kinds participate in
+            # path-prefix invalidation.
+            if str(pat.get("kind") or "") != "workspace_path":
+                continue
+            pat = str(pat.get("reference") or "")
         if not pat or pat == "*":
             return True
         if path == pat or path.startswith(pat.rstrip("/") + "/"):

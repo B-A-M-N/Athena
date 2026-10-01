@@ -70,6 +70,9 @@ class ModelRequirements:
     estimated_input_tokens: int = 0
     minimum_context_window_tokens: int | None = None
     requested_output_tokens: int | None = None
+    # Bounded reliability dimension (audit item 16): the work/task class of
+    # the turn, used by the router to key reliability buckets.
+    task_class: str = ""
 
     def __post_init__(self) -> None:
         estimated = int(self.estimated_input_tokens)
