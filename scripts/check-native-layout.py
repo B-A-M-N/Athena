@@ -64,6 +64,19 @@ def main(argv: list[str]) -> int:
         if rect["x"] + rect["width"] > width + 0.01 or rect["y"] + rect["height"] > height + 0.01:
             fail(f"{name} extends outside the surface")
 
+    # The two displays must stay apart. Every rect above is checked for being
+    # *inside* the surface, but two rects can both be inside and still touch -
+    # and two touching displays are the "two floating terminal windows" the
+    # cabinet is explicitly not supposed to look like. The central mullion is
+    # what makes this read as one instrument, and nothing here asserted it
+    # survived scaling.
+    if layout["operator_outer"]["x"] + layout["operator_outer"]["width"] > layout["oi_outer"]["x"] + 0.01:
+        fail("the operator and OI wells overlap; the central mullion is gone")
+    if layout["operator_inner"]["x"] + layout["operator_inner"]["width"] > layout["oi_inner"]["x"] + 0.01:
+        fail("the operator and OI apertures overlap")
+    if layout["operator_viewport"]["x"] + layout["operator_viewport"]["width"] > layout["oi_inner"]["x"] + 0.01:
+        fail("the operator transcript viewport runs into the CRT aperture")
+
     if not math.isclose(layout["operator_outer"]["width"], layout["oi_outer"]["width"], abs_tol=0.01):
         fail("operator and OI wells are not equal-width apertures")
     if not math.isclose(layout["operator_inner"]["height"], layout["oi_inner"]["height"], abs_tol=0.01):

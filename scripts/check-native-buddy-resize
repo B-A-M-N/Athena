@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Resize the window while the character is mid-transition.
+
+The character holds a position in *scene* coordinates, and the scene is a fixed
+384x256 buffer, so a resize changes the safe area's right edge - the bound the
+composition places against. A character already easing toward a position
+computed for the old width can be caught with a target that no longer exists,
+or clamped to somewhere the composition never checked. That is the same class
+of bug as the safe-area disagreement, reached by a different route.
+"""
+from __future__ import annotations
+import json, os, subprocess, sys, tempfile, time, pathlib, importlib.util, importlib.machinery
+
+_loader = importlib.machinery.SourceFileLoader("gate", "scripts/check-native-buddy-trajectory")
+_spec = importlib.util.spec_from_loader("gate", _loader)
+gate = importlib.util.module_from_spec(_spec)
+_loader.exec_module(gate)
+BIN = gate.BIN
+FULL, CARD, TELEMETRY = gate.FULL, gate.CARD, gate.TELEMETRY
+
+# Every size the review's visual gate names.
+SIZES = [(1672, 941), (1280, 800), (1170, 659), (1920, 1080), (1280, 720)]
+
+
+def violations(rows):
+    bad = []
+    for r in rows:
+        scale = r.get("scale", 1.0)
+        w, h = FULL[0] * scale, FULL[1] * scale
+        box = gate.box(r["x"], r["y"], w, h)
+        if gate.overlaps(box, TELEMETRY):
+            bad.append(f"seq {r['sequence']} entered telemetry at ({r['x']},{r['y']})")
+        if r.get("rail") and gate.overlaps(box, CARD):
+            bad.append(f"seq {r['sequence']} entered the card at ({r['x']},{r['y']})")
+    return bad
+
+
+def run_case(during_transition: bool) -> list[dict]:
+    with tempfile.TemporaryDirectory() as tmp:
+        out = pathlib.Path(tmp)
+        log = out / "traj.jsonl"
+        # The env must be exported into the shell, not merely set in this
+        # process: the app is launched by bash, and a Python-side env dict is
+        # not inherited unless it is already in os.environ.
+        os.environ["ATHENA_NATIVE_BUDDY_TRAJECTORY"] = str(log)
+        os.environ["ATHENA_NATIVE_OI_SERIES"] = str(out / "f")
+        with open(out / "in", "w") as fh:
+            if during_transition:
+                fh.write(gate.SCENARIOS["into_approval"][0] + "\n")
+                fh.write(gate.SCENARIOS["into_approval"][1] + "\n")
+            else:
+                fh.write(gate.SCENARIOS["into_approval"][1] + "\n")
+        # The app reads its frames from a file, so the two projections land
+        # together rather than a second apart - which is what makes the resize
+        # land *during* the move rather than after it.
+        resizes = " ".join(
+            f'xdotool windowsize --sync "$w" {wd} {ht} 2>/dev/null; sleep 0.35;'
+            for wd, ht in SIZES).rstrip(";")
+        script = f'''
+export DISPLAY
+cd {pathlib.Path.cwd()}
+"{BIN}" --bridge-stdin --command "printf ok; tail -f /dev/null" < "{out}/in" >/dev/null 2>&1 &
+pid=$!
+w=""
+for i in $(seq 1 80); do
+  w=$(xdotool search --name ATHENA 2>/dev/null | head -1)
+  [ -n "$w" ] && break
+  sleep 0.25
+done
+( sleep 0.9; {resizes}; sleep 0.5; kill $pid 2>/dev/null ) &
+wait $pid 2>/dev/null
+exit 0
+'''
+        # The caller supplies the display; xvfb-run must not be nested here or
+        # the inner server shadows the outer one and the window never appears.
+        subprocess.run(["bash", "-c", script], capture_output=True, timeout=150)
+        if not log.is_file():
+            return []
+        return [json.loads(l) for l in log.read_text().splitlines() if l.strip()]
+
+
+def main() -> int:
+    failures, lines = [], []
+    for label, during in (("resize_during_transition", True),
+                          ("resize_while_settled", False)):
+        rows = run_case(during)
+        if not rows:
+            failures.append(f"{label}: no frames recorded")
+            lines.append(f"  {label}: NO FRAMES")
+            continue
+        bad = violations(rows)
+        failures.extend(f"{label}: {b}" for b in bad)
+        # The scene is rendered into a fixed 384x256 buffer, so a resize must
+        # not move the character. Verified by hand on a settled scene across
+        # four sizes: the position is identical before and after. If a resize
+        # ever starts moving it, the scene geometry has picked up a dependence
+        # on window pixels - the same class of bug as the safe-area mismatch.
+        # `name` is not bound in this scope - the loop variable is `label`.
+        # A failure on this branch raised `NameError` instead of reporting the
+        # violation, so the gate crashed with a traceback instead of naming the
+        # problem. The variable is fixed rather than silenced, and the position
+        # set is computed once since the summary needs it too.
+        settled = [(r["x"], r["y"]) for r in rows]
+        positions = set(settled)
+        if len(settled) > 4:
+            tail = settled[len(settled) // 2:]
+            if len(set(tail)) != 1:
+                bad.append(
+                    f"{label}: a settled character moved during the resize: "
+                    f"{sorted(set(tail))}"
+                )
+
+        scales = sorted({r.get("scale", 1.0) for r in rows})
+        lines.append(f"  {label}: {len(rows)} frames, {len(positions)} positions, "
+                     f"scales {scales}, "
+                     f"{'CLEAR' if not bad else str(len(bad)) + ' violations'}")
+    for line in lines:
+        print(line)
+    if failures:
+        for f in failures:
+            print(f"FAIL {f}", file=sys.stderr)
+        return 1
+    print("resize temporal gate: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

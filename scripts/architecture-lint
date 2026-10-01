@@ -371,6 +371,24 @@ RULES: tuple[Rule, ...] = (
         allow=(),
     ),
     Rule(
+        id="ddl-outside-state",
+        description="durable schema DDL (CREATE/ALTER TABLE) outside "
+        "src/athena/state/ — schema ownership belongs to the migration layer",
+        pattern=_r(r"\b(?:CREATE TABLE|ALTER TABLE)\b"),
+        include=("",),
+        exclude=("state/",),
+        allow=(),
+    ),
+    Rule(
+        id="capability-registry-reach-through",
+        description="capability implementation reaches through "
+        "AthenaService._registry — capabilities must use explicit ports",
+        pattern=_r(r"self\._service\._registry\b"),
+        include=("capabilities/",),
+        exclude=(),
+        allow=(),
+    ),
+    Rule(
         id="protocol-implementation-import",
         description="protocol imports an implementation package instead of receiving a contract",
         pattern=_r(

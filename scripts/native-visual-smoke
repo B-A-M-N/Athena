@@ -2,6 +2,8 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Resolved here because BASH_SOURCE is empty inside a `$( ... )`.
+export scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$repo_root"
 system_python="${ATHENA_RELEASE_SYSTEM_PYTHON:-python3}"
 
@@ -14,9 +16,6 @@ unavailable() {
   exit 0
 }
 
-command -v xvfb-run >/dev/null || {
-  unavailable 'xvfb-run is unavailable'
-}
 command -v import >/dev/null || {
   unavailable 'ImageMagick import is unavailable'
 }
@@ -29,35 +28,113 @@ command -v convert >/dev/null || {
 command -v xdotool >/dev/null || {
   unavailable 'xdotool is unavailable'
 }
-command -v xdpyinfo >/dev/null || {
-  unavailable 'xdpyinfo is unavailable'
-}
-golden_dir="${NATIVE_VISUAL_GOLDEN_DIR:-$repo_root/native/assets/oi/visual-goldens}"
+export golden_dir="${NATIVE_VISUAL_GOLDEN_DIR:-$repo_root/native/assets/oi/visual-goldens}"
 update_goldens="${NATIVE_VISUAL_UPDATE_GOLDENS:-0}"
 manifest_path="$golden_dir/manifest.json"
 [[ -f "$manifest_path" ]] || {
   printf 'native-visual-smoke: FAIL — missing visual golden manifest %s\n' "$manifest_path" >&2
   exit 1
 }
-MANIFEST_PATH="$manifest_path" GOLDEN_DIR="$golden_dir" REPO_ROOT="$repo_root" UPDATE_GOLDENS="$update_goldens" "$system_python" -c '
+revision_out="${golden_dir}/.renderer-revision"
+MANIFEST_PATH="$manifest_path" GOLDEN_DIR="$golden_dir" REPO_ROOT="$repo_root" REVISION_OUT="$revision_out" UPDATE_GOLDENS="$update_goldens" "$system_python" -c '
 import json
 import hashlib
 import os
+import re
 from pathlib import Path
 
 repo_root = Path(os.environ["REPO_ROOT"])
-renderer_files = [
-    "native/src/lib.rs", "native/src/x11.rs", "native/src/buddy/mod.rs",
-    "native/src/buddy/poses.rs", "native/src/render/buddy.rs",
-    "native/src/render/chassis.rs", "native/src/render/frame.rs",
-    "native/src/render/oi.rs", "native/src/render/primitives.rs",
-    "native/src/render/prompt.rs", "native/src/render/terminal.rs",
-    "native/src/render/text.rs", "native/src/render/theme.rs",
-]
+# Every module whose pixels can change a visual golden. The OI renderer lives
+# in native/src/render/oi/, not oi.rs, so a stale list here silently stops
+# hashing the whole scene.
+# Every module whose pixels can change a visual golden. Derived, not enumerated.
+#
+# The goldens are whole-window captures, so this is every module under
+# `native/src` that emits a drawing primitive, plus the geometry that positions
+# them. A hand-written list rots: an earlier one named `render/oi.rs`, which no
+# longer exists, so it had been silently under-hashing the renderer for some
+# time - a change to a file it did not name would not have invalidated the
+# approval. Deriving the set means a new drawing module is covered the day it is
+# written, and a renamed one cannot fall out of the list.
+SOURCE_ROOT = "native/src"
+
+# Geometry and assets that change pixels without emitting a primitive.
+EXTRA_FILES = (
+    "native/src/lib.rs",
+    "native/src/x11.rs",
+    "native/src/buddy/mod.rs",
+    "native/src/buddy/poses.rs",
+    "native/src/render/fonts.rs",
+    "native/src/render/oi/layout.rs",
+    "native/src/render/oi/mod.rs",
+    "native/src/render/oi/target.rs",
+    "native/src/render/presentation.rs",
+    "native/src/render/text.rs",
+    "native/src/render/theme.rs",
+)
+
+DRAW_PATTERN = re.compile(
+    r"\b(draw_rect|draw_node|draw_round_rect|draw_round_outline|"
+    r"draw_bitmap_text|pixel_text|glBegin|draw_line)\b"
+)
+
+
+def drawing_modules():
+    found = []
+    base = repo_root / SOURCE_ROOT
+    for path in sorted(base.rglob("*.rs")):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if DRAW_PATTERN.search(text):
+            found.append(str(path.relative_to(repo_root)))
+    return found
+
+
+# The regex is written with double quotes only: this block is a shell
+# single-quoted string, and a single quote inside it ends the string and leaves
+# bash parsing the rest as shell. That is not hypothetical - the pattern
+# originally used single quotes and broke the gate at load time.
+INCLUDE_PATTERN = re.compile(r"include_(?:bytes|str)!\s*\(\s*\"([^\"]+)\"")
+
+
+def embedded_assets():
+    """Every asset a source module embeds at compile time.
+
+    The revision was derived from Rust modules alone, so a change to a
+    pixel-affecting asset left the recorded approval intact while altering every
+    approved pixel. The concrete case is `chassis_noise.ppm`, which is
+    embedded with `include_bytes!` and supplies the graphite grain over the
+    whole enclosure.
+    Deriving the set from the sources means an asset added later is covered the
+    day it is written, rather than the day someone remembers this list.
+    """
+    found = []
+    base = repo_root / SOURCE_ROOT
+    for path in sorted(base.rglob("*.rs")):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for match in INCLUDE_PATTERN.finditer(text):
+            resolved = (path.parent / match.group(1)).resolve()
+            try:
+                relative = resolved.relative_to(repo_root)
+            except ValueError:
+                continue
+            if relative.is_file():
+                found.append(str(relative))
+    return sorted(set(found))
+
+
+def renderer_files():
+    return sorted(set(drawing_modules()) | set(EXTRA_FILES) | set(embedded_assets()))
+
 
 def renderer_revision():
     digest = hashlib.sha256()
-    for relative in renderer_files:
+    for relative in renderer_files():
         digest.update(relative.encode())
         digest.update(b"\0")
         digest.update((repo_root / relative).read_bytes())
@@ -65,6 +142,12 @@ def renderer_revision():
 
 manifest = json.loads(Path(os.environ["MANIFEST_PATH"]).read_text(encoding="utf-8"))
 update = os.environ.get("UPDATE_GOLDENS") == "1"
+computed_revision = renderer_revision()
+# The update block is a separate interpreter and cannot derive this itself, so
+# it is handed the value computed here. Deriving it twice is how the written
+# and checked revisions drifted apart: the two derivations used different lists.
+if update:
+    Path(os.environ["REVISION_OUT"]).write_text(computed_revision, encoding="utf-8")
 if not update and manifest.get("review_status") != "approved":
     raise SystemExit("visual golden manifest is not marked approved after human review")
 if manifest.get("capture_clock") != "fixed":
@@ -72,7 +155,7 @@ if manifest.get("capture_clock") != "fixed":
 if not manifest.get("required_pngs"):
     raise SystemExit("visual golden manifest has no required PNGs")
 if not update:
-    if manifest.get("renderer_revision") != renderer_revision():
+    if manifest.get("renderer_revision") != computed_revision:
         raise SystemExit("visual golden approval is stale: renderer sources changed")
     hashes = manifest.get("golden_hashes", {})
     golden_dir = Path(os.environ["GOLDEN_DIR"])
@@ -125,9 +208,49 @@ for name in ("speaker", "operator_panel", "system_status", "primary_encoder", "b
     assert rect["x"] + rect["width"] <= rail["rail"]["x"] + rail["rail"]["width"] + 0.01
 '
 
-if ! xvfb-run -a -s '-screen 0 1920x1080x24 -ac' xdpyinfo >/dev/null 2>&1; then
-  unavailable 'Xvfb unavailable after layout invariants passed'
+# --- display provider selection -------------------------------------------
+# Pick ONE provider for the whole suite. The application probe is the same
+# stack the window opens: X11 + GLX + OI FBO + Xft + fonts. An environment
+# with a usable inherited display runs unmodified; one without it falls back
+# to Xvfb; neither means the environment cannot present and the gate says so.
+#
+# Capability is never inferred from xdpyinfo: Athena needs considerably more
+# than an X connection.
+probe_display() {
+  "$native_bin" --probe-display >/dev/null 2>&1
+}
+
+if probe_display; then
+  DISPLAY_MODE=current
+elif command -v xvfb-run >/dev/null; then
+  DISPLAY_MODE=xvfb
+else
+  unavailable 'no usable X11/GLX/Xft presentation environment (inherited display unusable and Xvfb unavailable)'
 fi
+
+case "$DISPLAY_MODE" in
+  current)
+    printf 'native-visual-smoke: using inherited display %s\n' "${DISPLAY:-unset}" >&2
+    ;;
+  xvfb)
+    printf 'native-visual-smoke: inherited display unusable; falling back to Xvfb\n' >&2
+    ;;
+esac
+
+# One executor for the whole suite. The current-display mode preserves the
+# inherited environment exactly: DISPLAY, XAUTHORITY, XDG_RUNTIME_DIR and
+# WAYLAND_DISPLAY are not rewritten, because the credentials that made the
+# probe succeed are the credentials the suite must reuse.
+run_with_display() {
+  case "$DISPLAY_MODE" in
+    current)
+      "$@"
+      ;;
+    xvfb)
+      xvfb-run -a -s '-screen 0 1920x1080x24 -ac' "$@"
+      ;;
+  esac
+}
 
 # Exercise the exact five review surfaces against live Xft metrics. This is a
 # separate probe from the screenshot fixtures so every supported aspect ratio
@@ -135,23 +258,36 @@ fi
 for size in 1672x941 1920x1080 1280x800 1280x720 1170x659; do
   IFS=x read -r matrix_width matrix_height <<< "$size"
   matrix_layout="$tmp_dir/matrix-${size}.layout.json"
-  xvfb-run -a -s '-screen 0 1920x1080x24 -ac' \
-    "$native_bin" --dump-layout \
+  run_with_display "$native_bin" --dump-layout \
     --dump-layout-size "$size" > "$matrix_layout"
   "$repo_root/scripts/check-native-layout.py" "$matrix_layout" "$matrix_width" "$matrix_height"
 done
 
 # The physical cabinet has a mandatory reviewed baseline. Dynamic terminal and
 # OI fixtures remain separate so a content change cannot hide a shell drift.
-"$repo_root/scripts/native-cabinet-golden"
+#
+# The baseline is reviewed by a human, so a stale one must not silently block
+# the OI capture matrix, and it must never be overwritten from here either.
+# `NATIVE_VISUAL_ALLOW_STALE_CABINET=1` downgrades a stale cabinet gate to a
+# warning; the capture proceeds and the cabinet delta is reported. The approved
+# baseline is only ever written by native-cabinet-golden with its own explicit
+# update flag.
+allow_stale_cabinet="${NATIVE_VISUAL_ALLOW_STALE_CABINET:-0}"
+if [[ "$allow_stale_cabinet" == "1" ]]; then
+  if ! "$repo_root/scripts/native-cabinet-golden"; then
+    printf 'native-visual-smoke: WARN — cabinet baseline is stale; continuing with the OI matrix (approved baseline left untouched)\n' >&2
+  fi
+else
+  "$repo_root/scripts/native-cabinet-golden"
+fi
 
-projection='{"schema_version":3,"title":"ATHENA // VISUAL SMOKE","status":"SEARCHING","semantic_state":"search","oi":["SYMBOL GRAPH // FIXED CLOCK"],"current_action":{"kind":"search","label":"workspace","target":"workspace","query":"workspace"},"active_operation":{"id":"op-01","label":"inspect workspace","target":"workspace","state":"running","action_kind":"search","mutation_state":"read-only"},"model_request":{"provider":"local","model":"athena-model","status":"active"},"workspace_tree":[{"id":"workspace","kind":"workspace","label":"/workspace","status":"ready","children":[{"id":"src","kind":"directory","label":"src/athena","status":"ready"},{"id":"native","kind":"file","label":"native.rs","status":"reading"},{"id":"tests","kind":"directory","label":"tests","status":"ready"}]}],"runtime_tree":[{"id":"inspect","kind":"task","label":"inspect workspace","status":"running","children":[{"id":"read","kind":"execution","label":"read native.rs","status":"active"}]}],"entities":[{"id":"root","kind":"operation","label":"workspace","status":"active"},{"id":"child","kind":"task","label":"native.rs","status":"active","parent_id":"root"}],"attention_items":[],"buddy":{"state":"SEARCH","anchor":"right","status":"active","character":"owl"},"trace":["> SEARCH · workspace"],"view":{"mode":"search"}}'
+projection='{"schema_version":5,"title":"ATHENA // VISUAL SMOKE","status":"SEARCHING","semantic_state":"search","oi":["SYMBOL GRAPH // FIXED CLOCK"],"current_action":{"kind":"search","label":"workspace","target":"workspace","query":"workspace"},"active_operation":{"id":"op-01","label":"inspect workspace","target":"workspace","state":"running","action_kind":"search","mutation_state":"read-only"},"model_request":{"provider":"local","model":"athena-model","status":"active"},"workspace_tree":[{"id":"workspace","kind":"workspace","label":"/workspace","status":"ready","children":[{"id":"src","kind":"directory","label":"src/athena","status":"ready"},{"id":"native","kind":"file","label":"native.rs","status":"reading"},{"id":"tests","kind":"directory","label":"tests","status":"ready"}]}],"runtime_tree":[{"id":"inspect","kind":"task","label":"inspect workspace","status":"running","children":[{"id":"read","kind":"execution","label":"read native.rs","status":"active"}]}],"entities":[{"id":"root","kind":"operation","label":"workspace","status":"active"},{"id":"child","kind":"task","label":"native.rs","status":"active","parent_id":"root"}],"attention_items":[],"buddy":{"state":"SEARCH","anchor":"right","status":"active","character":"owl"},"trace":["> SEARCH · workspace"],"view":{"mode":"search"}}'
 
   PROJECTION="$projection" NATIVE_BIN="$native_bin" TMP_DIR="$tmp_dir" \
   GOLDEN_DIR="$golden_dir" UPDATE_GOLDENS="$update_goldens" CHECK_LAYOUT="$repo_root/scripts/check-native-layout.py" \
   CHECK_OI_VISUAL="$repo_root/scripts/check-native-oi-visual.py" \
   ATHENA_RELEASE_SYSTEM_PYTHON="$system_python" \
-  xvfb-run -a -s '-screen 0 1920x1080x24 -ac' bash -c '
+  run_with_display bash -c '
     set -euo pipefail
     system_python="${ATHENA_RELEASE_SYSTEM_PYTHON:-python3}"
 
@@ -243,7 +379,7 @@ PY
       local upper_mode="${scene_mode^^}"
       fixture_projection="${fixture_projection//\"SEARCH\"/\"$upper_mode\"}"
       fixture_projection="${fixture_projection//\"owl\"/\"$mascot\"}"
-      fixture_projection="$(FIXTURE_PROJECTION="$fixture_projection" SCENE_MODE="$scene_mode" "$system_python" -c "import json, os; f=json.loads(os.environ[\"FIXTURE_PROJECTION\"]); m=os.environ[\"SCENE_MODE\"]; f[\"attention_items\"] = ([{\"id\":\"approval:visual-smoke\",\"approval_id\":\"apr-visual-smoke\",\"kind\":\"approval\",\"severity\":\"warning\",\"title\":\"APPROVAL REQUIRED\",\"summary\":\"write workspace\",\"requires_action\":True,\"scopes\":[\"call\",\"task\"],\"related_object_id\":\"op-01\"}] if m == \"approval\" else [{\"id\":\"event:visual-smoke\",\"kind\":\"notification\",\"severity\":\"failure\",\"title\":\"EVENT\",\"summary\":\"visual verification failed\",\"requires_action\":False,\"related_object_id\":\"op-01\"}] if m == \"failure\" else f[\"attention_items\"]); print(json.dumps(f))")"
+      fixture_projection="$(FIXTURE_PROJECTION="$fixture_projection" SCENE_MODE="$scene_mode" "$system_python" "$scripts_dir/visual-smoke-fixture.py")"
       local image_path="$TMP_DIR/${label}-${mascot}.png"
       local layout_path="$TMP_DIR/${label}-${mascot}.layout.json"
       local oi_path="$TMP_DIR/${label}-${mascot}.oi.png"
@@ -275,19 +411,22 @@ PY
       }
       LAYOUT_PATH="$layout_path" "$system_python" -c "import json, os; l=json.loads(open(os.environ[\"LAYOUT_PATH\"], encoding=\"utf-8\").read()); assert l[\"metrics_source\"] == \"live_xft\"; assert all(l[\"metrics\"][r][\"height\"] > 0 for r in (\"body\", \"input\", \"heading\", \"instrument\")); p=l[\"prompt_layout\"]; assert p[\"status_row\"][\"top\"] + p[\"status_row\"][\"height\"] <= p[\"input_row\"][\"top\"] + 0.01; assert p[\"input_row\"][\"top\"] + p[\"input_row\"][\"height\"] <= p[\"hint_row\"][\"top\"] + 0.01; assert p[\"hint_row\"][\"top\"] + p[\"hint_row\"][\"height\"] <= l[\"prompt\"][\"y\"] + l[\"prompt\"][\"height\"] + 0.01"
       [[ -s "$oi_path" ]] || {
-        printf "native-visual-smoke: FAIL — missing 384x256 OI dump %s\\n" "$oi_path" >&2
+        printf "native-visual-smoke: FAIL — missing OI dump %s\\n" "$oi_path" >&2
         return 1
       }
-      [[ "$(identify -format "%wx%h" "$oi_path")" == "384x256" ]] || {
+      # The canonical dump is the information layer raster: the logical
+      # scene at INFO_DENSITY_RATIO (4x) => 1536x1024. The checker reads the
+      # dimensions itself, so this is the runner coarse guard.
+      [[ "$(identify -format "%wx%h" "$oi_path")" == "1536x1024" ]] || {
         printf "native-visual-smoke: FAIL — OI dump has unexpected dimensions\\n" >&2
         return 1
       }
       "$system_python" "$CHECK_OI_VISUAL" "$oi_path"
 
-      if [[ -n "$GOLDEN_DIR" ]]; then
-        local golden_path="$GOLDEN_DIR/${label}-${mascot}.png"
+      if [[ -n "$golden_dir" ]]; then
+        local golden_path="$golden_dir/${label}-${mascot}.png"
         if [[ "$UPDATE_GOLDENS" == "1" ]]; then
-          mkdir -p "$GOLDEN_DIR"
+          mkdir -p "$golden_dir"
           cp "$image_path" "$golden_path"
         elif [[ -f "$golden_path" ]]; then
           local rmse normalized
@@ -414,7 +553,7 @@ PY
   '
 
 if [[ "$update_goldens" == "1" ]]; then
-  MANIFEST_PATH="$manifest_path" GOLDEN_DIR="$golden_dir" REPO_ROOT="$repo_root" "$system_python" -c '
+  MANIFEST_PATH="$manifest_path" GOLDEN_DIR="$golden_dir" REPO_ROOT="$repo_root" REVISION_IN="$revision_out" "$system_python" -c '
 import hashlib
 import json
 import os
@@ -423,22 +562,18 @@ from pathlib import Path
 repo_root = Path(os.environ["REPO_ROOT"])
 manifest_path = Path(os.environ["MANIFEST_PATH"])
 golden_dir = Path(os.environ["GOLDEN_DIR"])
-renderer_files = [
-    "native/src/lib.rs", "native/src/x11.rs", "native/src/buddy/mod.rs",
-    "native/src/buddy/poses.rs", "native/src/render/buddy.rs",
-    "native/src/render/chassis.rs", "native/src/render/frame.rs",
-    "native/src/render/oi.rs", "native/src/render/primitives.rs",
-    "native/src/render/prompt.rs", "native/src/render/terminal.rs",
-    "native/src/render/text.rs", "native/src/render/theme.rs",
-]
-revision = hashlib.sha256()
-for relative in renderer_files:
-    revision.update(relative.encode())
-    revision.update(b"\0")
-    revision.update((repo_root / relative).read_bytes())
+# Every module whose pixels can change a visual golden. The OI renderer lives
+# in native/src/render/oi/, not oi.rs, so a stale list here silently stops
+# hashing the whole scene.
+# This block is a separate interpreter, so it cannot call the derivation
+# above. The revision is computed once by the checking block and passed in, so
+# the value written on update is by construction the value checked on the next
+# run. Deriving it twice - once here from a hand-kept list - is exactly how the
+# two drifted apart before.
+revision = Path(os.environ["REVISION_IN"]).read_text(encoding="utf-8").strip()
 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 manifest["review_status"] = "pending"
-manifest["renderer_revision"] = revision.hexdigest()
+manifest["renderer_revision"] = revision
 manifest["golden_hashes"] = {
     name: hashlib.sha256((golden_dir / name).read_bytes()).hexdigest()
     for name in manifest["required_pngs"]

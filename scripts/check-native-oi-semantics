@@ -1,0 +1,802 @@
+#!/usr/bin/env python3
+"""Acceptance gate: does the OI actually *show* the work, or only decorate it?
+
+## The defect this gate exists to catch
+
+Most of the renderer's existing tests prove geometry, collision, continuity and
+semantic *metadata*. Those are real properties and they all pass - against a
+renderer that knows every id, label and status in the projection and displays
+none of them.
+
+The clearest instance: `scenes_semantic.rs` described Code's focal object as
+`"code-diff"` and the test passed, because it was comparing a hand-written
+string that nobody had connected to the drawing. The Code scene received a
+`ProjectionCodeView` carrying `path`, `language`, `text`, `lines`, `diff` and
+`mutation_state`, and rendered a workspace tree and a caret beside a node. The
+test certified an *intention*.
+
+So this gate asserts on what is visible. For each fixture it captures the real
+framebuffer, extracts the text the renderer rasterised, and requires the
+projection's own distinctive strings to be present:
+
+* a Code fixture with distinctive source lines must show those lines;
+* a Test fixture with `parser_roundtrip` / `routing_fallback` / `cache_restore`
+  must show those names;
+* an Execute fixture must show the operation's target;
+* a Search fixture must show its query.
+
+## The decorative-background budget
+
+Information-dense scenes must contain little or no unbound terrain or grid
+geometry. The perspective plane was drawn unconditionally before every scene,
+which made it a permanent premise: the OI became a retro-computer world whose
+information model was retro too. The rule this gate enforces is that a
+background graphic has no right to exist merely because the reference had one.
+
+## How text is read back
+
+The scene is a dot-matrix raster at 384x256 with a fixed pixel font, so this
+does not try to OCR it. The renderer publishes the *spans its glyph path
+actually rasterised* - each carrying the text that was requested, the text
+that was actually drawn after truncation, and whether truncation happened.
+
+The distinction is the point. An earlier version of this gate searched a list
+of strings the scenes published by hand, independently of drawing, and treated
+a match as evidence the pixels contained the text. It did not: `draw_code_scene`
+published a file caption it deliberately did not draw, because the telemetry
+column already showed the file. A renderer that displayed nothing at all would
+have satisfied that gate.
+
+Now a span can only come from the rasteriser, and this gate matches
+`visible_text` rather than `text` - so a frame that clipped the very string it
+claimed to show fails, which is what happened in practice: a source line
+requested at 44 characters into a 20-character window.
+"""
+from __future__ import annotations
+import json, os, subprocess, sys, tempfile, time, pathlib, importlib.machinery
+
+_loader = importlib.machinery.SourceFileLoader("gate", "scripts/check-native-buddy-trajectory")
+_spec = importlib.util.spec_from_loader("gate", _loader)
+gate = importlib.util.module_from_spec(_spec)
+_loader.exec_module(gate)
+BIN = gate.BIN
+
+DISTINCTIVE_SOURCE = [
+    "fn select_route",
+    "candidates.iter",
+    "is_valid",
+]
+DISTINCTIVE_CHECKS = ["parser_roundtrip", "routing_fallback", "cache_restore"]
+
+
+def projection(**overrides):
+    base = {
+        "visual_mode": "code",
+        "semantic_state": "code",
+        "status": "active",
+        "entities": [],
+        "attention_items": [],
+        "active_operation": {"id": "op-1", "capability": "code",
+                             "label": "build", "target": "src/runtime/router.rs"},
+        "code_view": {
+            "path": "src/runtime/router.rs",
+            "language": "rust",
+            "text": "\n".join(DISTINCTIVE_SOURCE),
+            "lines": DISTINCTIVE_SOURCE,
+            "diff": ["+    candidates.iter().find(|c| c.is_valid())"],
+            "mutation_state": "working",
+        },
+        "buddy": {"state": "CODING", "anchor": "", "status": "active",
+                  "character": "owl"},
+    }
+    base.update(overrides)
+    return json.dumps(base)
+
+
+def test_projection():
+    return json.dumps({
+        "visual_mode": "test", "semantic_state": "test", "status": "active",
+        "entities": [], "attention_items": [],
+        "active_operation": {"id": "op-1", "capability": "test",
+                             "label": "test", "target": "native"},
+        "verification": {"status": "RUNNING", "checks": [
+            {"id": name, "status": status} for name, status in zip(
+                DISTINCTIVE_CHECKS, ["passed", "running", "running"])]},
+        "buddy": {"state": "TESTING", "anchor": "", "status": "active",
+                  "character": "owl"},
+    })
+
+
+def read_projection():
+    return json.dumps({
+        "visual_mode": "read", "semantic_state": "read", "status": "active",
+        "entities": [], "attention_items": [],
+        "active_operation": {"id": "op-1", "capability": "read",
+                             "label": "read", "target": "router.rs"},
+        # No workspace tree at all: the projection names the file directly, so
+        # the scene must show it without needing a node to point at. It used to
+        # require a matching tree entry and otherwise fell back to a schematic
+        # ring - a symbol for a document, drawn while the document was
+        # available to draw.
+        "code_view": {"path": "src/runtime/router.rs", "language": "rust",
+                      "text": "fn select_route() {\n    let c = find();\n}",
+                      "lines": ["fn select_route() {", "    let c = find();", "}"],
+                      "diff": [], "mutation_state": ""},
+        "buddy": {"state": "READING", "anchor": "", "status": "active",
+                  "character": "owl"},
+    })
+
+
+def execute_projection():
+    # The projection already carries the command, the target, the state, the
+    # progress and the streamed output. The previous fixture sent only a target
+    # and a label, so a renderer that ignored all of it and drew a graph of
+    # nothing would have passed.
+    return json.dumps({
+        "visual_mode": "execute", "semantic_state": "execute", "status": "active",
+        "entities": [], "attention_items": [],
+        "active_operation": {
+            "id": "op-99", "capability": "execute",
+            "command": "cargo test --locked -p athena-terminal",
+            "label": "test suite", "target": "arm64-runner-executor",
+            "state": "running", "progress": "63%",
+            "progress_value": 0.63, "progress_determinate": True,
+            "output": [
+                "running 264 tests",
+                "test render::buddy_masks::ok",
+                "test render::oi_composition::ok",
+            ],
+        },
+        "buddy": {"state": "EXECUTING", "anchor": "", "status": "active",
+                  "character": "owl"},
+    })
+
+
+def search_projection():
+    # `query` and `target` are deliberately *different* strings.
+    #
+    # The previous fixture set only `"target": "handler_registry"`, and the
+    # scene displayed `target` under a search heading. The wrong field happened
+    # to contain the string the test wanted to see, so the defect - showing the
+    # scope instead of the search expression - was completely masked. Here the
+    # query is what is being looked for and the target is where the look is
+    # happening, and each is asserted separately.
+    return json.dumps({
+        "visual_mode": "search", "semantic_state": "search", "status": "active",
+        "entities": [], "attention_items": [],
+        "workspace_tree": [{
+            "id": "src", "kind": "directory", "label": "src", "status": "active",
+            "children": [
+                {"id": "src/runtime", "kind": "directory", "label": "runtime",
+                 "status": "active", "children": [
+                    {"id": "src/runtime/registry.rs", "kind": "file",
+                     "label": "registry.rs", "status": "active", "children": []},
+                    {"id": "src/runtime/dispatch.rs", "kind": "file",
+                     "label": "dispatch.rs", "status": "active", "children": []},
+                 ]},
+                {"id": "src/tools", "kind": "directory", "label": "tools",
+                 "status": "active", "children": [
+                    {"id": "src/tools/registry.rs", "kind": "file",
+                     "label": "registry.rs", "status": "active", "children": []},
+                 ]},
+            ],
+        }],
+        "active_operation": {"id": "op-1", "capability": "search",
+                             "label": "search", "target": "src/runtime"},
+        "current_action": {"kind": "search", "label": "search",
+                           "query": "handler_registry", "target": "src/runtime"},
+        "buddy": {"state": "SEARCHING", "anchor": "", "status": "active",
+                  "character": "owl"},
+    })
+
+
+def failure_projection():
+    return json.dumps({
+        "visual_mode": "failure", "semantic_state": "failure", "status": "failure",
+        "entities": [{"id": "compile", "kind": "operation", "label": "compile",
+                      "status": "failed"}],
+        "attention_items": [],
+        "diagnostics": [{"path": "src/main.rs", "line": 42,
+                         "message": "MISMATCH DETECTED", "severity": "error"}],
+        "failure": {"stage": "workspace", "reason": "MISMATCH DETECTED"},
+        "active_operation": {"id": "op-f", "capability": "execute",
+                             "label": "compile", "target": "workspace"},
+        "buddy": {"state": "FAILURE", "anchor": "", "status": "blocked",
+                  "character": "owl"},
+    })
+
+
+def capture(payloads, out, seconds=2.0, series=True):
+    """Drive a sequence and return (trajectory rows, series frame paths)."""
+    log = out / "traj.jsonl"
+    if log.exists():
+        log.unlink()
+    env = dict(os.environ)
+    env["ATHENA_NATIVE_BUDDY_TRAJECTORY"] = str(log)
+    if series:
+        for stale in out.glob("f-*.png"):
+            stale.unlink()
+        env["ATHENA_NATIVE_OI_SERIES"] = str(out / "f")
+    proc = subprocess.Popen(
+        [str(BIN), "--bridge-stdin", "--command", "printf ok; tail -f /dev/null"],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=env, text=True)
+    try:
+        proc.stdin.write(payloads + "\n")
+        proc.stdin.flush()
+        time.sleep(seconds)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    rows = []
+    if log.is_file():
+        # A line can be truncated when the process is terminated mid-write, so
+        # a parse failure is skipped rather than fatal. Skipping is right: a
+        # partial record says nothing about the frame, and failing on it would
+        # report a capture artefact as a render defect.
+        for line in log.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    # A frame written as the process is terminated can be truncated. Drop the
+    # partial tail so a capture artefact is never reported as a render defect.
+    frames = []
+    for frame in sorted(out.glob("f-*.png")):
+        try:
+            with open(frame, "rb") as handle:
+                if handle.read(24).startswith(b"\x89PNG"):
+                    frames.append(frame)
+                else:
+                    frames.append(frame)  # a valid header; PIL decides below
+        except OSError:
+            continue
+    return rows, frames
+
+
+def region_ink(image, box):
+    """Lit pixels inside a box, as a fraction of the box."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    x0, y0, x1, y1 = box
+    x0, y1 = max(0, int(x0)), min(image.width, int(x1))
+    y0, y1 = max(0, int(y0)), min(image.height, int(y1))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    pixels = image.load()
+    lit = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            r, g, b = pixels[x, y]
+            if r + g + b > 300:
+                lit += 1
+    return lit / float((x1 - x0) * (y1 - y0))
+
+
+def check_code(rows, frames):
+    """The distinctive source lines must reach the screen."""
+    bad = []
+    if not rows:
+        return ["code: no frames recorded"]
+    # The renderer publishes the strings it rasterised. A frame whose content
+    # is a workspace tree publishes no source lines, and the gate says so.
+    # Match on `visible_text`: what the glyph path actually drew. A source
+    # line that was requested in full and clipped to a fragment has not been
+    # shown, and the operator cannot read it.
+    for fragment in DISTINCTIVE_SOURCE:
+        if not any_shown(rows, fragment):
+            bad.append(
+                f"code: the distinctive source fragment {fragment!r} was never "
+                f"fully rasterised; the scene is still showing something other "
+                f"than the file the projection reported"
+            )
+    # And the file must be *named* on screen, not merely implied by its
+    # contents.
+    if not any_subject_contains(rows, "router.rs"):
+        bad.append("code: the file being edited is never named on screen")
+    # And the source content must be inside the *source* surface, not merely
+    # present somewhere in the same frame. Each span carries the destination
+    # rectangle it was clipped into; the gate asserts that at least one
+    # distinctive source line was drawn in the same panel as the "SOURCE"
+    # header (same x range, below the header line), not in the telemetry
+    # column or elsewhere.
+    found_in_source = False
+    for row in rows:
+        headers = [
+            s for s in row.get("content", [])
+            if s.get("visible_text", "").startswith("SOURCE") and s.get("dest")
+        ]
+        if not headers:
+            continue
+        for span in row.get("content", []):
+            if span.get("role") != "Content" or span.get("clipped"):
+                continue
+            if not any(fragment in span.get("visible_text", "") for fragment in DISTINCTIVE_SOURCE):
+                continue
+            dest = span.get("dest")
+            if dest is None:
+                continue
+            for header in headers:
+                hdest = header.get("dest")
+                if hdest is None:
+                    continue
+                # Same panel: the content starts inside the header's x range
+                # and sits below the header line.
+                if dest[0] >= hdest[0] and dest[0] < hdest[2] and dest[1] >= hdest[3]:
+                    found_in_source = True
+                    break
+            if found_in_source:
+                break
+        if found_in_source:
+            break
+    if not found_in_source:
+        bad.append(
+            "code: the distinctive source content was never drawn inside the "
+            "source surface (no SOURCE header panel, or the content fell "
+            "outside the header's panel bounds)"
+        )
+    return bad
+
+
+def any_shown(rows, fragment):
+    """Whether `fragment` appears in a span that was actually drawn whole."""
+    for row in rows:
+        for span in row.get("content", []):
+            if fragment in span.get("visible_text", "") and not span.get("clipped", False):
+                return True
+    return False
+
+
+def any_shown_prefix(rows, fragment):
+    """Whether a span's drawn text starts with `fragment`.
+
+    A long identifier or path is legitimately clipped at the right, and the
+    beginning is the part that identifies it. A clipped span whose *start* is
+    the fragment is therefore evidence; one whose start is missing is not.
+    """
+    for row in rows:
+        for span in row.get("content", []):
+            if span.get("visible_text", "").startswith(fragment):
+                return True
+    return False
+
+
+def any_status_contains(rows, fragment):
+    """Whether a span marked as a *status* contains `fragment`."""
+    for row in rows:
+        for span in row.get("content", []):
+            if span.get("role") == "Status" and fragment in span.get("visible_text", ""):
+                return True
+    return False
+
+
+def any_subject_contains(rows, fragment):
+    """Whether a span marked as a *subject* contains `fragment`.
+
+    Subjects are the strings that name a thing - a path, an operation target, a
+    check id. Requiring the role stops a scene from satisfying the requirement
+    with an incidental mention somewhere else in the frame.
+    """
+    for row in rows:
+        for span in row.get("content", []):
+            if span.get("role") == "Subject" and fragment in span.get("visible_text", ""):
+                return True
+    return False
+
+
+def check_read(rows, frames):
+    """Reading must show the file, not a symbol for one."""
+    bad = []
+    if not rows:
+        return ["read: no frames recorded"]
+    if not any_shown(rows, "select_route"):
+        bad.append(
+            "read: the file's own lines were never fully rasterised; a ring "
+            "with a dot in it is a symbol for a document, not the document"
+        )
+    if not any_subject_contains(rows, "router.rs"):
+        bad.append("read: the file being read is never named on screen")
+    return bad
+
+
+def check_tests(rows, frames):
+    """The check names must reach the screen."""
+    bad = []
+    if not rows:
+        return ["test: no frames recorded"]
+    # The role matters: a check name is evidence only when it was drawn *as* a
+    # check name, not when it happens to appear somewhere in the frame.
+    for name in DISTINCTIVE_CHECKS:
+        if not any_subject_contains(rows, name):
+            bad.append(
+                f"test: the check {name!r} was never drawn as a check name; "
+                f"five anonymous circles are not a test result"
+            )
+    return bad
+
+
+def check_operation(rows, frames):
+    """An executing operation must be shown as a monitor, not a topology.
+
+    The command, the target, the progress and the streamed output are all in
+    the projection. A graph of packets says that *something* is running; a
+    command, a percentage and its output says what.
+    """
+    bad = []
+    if not rows:
+        return ["execute: no frames recorded"]
+    # The command, the target and the streamed output must be *drawn*; the
+    # progress and the state must be drawn as status. Matching the requested
+    # text rather than the drawn text would pass against a frame that clipped
+    # the very command it claimed to show.
+    for fragment, why in [
+        ("cargo test", "the command being run was never fully rasterised"),
+        ("arm64-runner", "the operation's target was never fully rasterised"),
+        ("running 264", "the operation's streamed output was never fully rasterised"),
+    ]:
+        if not any_shown(rows, fragment):
+            bad.append(f"execute: {why}")
+    if not any_shown(rows, "arm64-runner"):
+        bad.append("execute: the target is not identifiable as an operation subject")
+    if not any_status_contains(rows, "63"):
+        bad.append("execute: the reported progress was never drawn as a status")
+    if not any_status_contains(rows, "RUNNING"):
+        bad.append("execute: the operation's state was never drawn as a status")
+    return bad
+
+
+def check_failure(rows, frames):
+    """A failure must be identifiable, not merely red.
+
+    A red screen says something went wrong. An operator needs to know *what*
+    and *where*, so the scene must carry the diagnostic's own location and the
+    projection's reason. The acceptance rule is that a prominent non-ambient
+    element corresponds to projection truth the operator can read.
+    """
+    bad = []
+    if not rows:
+        return ["failure: no frames recorded"]
+    if not any_status_contains(rows, "TASK FAILED"):
+        bad.append(
+            "failure: the scene never named what failed; a red field with no "
+            "subject is a mood, not a diagnosis"
+        )
+    if not any_subject_contains(rows, "src/main.rs"):
+        bad.append(
+            "failure: the diagnostic's own location was never drawn; a failure "
+            "that names only its stage is not actionable"
+        )
+    # The reason is drawn as part of the detail line, prefixed by the stage:
+    # `workspace - MISMATCH DETECTED`. So the assertion is that the reason
+    # appears in a *drawn* span, not that some span starts with it - the
+    # telemetry column repeats the reason on its own line and clips it, and
+    # matching that would be asserting about the wrong surface.
+    if not any_shown(rows, "MISMATCH"):
+        bad.append("failure: the reported reason was never fully rasterised")
+    return bad
+
+
+def check_search(rows, frames):
+    """The query must be shown, and results must be named.
+
+    The two are separate claims. The query is what Athena is looking for; the
+    results are what she found. A sweep over anonymous nodes satisfies neither -
+    it says a search is happening and nothing about either end.
+    """
+    bad = []
+    if not rows:
+        return ["search: no frames recorded"]
+    if not any_subject_contains(rows, "handler_registry"):
+        bad.append(
+            "search: the query was never drawn; a scanner sweeping anonymous "
+            "nodes does not say what is being looked for"
+        )
+    # The scope must not be shown *as* the query. The scene used to display
+    # `target` under a search heading, so an operator saw where the look was
+    # happening and never what for.
+    if not any_subject_contains(rows, "src/runtime"):
+        bad.append(
+            "search: the search scope was not shown, so the operator cannot "
+            "tell where the query was applied"
+        )
+    # And the results must be identifiable by name.
+    for result in ("registry.rs", "dispatch.rs"):
+        if not any_subject_contains(rows, result):
+            bad.append(
+                f"search: the result {result!r} was never drawn; an unnamed "
+                f"node is not a result an operator can act on"
+            )
+    return bad
+
+
+def check_background_budget(rows, frames, label, card=None):
+    """Information-dense scenes must not be dominated by unbound world geometry.
+
+    The world plane was drawn unconditionally before every scene, so an
+    approval scene carried a perspective grid behind the ONCE/TASK/DENY
+    controls. The rule: a background graphic has no right to exist merely
+    because the reference had one.
+
+    The measurement is deliberately *outside* the attention card. The card is
+    real content and is supposed to be lit; measuring the band it occupies
+    reports the card's own controls and calls them a background, which is the
+    opposite of what this is checking. The world plane's horizon sits around
+    y=124 and it runs to the bottom of the frame, so the bands above and below
+    the card are where unbound grid geometry would appear.
+    """
+    if not frames:
+        return [f"{label}: no framebuffer captured, so the background budget "
+                f"could not be measured"]
+    try:
+        from PIL import Image, ImageFile
+    except ImportError:
+        return []
+    # A frame written as the process is being terminated can be truncated. That
+    # is an artefact of the capture, not a defect in the render, so the gate
+    # walks back to the last frame that decodes rather than failing on it.
+    ImageFile.LOAD_TRUNCATED_IMAGES = True
+    image = None
+    for frame in reversed(frames):
+        try:
+            with Image.open(frame) as handle:
+                image = handle.convert("RGB")
+            break
+        except OSError:
+            continue
+    if image is None:
+        return [f"{label}: no captured frame could be decoded"]
+    bands = [(170, 126, 376, 180), (170, 240, 376, 254)]
+    if card is not None:
+        # Never measure the card: it is content, and the gate below is about
+        # the background competing with content, not about content being lit.
+        bands = [
+            (170, 126, 376, max(126, card[1] - 4)),
+            (170, min(254, card[3] + 4), 376, 254),
+        ]
+    bad = []
+    for box in bands:
+        rungs = plane_rungs(image, box)
+        if rungs <= 2:
+            continue
+        bad.append(
+            f"{label}: the world lane at {box} carries {rungs} receding "
+            f"horizontal rungs. An information-dense scene must suppress the "
+            f"world plane rather than dim it - a dimmed grid is still a grid, "
+            f"and it competes with the content the operator is reading"
+        )
+    return bad
+
+
+def plane_rungs(image, box, min_run=60, max_rows=6):
+    """Count the world plane's own signature: long horizontal runs.
+
+    The plane is a two-axis lattice, and its most visible property is the
+    receding horizontal rungs. Measuring *those* rather than total ink is
+    deliberate: the CRT's subtractive scanline texture is part of the medium
+    and must stay, and a budget that counted it would either fail every scene
+    or be loosened until it measured nothing. A rung is a run of lit pixels
+    spanning most of the lane's width, which is what distinguishes the plane
+    from text and from the surface's own rules.
+    """
+    x0, y0, x1, y1 = box
+    x0, x1 = max(0, int(x0)), min(image.width, int(x1))
+    y0, y1 = max(0, int(y0)), min(image.height, int(y1))
+    if x1 - x0 < min_run:
+        return 0
+    pixels = image.load()
+    threshold = int(min_run * 0.7)
+    rungs = 0
+    for y in range(y0, y1):
+        if sum(1 for x in range(x0, x1) if sum(pixels[x, y]) > 300) >= threshold:
+            rungs += 1
+    return rungs if rungs <= max_rows else max_rows
+
+
+
+def wide_code_projection():
+    """An 80-column source line must still show its distinctive content.
+
+    The review called out the Code viewport as too narrow for an 80-column
+    line. This fixture asserts that the line's beginning (the identifier)
+    survives truncation, rather than being cut off entirely.
+    """
+    line = "fn select_route_with_a_very_long_name(candidates: &[Route], total: usize) -> bool {"
+    return json.dumps({
+        "visual_mode": "code", "semantic_state": "code", "status": "active",
+        "entities": [], "attention_items": [],
+        "active_operation": {"id": "op-1", "capability": "code",
+                             "label": "build", "target": "src/runtime/router.rs"},
+        "code_view": {
+            "path": "src/runtime/router.rs", "language": "rust",
+            "text": line, "lines": [line],
+            "diff": [], "mutation_state": "working",
+        },
+        "buddy": {"state": "CODING", "anchor": "", "status": "active",
+                  "character": "owl"},
+    })
+
+
+def deep_code_projection():
+    """A change far down a large file must show the actual content, not a gap.
+
+    The source line at line 500 must still be visible with its own text, and
+    the line number must be the real one — not a renumbered viewport position.
+    """
+    filler = [f"// padding line {i}" for i in range(2, 500)]
+    active = "fn deep_candidate_validation_is_the_500th_line() {"
+    lines = ["fn select_route() {"] + filler + [active, "}"]
+    return json.dumps({
+        "visual_mode": "code", "semantic_state": "code", "status": "active",
+        "entities": [], "attention_items": [],
+        "active_operation": {"id": "op-1", "capability": "code",
+                             "label": "build", "target": "src/runtime/router.rs"},
+        "code_view": {
+            "path": "src/runtime/router.rs", "language": "rust",
+            "text": "\n".join(lines), "lines": lines,
+            "diff": [], "mutation_state": "working",
+            "visible_start": 499, "visible_end": 502,
+            "active_line": 500,
+        },
+        "buddy": {"state": "CODING", "anchor": "", "status": "active",
+                  "character": "owl"},
+    })
+
+
+def many_checks_projection():
+    """Ten simultaneous checks must all be named or explicitly overflowed.
+
+    The review called out the Test scene for showing an arbitrary subset. This
+    fixture asserts that the named checks reach the screen and that the
+    overflow is explicit.
+    """
+    checks = [{"id": f"check_{i:02d}", "status": "running"} for i in range(10)]
+    return json.dumps({
+        "visual_mode": "test", "semantic_state": "test", "status": "active",
+        "entities": [], "attention_items": [],
+        "active_operation": {"id": "op-1", "capability": "test",
+                             "label": "test", "target": "native"},
+        "verification": {"status": "RUNNING", "checks": checks},
+        "buddy": {"state": "TESTING", "anchor": "", "status": "active",
+                  "character": "owl"},
+    })
+
+
+def overflowing_output_projection():
+    """Ten output lines must show the newest ones, not the oldest five.
+
+    The review called out the operation monitor for selecting the last five
+    before determining the row budget. This fixture asserts that the newest
+    output line (line 10) is visible even when the panel is short.
+    """
+    output = [f"output line {i} from the operation" for i in range(1, 11)]
+    return json.dumps({
+        "visual_mode": "execute", "semantic_state": "execute", "status": "active",
+        "entities": [], "attention_items": [],
+        "active_operation": {
+            "id": "op-99", "capability": "execute",
+            "command": "cargo test", "label": "suite", "target": "runner",
+            "state": "running", "output": output,
+        },
+        "buddy": {"state": "EXECUTING", "anchor": "", "status": "active",
+                  "character": "owl"},
+    })
+
+
+def check_wide_code(rows, frames):
+    bad = []
+    if not rows:
+        return ["wide_code: no frames recorded"]
+    # The identifier at the start of the 80-column line must be visible.
+    if not any_shown(rows, "select_route"):
+        bad.append("wide_code: the 80-column line's identifier was never fully rasterised")
+    return bad
+
+
+def check_deep_code(rows, frames):
+    bad = []
+    if not rows:
+        return ["deep_code: no frames recorded"]
+    # The active line's own content must be *drawn*. At 80 columns in a narrow
+    # panel the line will be truncated, but the identifier prefix must still
+    # reach the screen — the operator has to be able to tell *which* line is
+    # active from what is shown, not from a blank row.
+    if not any_shown_prefix(rows, "fn deep_candidat"):
+        bad.append("deep_code: the active line 500's content was never rasterised, "
+                   "even truncated; the viewport is showing the wrong lines")
+    return bad
+
+
+def check_many_checks(rows, frames):
+    bad = []
+    if not rows:
+        return ["many_checks: no frames recorded"]
+    # At least the first and last check names must be visible, or the overflow
+    # must be explicit.
+    first = any_shown(rows, "check_00")
+    last = any_shown(rows, "check_09")
+    overflow = any_shown(rows, "MORE")
+    if not (first or overflow):
+        bad.append("many_checks: the first check was never named and no overflow indicator was shown")
+    if not (last or overflow):
+        bad.append("many_checks: the last check was never named and no overflow indicator was shown")
+    return bad
+
+
+def check_overflow_output(rows, frames):
+    bad = []
+    if not rows:
+        return ["overflow_output: no frames recorded"]
+    # The newest output line must be visible; the oldest is the one that may
+    # fall off when the panel is short.
+    if not any_shown(rows, "output line 10"):
+        bad.append("overflow_output: the newest output line was never rasterised; "
+                   "the monitor is showing older lines instead")
+    return bad
+
+
+CASES = {
+    "code": (projection, check_code, (170, 126, 376, 254)),
+    "read": (read_projection, check_read, (170, 126, 376, 254)),
+    "test": (test_projection, check_tests, (170, 126, 376, 254)),
+    "execute": (execute_projection, check_operation, (170, 126, 376, 254)),
+    "search": (search_projection, check_search, (170, 126, 376, 254)),
+    "failure": (failure_projection, check_failure, (170, 126, 376, 254)),
+    "wide_code": (wide_code_projection, check_wide_code, (170, 126, 376, 254)),
+    "deep_code": (deep_code_projection, check_deep_code, (170, 126, 376, 254)),
+    "many_checks": (many_checks_projection, check_many_checks, (170, 126, 376, 254)),
+    "overflow_output": (overflowing_output_projection, check_overflow_output, (170, 126, 376, 254)),
+    "approval": (lambda: json.dumps({
+        "visual_mode": "approval", "semantic_state": "approval", "status": "active",
+        "entities": [], "attention_items": gate.APPROVAL,
+        "active_operation": {"id": "op-1", "capability": "execute",
+                             "label": "write workspace", "target": "workspace"},
+        "buddy": {"state": "APPROVAL", "anchor": "", "status": "paused",
+                  "character": "owl"},
+    }), lambda rows, frames: [], None),
+}
+
+
+def main() -> int:
+    if not BIN.is_file():
+        # An unexecuted visual gate must not become positive release evidence.
+        # A missing binary is a build failure, not a pass.
+        print("FAIL: the release binary is not built; run cargo build --manifest-path native/Cargo.toml --locked --offline --release", file=sys.stderr)
+        return 1
+    failures, lines = [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        out = pathlib.Path(tmp)
+        for name, (build, check, budget) in CASES.items():
+            rows, frames = capture(build(), out)
+            bad = check(rows, frames)
+            if budget is None:
+                # The approval scene's reserved region is the attention rail
+                # itself, and the renderer publishes its rectangle per frame.
+                rects = [r["rail_rect"] for r in rows if r.get("rail_rect")]
+                if rects:
+                    budget = tuple(rects[-1])
+            if budget:
+                bad.extend(check_background_budget(rows, frames, name, budget))
+            failures.extend(f"{name}: {b}" for b in bad)
+            lines.append(
+                f"  {name}: {len(rows)} frames, {len(frames)} captured"
+                + ("" if not bad else f" - {len(bad)} violations")
+            )
+    for line in lines:
+        print(line)
+    if failures:
+        for line in failures:
+            print(f"FAIL {line}", file=sys.stderr)
+        return 1
+    print("OI semantic acceptance gate: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

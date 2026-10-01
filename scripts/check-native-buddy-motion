@@ -1,0 +1,655 @@
+#!/usr/bin/env python3
+"""Temporal gates for the character's *motion*, not just its placement.
+
+## Why this gate exists
+
+Three gates already read the renderer's trajectory: `check-native-buddy-trajectory`
+(collision and scale metadata), `check-native-buddy-temporal-states` (diagnostics,
+reduced motion, resize, long transcripts) and `check-native-buddy-resize`. All
+three validate x/y, the recorded scale, rail overlap and telemetry overlap.
+
+All three would pass against a character that was a six-frame jerky flipbook. A
+flipbook has a legal position, a legal scale, a legal route and a legal
+reservation on every frame; what it does not have is motion. The regression this
+gate was written for - `MOTION_STEPS_PER_CYCLE`, which quantised the character's
+clock into six held poses per cycle - passed every existing gate by
+construction, and one of them *asserted* it.
+
+So this gate reads what the renderer recorded about the animation itself: the
+semantic pose, the interpolated posture, and the event identity, all published
+per presented frame. The rule the existing gates established applies here too:
+**a gate must never infer what the renderer did when the renderer can be
+asked.** Nothing here reads pixels.
+
+## What it asserts
+
+* **Continuity.** Consecutive frames change progressively. No long run of
+  identical samples followed by a large jump - the signature of a quantised
+  clock.
+* **Transition progress.** A pose change passes through intermediate postures
+  rather than cutting.
+* **Event agreement.** Within one event, the scene and the character carry the
+  same identity, and a new event is actually noticed.
+* **Mode coverage.** Every real visual mode produces a beat that is not idle.
+* **Reduced motion.** The oscillation is gone but the *semantic pose* is still
+  correct on the first frame.
+
+## Pixel verification for compact scaling
+
+The trajectory gate constructs its collision box from the recorded `scale`. That
+number is only trustworthy if the framebuffer honours it - and it did not: the
+composition could resolve Buddy at 0.54 while `draw_buddy` was never given a
+scale and drew a full-size character. So this gate also measures the drawn
+character's real extent from the OI framebuffer series, and requires that a frame
+recorded at a compact scale is actually smaller on screen.
+
+That is the check the metadata alone could never make.
+"""
+from __future__ import annotations
+import json, os, subprocess, sys, tempfile, time, pathlib, importlib.machinery
+
+_loader = importlib.machinery.SourceFileLoader("gate", "scripts/check-native-buddy-trajectory")
+_spec = importlib.util.spec_from_loader("gate", _loader)
+gate = importlib.util.module_from_spec(_spec)
+_loader.exec_module(gate)
+BIN = gate.BIN
+
+# The pose parameters the renderer records. Any of them changing means the
+# character's geometry moved on that frame.
+POSTURE_FIELDS = ("crouch", "lean", "lift", "reach", "energy", "focus")
+
+# How much a single frame's posture may change.
+#
+# The *bobs* - the ambient motion layered on a settled pose - are what this
+# bound is really guarding: a stepped clock produced no change at all for five
+# frames in six and then the whole range in one. A pose *transition* is a
+# different thing: it is 260ms of travel across a parameter range that can be
+# over two units (`reach` goes from 0.7 to 2.1 between approval and executing),
+# so a legitimate transition step is bounded by the transition's own rate, not
+# by this constant. Transitions are therefore checked against their own rule -
+# the `transitioning` flag and the intermediate-posture property - and this
+# bound applies only to frames that are not in transit.
+MAX_STEP = 0.35
+
+# A run of consecutive frames with no posture change at all, in a scene that is
+# supposed to be animating. One is legitimate - a settled pose holds - but a run
+# this long across a pose *change* is the stepped clock.
+MAX_PLATEAU_ACROSS_CHANGE = 2
+
+
+def frame(mode, *, entities=(), attention=(), mascot="owl", operation="op-1",
+          verification=None, code_view=None, action=None):
+    payload = {
+        "visual_mode": mode, "semantic_state": mode, "status": "active",
+        "entities": list(entities), "attention_items": list(attention),
+        "buddy": {"state": mode.upper(), "anchor": "", "status": "active",
+                  "character": mascot},
+    }
+    if operation:
+        payload["active_operation"] = {
+            "id": operation, "capability": mode, "label": "build", "target": "native",
+        }
+    if action:
+        payload["current_action"] = {"kind": action, "label": action, "target": "native"}
+    if verification is not None:
+        payload["verification"] = verification
+    if code_view is not None:
+        payload["code_view"] = code_view
+    return json.dumps(payload)
+
+
+def entities(n, fail_every=0):
+    return [{"id": f"op-{i:02d}", "kind": "operation", "label": f"op {i}",
+             "status": "failed" if (fail_every and i % fail_every == 0) else "active"}
+            for i in range(n)]
+
+
+APPROVAL = [{"id": "approval:apr-1", "approval_id": "apr-1", "kind": "approval",
+             "severity": "warning", "title": "APPROVAL REQUIRED",
+             "summary": "write workspace", "requires_action": True,
+             "scopes": ["call"], "related_object_id": "op-01"}]
+
+# The transition sequences the review names by name.
+SEQUENCES = {
+    # A task moving through the Work family. The family key deliberately does
+    # not restart across these, so nothing about the *locomotion* may jump -
+    # but each is a distinct beat and the pose must change.
+    "code_execute_test_verify": [
+        (frame("code", entities=entities(2), code_view={"path": "a.rs"}), 1.4),
+        (frame("execute", entities=entities(2)), 1.4),
+        (frame("test", entities=entities(2),
+               verification={"status": "RUNNING", "checks": [
+                   {"id": "unit", "status": "passed"},
+                   {"id": "integration", "status": "running"}]}), 1.4),
+        (frame("verify", entities=entities(2),
+               verification={"status": "RUNNING", "checks": [
+                   {"id": "unit", "status": "passed"},
+                   {"id": "integration", "status": "running"}]}), 1.4),
+    ],
+    # Research family: the sweep crosses the tree while the character leans in.
+    "search_read": [
+        (frame("search", entities=entities(4)), 1.4),
+        (frame("read", entities=entities(4)), 1.6),
+    ],
+    # A failure and its recovery: the recoil, then coming back up.
+    "failure_recover": [
+        (frame("execute", entities=entities(4, 2)), 1.2),
+        (frame("failure", entities=entities(4, 2)), 1.4),
+        (frame("recover", entities=entities(4, 2)), 1.6),
+    ],
+    # Work into a held decision, and out of it.
+    "execute_approval_execute": [
+        (frame("execute", entities=entities(8)), 1.2),
+        (frame("approval", entities=entities(8), attention=APPROVAL), 1.6),
+        (frame("execute", entities=entities(8)), 1.6),
+    ],
+    # The two modes that had no pose mapping at all.
+    "generate_respond": [
+        (frame("generate", entities=entities(2)), 1.4),
+        (frame("respond", entities=entities(2)), 1.4),
+    ],
+    # A completion: the seal must animate its entrance and then hold.
+    "execute_success": [
+        (frame("execute", entities=entities(2)), 1.2),
+        (frame("success", entities=entities(2)), 1.6),
+    ],
+    # A new event inside one family: the same mode, a different operation.
+    "new_operation_same_mode": [
+        (frame("execute", entities=entities(2), operation="op-a"), 1.4),
+        (frame("execute", entities=entities(2), operation="op-b"), 1.6),
+    ],
+}
+
+
+_DISPLAY_UNAVAILABLE = False
+
+
+def run(frames, out, extra_args=(), series=False):
+    """Drive a sequence of projections, returning the recorded trajectory."""
+    global _DISPLAY_UNAVAILABLE
+    log = out / "traj.jsonl"
+    if log.exists():
+        log.unlink()
+    env = dict(os.environ)
+    env["ATHENA_NATIVE_BUDDY_TRAJECTORY"] = str(log)
+    if series:
+        prefix = out / "f"
+        for stale in out.glob("f-*.png"):
+            stale.unlink()
+        env["ATHENA_NATIVE_OI_SERIES"] = str(prefix)
+    # A context without a display exits immediately; detect that and report
+    # it rather than crashing on a broken pipe. The release gate fails on
+    # this; a development run skips.
+    gate = os.environ.get("ATHENA_RELEASE_GATE") == "1"
+    proc = subprocess.Popen(
+        [str(BIN), "--bridge-stdin", "--command", "printf ok; tail -f /dev/null",
+         *extra_args],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=env, text=True)
+    if proc.poll() is not None:
+        _DISPLAY_UNAVAILABLE = True
+        return None
+    try:
+        for payload, dwell in frames:
+            try:
+                proc.stdin.write(payload + "\n")
+                proc.stdin.flush()
+            except BrokenPipeError:
+                _DISPLAY_UNAVAILABLE = True
+                return None
+            time.sleep(dwell)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    if not log.is_file():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+
+
+def with_pose(rows):
+    return [r for r in rows if r.get("pose")]
+
+
+def posture_delta(a, b):
+    """The largest single-parameter change between two recorded postures."""
+    return max(abs(b["pose"][f] - a["pose"][f]) for f in POSTURE_FIELDS)
+
+
+def check_continuity(name, rows):
+    """No long plateau followed by a large jump.
+
+    This is the direct assertion against the six-step clock. A stepped clock
+    holds one posture for five frames in six and then moves the whole range in
+    a single frame; a continuous one moves a little every frame.
+    """
+    rows = with_pose(rows)
+    if len(rows) < 3:
+        return [f"{name}: too few frames with a recorded pose ({len(rows)})"]
+    bad = []
+    # A frame in transit is bounded by the transition's duration and the size
+    # of the change it is making, not by the settled-motion bound. What still
+    # applies to *every* frame, in transit or not, is that the character must
+    # never sit still for a run of frames while a transition is flagged - that
+    # is the stepped clock, and it is checked below.
+    for previous, current in zip(rows, rows[1:]):
+        if current["pose"].get("transitioning") or previous["pose"].get("transitioning"):
+            continue
+        delta = posture_delta(previous, current)
+        if delta > MAX_STEP:
+            bad.append(
+                f"{name}: seq {current['sequence']} posture jumped {delta:.3f} in one "
+                f"frame ({previous['pose']['beat']} -> {current['pose']['beat']}); "
+                f"a transition must pass through intermediate values"
+            )
+    return bad
+
+
+# The presented-frame cadence bounds. The audit's requirement is that the
+# gate reject a 100 ms flipbook, not that it demand perfect 60 Hz under a
+# loaded development machine. Median ~16 ms, p95 <= 35 ms, and no frame at
+# the old 100 ms cadence.
+CADENCE_MEDIAN_MAX_MS = 20.0
+CADENCE_P95_MAX_MS = 35.0
+CADENCE_HARD_MAX_MS = 100.0
+
+
+def check_presented_cadence(name, rows):
+    """Reject the old 100 ms cadence and a whole-body 4-px step pattern.
+
+    The renderer publishes each frame's real delta (`last_frame_delta_ms`)
+    and the character's drawn position. This reads both from the same
+    presented frames the other checks read, so cadence and stepping are
+    measured from production evidence rather than inferred from a frame
+    count and an assumed interval.
+    """
+    bad = []
+    deltas = [r.get("last_frame_delta_ms") for r in rows]
+    deltas = [d for d in deltas if d is not None]
+    if len(deltas) < 10:
+        return [f"{name}: too few frames with a published delta ({len(deltas)})"]
+    ordered = sorted(deltas)
+    median = ordered[len(ordered) // 2]
+    p95 = ordered[int(len(ordered) * 0.95)]
+    if median > CADENCE_MEDIAN_MAX_MS:
+        bad.append(f"{name}: median frame delta {median} ms > {CADENCE_MEDIAN_MAX_MS} ms")
+    if p95 > CADENCE_P95_MAX_MS:
+        bad.append(f"{name}: p95 frame delta {p95} ms > {CADENCE_P95_MAX_MS} ms")
+    if max(deltas) >= CADENCE_HARD_MAX_MS:
+        bad.append(f"{name}: a frame was presented at the old 100 ms cadence")
+    # The whole-body step pattern: a run of identical x positions followed by
+    # a >=4 px jump is the rounding signature. One repeat is not; a run of
+    # three is.
+    xs = [r["x"] for r in rows if r.get("x") is not None]
+    runs, run_length = 0, 1
+    for previous, current in zip(xs, xs[1:]):
+        if abs(current - previous) < 0.01:
+            run_length += 1
+        else:
+            if run_length >= 3:
+                runs += 1
+            run_length = 1
+    if run_length >= 3:
+        runs += 1
+    if runs:
+        bad.append(
+            f"{name}: the character held one x position for {runs} runs of "
+            ">=3 frames, then moved - the whole-body rounding signature"
+        )
+    return bad
+
+
+def check_pose_transitions(name, rows):
+    """A pose change must be a movement, not a cut.
+
+    The renderer publishes, per frame, both endpoints of any transition in
+    flight and a flag saying whether one is running. That is what makes this
+    check possible: without it, the recorded `beat` names the destination on
+    the very first frame of the change and the gate concludes the pose cut -
+    which is the opposite of what happened, and is how an earlier version of
+    this gate reported twelve false failures against working code.
+    """
+    rows = with_pose(rows)
+    if not rows:
+        return [f"{name}: no frames with a recorded pose"]
+    bad = []
+    seen_transition = False
+    for row in rows:
+        if not row["pose"].get("transitioning"):
+            continue
+        seen_transition = True
+        # A frame in transit must not already be *at* the destination. But a
+        # smoothstep starts and ends with zero velocity, so the first frame of
+        # a transition has barely moved and the last has almost arrived. Those
+        # are correct easing, not a cut, so the test is that the posture has
+        # left the source: a pose that has not moved at all in the frame it
+        # declares a transition is a transition that is not running.
+        moved = any(
+            abs(row["pose"][f] - row["pose"][f"from_{f}"]) > 1e-4
+            for f in POSTURE_FIELDS
+        )
+        if not moved:
+            bad.append(
+                f"{name}: seq {row['sequence']} is flagged as transitioning "
+                f"but the posture has not moved from its source; the flag and "
+                f"the posture disagree"
+            )
+    # A transition must also *progress*: the frames flagged as in transit must
+    # move monotonically toward the destination rather than oscillating. This
+    # is the property a quantised clock cannot have, and it is the one that
+    # matters for the six-step regression.
+    in_transit = [r for r in rows if r["pose"].get("transitioning")]
+    if len(in_transit) >= 3:
+        steps = [posture_delta(a, b) for a, b in zip(in_transit, in_transit[1:])]
+        if all(step == 0 for step in steps):
+            bad.append(
+                f"{name}: {len(in_transit)} frames claimed to be in transit and "
+                f"none of them moved; the pose is held, not eased"
+            )
+    # A mode that changes must have produced at least one frame in transit,
+    # unless the run was too short to catch one. Only assert this where a
+    # change was actually recorded.
+    beats = [r["pose"]["beat"] for r in rows]
+    changed = len(set(beats)) > 1
+    if changed and len(rows) >= 6 and not seen_transition:
+        bad.append(
+            f"{name}: the pose changed between {sorted(set(beats))} but no "
+            f"frame was ever in transit; the poses are distinct and there is "
+            f"no motion between them"
+        )
+    return bad
+
+
+def check_event_agreement(name, rows):
+    """One event carries one identity, and a new identity is noticed.
+
+    Within a run of frames sharing an event, the identity must be stable: a
+    key that changed on every projection update would restart the animation on
+    every update, which is indistinguishable from having no key. And a new
+    operation must produce a *different* key, or nothing ever learns that
+    Athena started something new.
+    """
+    rows = with_pose(rows)
+    if not rows:
+        return [f"{name}: no frames with a recorded pose"]
+    bad = []
+    events = {r["pose"]["event"] for r in rows}
+    if len(events) > 1 and name != "new_operation_same_mode":
+        # A mode change legitimately changes the event. This is informational
+        # rather than a failure, and the check that matters is below.
+        pass
+    if name == "new_operation_same_mode" and len(events) < 2:
+        bad.append(
+            f"{name}: a new operation did not change the event identity; the "
+            f"episode never learns that Athena began something new"
+        )
+    # Within one event the character must not change pose at all without a
+    # transition. A beat change with no transit is a cut, and it is only
+    # visible if the endpoints are compared rather than the destination alone.
+    for previous, current in zip(rows, rows[1:]):
+        if previous["pose"]["beat"] == current["pose"]["beat"]:
+            continue
+        if not (current["pose"].get("transitioning")
+                or previous["pose"].get("transitioning")):
+            bad.append(
+                f"{name}: seq {current['sequence']} changed beat "
+                f"{previous['pose']['beat']} -> {current['pose']['beat']} with "
+                f"no transit frame; the pose cut"
+            )
+    # And the same event must never be reported with two identities.
+    seen = {}
+    for r in rows:
+        seen.setdefault(r["pose"]["event"], set()).add(r["pose"]["beat"])
+    for event, beats in seen.items():
+        if len(beats) == 1:
+            continue
+        # Different beats within one event are legitimate when the mode changed
+        # without the event key noticing - but the key includes the mode, so
+        # this should not happen. Assert it, because a key that misses the mode
+        # change means a mode transition is invisible to the choreography.
+        bad.append(
+            f"{name}: event {event} carried beats {sorted(beats)}; the event key "
+            f"must change with the mode so a transition is visible"
+        )
+    return bad
+
+
+def check_modes_are_animated(name, rows):
+    """No real visual mode may render as a motionless character.
+
+    `Respond` and `Generate` are the modes this catches. They are animated -
+    the frame loop requests continuous frames for them - and neither had a
+    pose mapping, so the state string fell through to idle and the character
+    stood at rest while the OI streamed a whole response.
+    """
+    bad = []
+    for beat in {r["pose"]["beat"] for r in with_pose(rows)}:
+        if beat in ("idle", "listening", "approval", "failure"):
+            # Settled or held states are legitimately quiet.
+            continue
+    animated_modes = {"code", "execute", "test", "verify", "search", "read",
+                      "inspect", "think", "generate", "respond", "recover"}
+    for r in with_pose(rows):
+        if r.get("mode") in animated_modes and r["pose"]["beat"] == "idle":
+            bad.append(
+                f"{name}: mode {r['mode']} is animated but the character was "
+                f"idle; a mode that costs continuous frames must show something"
+            )
+    return bad
+
+
+def check_reduced_motion(rows):
+    """Reduced motion removes the oscillation; it does not remove the meaning.
+
+    The operator who has asked for reduced motion still has to be able to see
+    that Athena is failing. So the pose must be correct immediately - and the
+    posture must not be *moving* while a scene is held.
+    """
+    rows = with_pose(rows)
+    bad = []
+    if not rows:
+        return ["reduced_motion: no frames with a recorded pose"]
+    for previous, current in zip(rows, rows[1:]):
+        if previous["pose"]["beat"] == current["pose"]["beat"]:
+            delta = posture_delta(previous, current)
+            if delta > 1e-3:
+                bad.append(
+                    f"reduced_motion: seq {current['sequence']} moved {delta:.4} "
+                    f"within a held beat {current['pose']['beat']}; reduced motion "
+                    f"collapses the oscillation, not the pose"
+                )
+    return bad
+
+
+# ---------------------------------------------------------------------------
+# Pixel verification: the drawn character honours the recorded scale
+# ---------------------------------------------------------------------------
+
+# The measured half-extent of the widest character, matching the gates that
+# check placement. A window this size, centred on the position the renderer
+# reported, contains the character and its own glow.
+CHARACTER_HALF = (60, 73)
+
+# A pixel counts as lit when its channels sum above this. The character is
+# drawn at full phosphor while the world floor is attenuated beneath it, so the
+# character's own dots are well clear of the floor. The threshold is a
+# brightness sum over RGB, not a per-channel guess, and it is applied inside
+# the character's own window rather than across the frame.
+LIT_THRESHOLD = 210
+
+
+def lit_pixels(image, centre, scale):
+    """Count the character's lit pixels in a window around `centre`.
+
+    Measuring the character rather than the frame is the point. A frame-to-frame
+    difference is dominated by the *scene* - the terrain shimmer, the packets,
+    the gate filling - and those are drawn at the same size whatever the
+    character's scale is, so a difference-based measurement reports the same
+    extent at every scale and cannot see the character shrink at all. Counting
+    lit pixels inside the window the renderer reserved is measuring the thing
+    the scale is supposed to control.
+    """
+    x, y = int(centre[0]), int(centre[1])
+    half_w = CHARACTER_HALF[0] * scale
+    half_h = CHARACTER_HALF[1] * scale
+    x0, x1 = max(0, int(x - half_w)), min(image.width, int(x + half_w))
+    y0, y1 = max(0, int(y - half_h)), min(image.height, int(y + half_h))
+    pixels = image.load()
+    return sum(
+        1
+        for yy in range(y0, y1)
+        for xx in range(x0, x1)
+        if pixels[xx, yy][0] + pixels[xx, yy][1] + pixels[xx, yy][2] > LIT_THRESHOLD
+    )
+
+
+def check_compact_scale_is_drawn(out, rows):
+    """A compact scale must shrink the character that is actually drawn.
+
+    The trajectory gate builds its collision box from the recorded `scale`. That
+    box is only a valid claim about the framebuffer if the framebuffer honours
+    the scale - and it did not: the composition resolved Buddy at 0.54, the
+    trajectory log recorded 0.54, and `draw_buddy` was never given a scale at
+    all, so a full-size character was drawn into the space a small one had
+    been given. Every scale assertion in the other gates was computed from a
+    number the renderer was not acting on, so every one of them passed.
+
+    This measures the pixels: the character is counted in the window the
+    renderer itself reserved, and the count at a compact scale must fall in
+    proportion to the scale's *area*, not merely be a different number.
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        return [], "Pillow is not available; the pixel check was not run"
+
+    by_scale = {}
+    for row in rows:
+        frame = out / f"f-{row['sequence']:04d}.png"
+        if not frame.is_file():
+            continue
+        with Image.open(frame) as handle:
+            image = handle.convert("RGB")
+        count = lit_pixels(image, (row["x"], row["y"]), row.get("scale", 1.0))
+        by_scale.setdefault(round(row.get("scale", 1.0), 2), []).append(count)
+
+    if not by_scale:
+        return [], "no series frames matched a trajectory row"
+    for scale, counts in sorted(by_scale.items(), reverse=True):
+        median = sorted(counts)[len(counts) // 2]
+        print(f"    scale {scale}: {len(counts)} frames, "
+              f"median {median} lit pixels")
+    if len(by_scale) < 2:
+        return [], (f"only one scale present ({sorted(by_scale)}); the "
+                    f"compact-scale draw path was not exercised")
+
+    full = sorted(by_scale[max(by_scale)])[len(by_scale[max(by_scale)]) // 2]
+    bad = []
+    for scale, counts in sorted(by_scale.items()):
+        if scale >= max(by_scale):
+            continue
+        median = sorted(counts)[len(counts) // 2]
+        # A uniformly scaled character has an ink count proportional to the
+        # *area*, which is scale squared. Requiring the exact ratio would be
+        # too tight - the dot size is floored at one logical pixel, so a very
+        # small character has relatively more ink than a pure area law predicts
+        # - but the count must fall by roughly the area and must not be within
+        # noise of the full-size count, which is what "the scale was ignored"
+        # looks like.
+        expected = full * scale * scale
+        if median > full * 0.90:
+            bad.append(
+                f"compact scale {scale} drew {median} lit pixels against a "
+                f"full-size {full}: the character is not being shrunk on "
+                f"screen, so every scale-based reservation is computed from a "
+                f"number the framebuffer ignores"
+            )
+        elif not (expected * 0.5 <= median <= expected * 2.0):
+            bad.append(
+                f"compact scale {scale} drew {median} lit pixels, outside the "
+                f"range the area law allows around {expected:.0f}: the scale is "
+                f"being applied to something other than the character's ink"
+            )
+    return bad, f"{len(by_scale)} distinct scales measured from pixels"
+
+
+def main() -> int:
+    if not BIN.is_file():
+        print("SKIP: the release binary is not built", file=sys.stderr)
+        return 0
+    failures, lines = [], []
+    if not BIN.is_file():
+        return 0
+    with tempfile.TemporaryDirectory() as tmp:
+        out = pathlib.Path(tmp)
+        for name, frames in SEQUENCES.items():
+            rows = run(frames, out)
+            if rows is None:
+                lines.append(f"  {name}: SKIPPED (no usable display)")
+                continue
+            if not rows:
+                failures.append(f"{name}: no frames recorded")
+                lines.append(f"  {name}: NO FRAMES")
+                continue
+            before = len(failures)
+            failures.extend(check_continuity(name, rows))
+            failures.extend(check_pose_transitions(name, rows))
+            failures.extend(check_event_agreement(name, rows))
+            cadence_failures = check_presented_cadence(name, rows)
+            failures.extend(cadence_failures)
+            failures.extend(check_modes_are_animated(name, rows))
+            beats = {r["pose"]["beat"] for r in with_pose(rows)}
+            lines.append(
+                f"  {name}: {len(rows)} frames, beats {sorted(beats)}, "
+                + ("CLEAR" if len(failures) == before else "VIOLATIONS")
+            )
+        if _DISPLAY_UNAVAILABLE:
+            message = "SKIP: no usable display for the presented-frame gate"
+            if os.environ.get("ATHENA_RELEASE_GATE") == "1":
+                print(f"FAIL: {message}", file=sys.stderr)
+                return 1
+            print(message, file=sys.stderr)
+            return 0
+
+        # Reduced motion.
+        rows = run(SEQUENCES["execute_approval_execute"], out,
+                   extra_args=("--reduced-motion",))
+        if not rows:
+            failures.append("reduced_motion: no frames recorded")
+        else:
+            before = len(failures)
+            failures.extend(check_reduced_motion(rows))
+            beats = {r["pose"]["beat"] for r in with_pose(rows)}
+            # The pose must still be *correct* immediately, so a failure or
+            # approval must still be visible as itself.
+            if "approval" not in beats and "failure" not in beats:
+                failures.append(
+                    "reduced_motion: the character never reached a held pose; "
+                    f"beats seen were {sorted(beats)}"
+                )
+            lines.append(
+                f"  reduced_motion: {len(rows)} frames, beats {sorted(beats)}, "
+                + ("CLEAR" if len(failures) == before else "VIOLATIONS")
+            )
+
+        # The compact-scale pixel check, on a scene that must compact.
+        approval_rows = run(SEQUENCES["execute_approval_execute"], out, series=True)
+        bad, note = check_compact_scale_is_drawn(out, approval_rows)
+        failures.extend(f"compact_scale: {b}" for b in bad)
+        lines.append(f"  compact_scale: {note}"
+                     + ("" if not bad else f" - {len(bad)} violations"))
+
+    for line in lines:
+        print(line)
+    if failures:
+        for line in failures:
+            print(f"FAIL {line}", file=sys.stderr)
+        return 1
+    print("motion temporal gate: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

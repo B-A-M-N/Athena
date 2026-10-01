@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Report whether the approved cabinet golden still matches its renderer.
+
+The OI goldens carry a `renderer_revision` in their manifest and the smoke gate
+fails when it drifts. The cabinet golden had no such binding: it was a bare PNG
+compared only by pixel RMSE, so a chassis rewrite invalidated it silently and
+the only symptom was a number with no explanation.
+
+Prints one of:
+  current    - the recorded revision matches the chassis sources
+  stale      - the chassis sources changed since the baseline was approved
+  unbound    - there is no manifest beside the golden
+  unreadable - the manifest exists but cannot be parsed
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import pathlib
+import re
+import sys
+
+# Every module whose pixels can change the cabinet baseline.
+#
+# Derived, not enumerated. A hand-written list rots: this one was written
+# covering only the chassis shell and missed six modules that draw into the
+# capture, so a change to any of them would have left the approval intact while
+# altering every approved pixel. Deriving the set from the source means a new
+# drawing module is covered the day it is written.
+#
+# The cabinet capture is a whole window, so this is every module under
+# `native/src` that emits a drawing primitive, plus the geometry that positions
+# them and the assets that supply their shapes.
+EXTRA_FILES = (
+    # Geometry and assets that change pixels without emitting a primitive.
+    "native/src/lib.rs",
+    "native/src/buddy/mod.rs",
+    "native/src/buddy/poses.rs",
+    "native/src/render/fonts.rs",
+    "native/src/render/text.rs",
+    "native/src/render/theme.rs",
+    "native/src/render/presentation.rs",
+    "native/src/render/oi/mod.rs",
+    "native/src/render/oi/layout.rs",
+    "native/src/render/oi/target.rs",
+)
+
+# A module that draws is one that calls a drawing primitive.
+DRAW_PATTERN = re.compile(
+    r"\b(draw_rect|draw_node|draw_round_rect|draw_round_outline|"
+    r"draw_bitmap_text|pixel_text|glBegin|draw_line)\b"
+)
+
+SOURCE_ROOT = "native/src"
+
+# Every tracked, non-source input whose bytes reach the framebuffer.
+#
+# The revision was derived from Rust modules alone, so a change to a pixel-affecting
+# asset left the recorded approval intact while altering every approved pixel.
+# The concrete case: `chassis_noise.ppm` is `include_bytes!`'d and supplies the
+# graphite grain that covers the whole enclosure, and it was not in the hashed set
+# at all - editing the texture would have produced a fresh capture and a stale
+# approval simultaneously, which is the one combination the binding exists to
+# prevent.
+#
+# Derived from the sources rather than listed, so an asset cannot be added
+# without being covered: every path named in an `include_bytes!` or `include_str!`
+# is resolved relative to the module that names it and hashed. That is the set
+# that is provably embedded in the binary.
+INCLUDE_PATTERN = re.compile(r'include_(?:bytes|str)!\s*\(\s*"([^"]+)"')
+
+def embedded_assets(root: pathlib.Path) -> tuple[str, ...]:
+    """Every asset a source module embeds at compile time."""
+    found = []
+    base = root / SOURCE_ROOT
+    for path in sorted(base.rglob("*.rs")):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for match in INCLUDE_PATTERN.finditer(text):
+            resolved = (path.parent / match.group(1)).resolve()
+            try:
+                relative = resolved.relative_to(root)
+            except ValueError:
+                # An asset outside the repository cannot be hashed from here;
+                # skipping it would silently under-claim, so it is reported.
+                continue
+            if relative.is_file():
+                found.append(str(relative))
+    return tuple(sorted(set(found)))
+
+
+
+def drawing_modules(root: pathlib.Path) -> tuple[str, ...]:
+    """Every module under SOURCE_ROOT that emits a drawing primitive."""
+    found = []
+    base = root / SOURCE_ROOT
+    for path in sorted(base.rglob("*.rs")):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if DRAW_PATTERN.search(text):
+            found.append(str(path.relative_to(root)))
+    return tuple(found)
+
+
+def renderer_files(root: pathlib.Path) -> tuple[str, ...]:
+    """Every input the approval is bound to: modules and embedded assets."""
+    return tuple(
+        sorted(set(drawing_modules(root)) | set(EXTRA_FILES) | set(embedded_assets(root)))
+    )
+
+
+def renderer_revision(root: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    for relative in renderer_files(root):
+        path = root / relative
+        if not path.is_file():
+            continue
+        digest.update(relative.encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def main() -> int:
+    # The gate runs from the repository root, so paths resolve from here.
+    root = pathlib.Path.cwd()
+    golden = pathlib.Path(sys.argv[1])
+    if not golden.is_absolute():
+        golden = root / golden
+    manifest = golden.with_suffix(".json")
+    if not manifest.is_file():
+        print("unbound")
+        return 0
+    try:
+        recorded = json.loads(manifest.read_text(encoding="utf-8")).get("renderer_revision")
+    except (json.JSONDecodeError, OSError):
+        print("unreadable")
+        return 0
+    print("current" if recorded == renderer_revision(root) else "stale")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

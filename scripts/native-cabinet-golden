@@ -21,12 +21,29 @@ fi
 cargo build --release --manifest-path native/Cargo.toml --locked --offline >/dev/null
 native_bin="$repo_root/native/target/release/athena-terminal"
 golden_path="${NATIVE_CABINET_GOLDEN:-$repo_root/native/assets/athenabox/cabinet-golden.png}"
+# The approval is bound to the chassis sources that produced it, the same way
+# the OI goldens are. Without that binding a chassis rewrite silently
+# invalidates the baseline and the only symptom is an RMSE number with no
+# explanation of what moved.
+#
+# It happened: this golden was approved in d9f90c0, two later commits
+# (8caeb70, 6bc9b8d) rewrote the chassis, and the baseline was never refreshed.
+# The gate reported a bare number for that, with nothing saying the baseline had
+# been invalid for days.
+if [[ "${NATIVE_CABINET_UPDATE_GOLDEN:-0}" != "1" && -f "$golden_path" ]]; then
+  stale="$("$system_python" "$repo_root/scripts/cabinet-golden-binding" "$golden_path")"
+  if [[ "$stale" != "current" ]]; then
+    printf 'native-cabinet-golden: FAIL - the approved cabinet baseline is %s; the chassis sources changed since it was approved, so it needs human re-review\n' "$stale" >&2
+    exit 1
+  fi
+fi
+
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 capture_path="$tmp_dir/cabinet.png"
 
 xvfb-run -a -s '-screen 0 1920x1080x24 -ac' \
-  env NATIVE_BIN="$native_bin" \
+  env REPO_ROOT="$repo_root" NATIVE_BIN="$native_bin" \
   CAPTURE_PATH="$capture_path" GOLDEN_PATH="$golden_path" \
   ATHENA_RELEASE_SYSTEM_PYTHON="$system_python" \
   bash -c '
@@ -93,6 +110,36 @@ PY
     if [[ "${NATIVE_CABINET_UPDATE_GOLDEN:-0}" == "1" ]]; then
       mkdir -p "$(dirname "$GOLDEN_PATH")"
       cp "$CAPTURE_PATH" "$GOLDEN_PATH"
+      # Write the manifest that binds this baseline to the chassis that produced
+      # it. Without it the approval is `unbound` forever and the gate stays red
+      # with no way for a reviewer to finish - accepting a baseline would leave
+      # it in exactly the state it started in.
+      #
+      # Marked `pending`, like the OI manifest: a person signs it off.
+      "$system_python" - "$GOLDEN_PATH" "$REPO_ROOT" <<'MANIFEST'
+import json, pathlib, sys
+golden = pathlib.Path(sys.argv[1])
+repo_root = pathlib.Path(sys.argv[2])
+manifest = golden.with_suffix(".json")
+source = repo_root / "scripts" / "cabinet-golden-binding"
+namespace = {"__name__": "binding"}
+exec(compile(source.read_text(encoding="utf-8"), str(source), "exec"), namespace)
+manifest.write_text(
+    json.dumps(
+        {
+            "schema_version": 1,
+            "review_status": "pending",
+            "review_basis": "scripts/native-cabinet-golden",
+            "capture_clock": "fixed",
+            "reference_surface": "1672x941",
+            "renderer_revision": namespace["renderer_revision"](repo_root),
+        },
+        indent=2,
+    )
+    + "\n",
+    encoding="utf-8",
+)
+MANIFEST
     elif [[ -f "$GOLDEN_PATH" ]]; then
       rmse="$(compare -metric RMSE "$GOLDEN_PATH" "$CAPTURE_PATH" null: 2>&1 || true)"
       normalized="$(printf "%s\n" "$rmse" | cut -d "(" -f 2 | cut -d ")" -f 1 | tr -d "[:space:]")"

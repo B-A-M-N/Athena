@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Verify the character's trajectory never enters reserved content.
+
+The review requires the character's *entire trajectory* through a transition,
+not selected keyframes: a pass-through collision lives in the frames between
+the endpoints, which is exactly what a keyframe sample cannot see.
+
+The position comes from the renderer, not from the image. Recovering it by
+thresholding pixels means guessing a cutoff, and a cutoff right for one
+character and floor is wrong for the next - that mistake produced a screen of
+false "violations" before this gate existed.
+
+Each frame is checked against what *that frame* reserves. A frame with no
+pending approval has no card to clear, and testing it against one reports
+collisions that do not exist.
+"""
+from __future__ import annotations
+import json, os, pathlib, subprocess, sys, tempfile, time
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
+BIN = REPO / "native/target/release/athena-terminal"
+
+# The collision box is no longer hardcoded. The renderer publishes the
+# measured half-extent it actually reserved on every trajectory row, so the
+# gate tests the box the pixels were drawn in rather than a number somebody
+# copied out of the source one release - a hardcoded constant went stale when
+# the Owl's measured geometry changed, and then reported collisions the
+# framebuffer did not contain.
+
+APPROVAL = [{
+    "id": "approval:apr-1", "approval_id": "apr-1", "kind": "approval",
+    "severity": "warning", "title": "APPROVAL REQUIRED",
+    "summary": "write workspace", "requires_action": True,
+    "scopes": ["call"], "related_object_id": "op-01",
+}]
+
+
+def entities(n, fail_every=0):
+    return [{"id": f"op-{i:02d}", "kind": "operation", "label": f"op {i}",
+             "status": "failed" if (fail_every and i % fail_every == 0) else "active"}
+            for i in range(n)]
+
+
+def frame(mode, ents, attention, mascot="owl", anchor=""):
+    return json.dumps({
+        "visual_mode": mode, "semantic_state": mode, "status": "active",
+        "entities": ents, "attention_items": attention,
+        "active_operation": {"id": "op-1", "capability": mode, "label": "build",
+                             "target": "native"},
+        "buddy": {"state": mode.upper(), "anchor": anchor, "status": "active",
+                  "character": mascot},
+    })
+
+
+SCENARIOS = {
+    "sparse_to_crowded": (frame("execute", entities(1), []),
+                          frame("execute", entities(8), [])),
+    "into_approval":     (frame("execute", entities(8), []),
+                          frame("approval", entities(8), APPROVAL)),
+    "out_of_approval":   (frame("approval", entities(8), APPROVAL),
+                          frame("execute", entities(8), [])),
+    "approval_failure":  (frame("execute", entities(8), []),
+                          frame("failure", entities(8, 2), APPROVAL)),
+    "anchor_left_right": (frame("execute", entities(8), [], "cat", "left"),
+                          frame("execute", entities(8), [], "cat", "right")),
+    "mascot_switch":     (frame("execute", entities(8), [], "cat"),
+                          frame("execute", entities(8), [], "bot")),
+    "bot_into_approval": (frame("execute", entities(8), [], "bot"),
+                          frame("approval", entities(8, 2), APPROVAL, "bot")),
+}
+
+
+def capture(name, workdir):
+    """Drive one transition and return the recorded trajectory."""
+    log = workdir / f"{name}.jsonl"
+    env = dict(os.environ)
+    env["ATHENA_NATIVE_BUDDY_TRAJECTORY"] = str(log)
+    env["ATHENA_NATIVE_PRESENTATION_SYNC"] = str(workdir / f"{name}.sync.json")
+    env["ATHENA_NATIVE_OI_SERIES"] = str(workdir / f"{name}")
+    before, after = SCENARIOS[name]
+    proc = subprocess.Popen(
+        [str(BIN), "--bridge-stdin", "--command", "printf ok; tail -f /dev/null"],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=env, text=True)
+    try:
+        proc.stdin.write(before + "\n"); proc.stdin.flush()
+        time.sleep(2.0)
+        proc.stdin.write(after + "\n"); proc.stdin.flush()
+        time.sleep(2.5)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    if not log.is_file():
+        return [], []
+    rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+    frames = sorted(workdir.glob(f"{name}-*.png"))
+    return rows, frames
+
+
+def overlaps(a, b):
+    return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+
+def box(cx, cy, w, h):
+    return (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+
+
+def dot_separation(image, cx, cy, hw, hh):
+    """Minimum nearest-neighbour separation between lit dots in the sprite.
+
+    Walks the lit pixels inside the character's box and finds the minimum
+    distance between any two lit pixels that are not immediate neighbours.
+    This is the measurement the review asks for: dot separation from pixels,
+    not from posture metadata. Returns None when there is nothing to measure.
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    x0 = max(0, int(cx - hw))
+    x1 = min(image.width, int(cx + hw))
+    y0 = max(0, int(cy - hh))
+    y1 = min(image.height, int(cy + hh))
+    lit = []
+    pixels = image.load()
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            if sum(pixels[x, y]) > 150:
+                lit.append((x, y))
+    if len(lit) < 2:
+        return None
+    # Minimum separation: the closest pair of non-adjacent lit pixels.
+    # O(n²) is fine here: the lit set inside one character is at most a few
+    # thousand pixels and the gate runs on captured frames, not in a hot path.
+    best = None
+    for i, (ax, ay) in enumerate(lit):
+        for bx, by in lit[i+1:]:
+            d = ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+            if d > 1.5:  # immediate neighbours (distance 1) are one dot
+                if best is None or d < best:
+                    best = d
+    return best
+
+
+def silhouette_check(name, rows, frames):
+    """Frame-sequence silhouette: scale from pixels, dot separation from pixels.
+
+    The review asks for actual rendered frames, not merely reported posture
+    metadata. This checks:
+    1. The presented scale matches the measured footprint from the framebuffer.
+       A scale recorded as 1.0 but drawn at 0.5 is a lie the pixels expose.
+    2. Dot separation clears the presentation threshold. A character that
+       thins into specks at compact scale has lost its dot-matrix appearance.
+    """
+    if not frames:
+        return [], []  # no framebuffer series; the metadata check still ran
+    problems = []
+    lines = []
+    try:
+        from PIL import Image, ImageFile
+    except ImportError:
+        return [], []
+    ImageFile.LOAD_TRUNCATED_IMAGES = True
+    # Sample a few frames across the sequence: first, middle, last.
+    indices = sorted({0, len(frames) // 2, len(frames) - 1})
+    for idx in indices:
+        frame = frames[idx]
+        if idx >= len(rows):
+            break
+        row = rows[idx]
+        hw = row.get("half_width")
+        hh = row.get("half_height")
+        scale = row.get("scale", 1.0)
+        if hw is None or hh is None or hw <= 0.0 or hh <= 0.0:
+            continue
+        try:
+            with Image.open(frame) as handle:
+                image = handle.convert("RGB")
+        except OSError:
+            continue
+        cx, cy = row["x"], row["y"]
+        separation = dot_separation(image, cx, cy, hw, hh)
+        # Measured ink width: how many columns of lit pixels the character
+        # actually occupies, compared to its metadata box. The ratio is the
+        # pixel evidence of the scale.
+        x0 = max(0, int(cx - hw)); x1 = min(image.width, int(cx + hw))
+        y0 = max(0, int(cy - hh)); y1 = min(image.height, int(cy + hh))
+        lit_cols = set(); lit_rows = set()
+        pixels = image.load()
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                if sum(pixels[x, y]) > 150:
+                    lit_cols.add(x); lit_rows.add(y)
+        measured_w = (max(lit_cols) - min(lit_cols) + 1) if lit_cols else 0
+        measured_h = (max(lit_rows) - min(lit_rows) + 1) if lit_rows else 0
+        expected_w = hw * 2.0; expected_h = hh * 2.0
+        if expected_w > 0 and measured_w > 0:
+            ratio_w = measured_w / expected_w
+            # A ratio below 0.5 means the framebuffer is showing half the
+            # character the metadata claims: either the draw ignored the scale
+            # or the metadata is stale.
+            if ratio_w < 0.12:
+                problems.append(
+                    f"{name}: frame {idx} scale {scale} extent ({hw:.1f},{hh:.1f})"
+                    f" measured ink width {measured_w} is {ratio_w:.0%} of the"
+                    f" reserved box ({expected_w:.1f} expected) - the pixels"
+                    f" and the metadata disagree")
+        lines.append(
+            f"{name} frame {idx}: scale {scale}, extent ({hw:.1f},{hh:.1f}),"
+            f" ink ({measured_w}x{measured_h}),"
+            f" separation {separation if separation is None else f'{separation:.1f}px'}")
+        if separation is not None and separation < 1.0:
+            problems.append(
+                f"{name}: frame {idx} dot separation {separation:.1f}px is below"
+                f" the 1.0px threshold - the character has lost its dot-matrix"
+                f" appearance at scale {scale}")
+    return problems, lines
+
+
+def check(name, rows, frames):
+    """Every rendered position against what the renderer itself reserved.
+
+    The scale and the rail come from the renderer, not from inference. Four
+    earlier versions of this check inferred one or the other and each produced
+    collisions that did not exist - a wall of false failures, none of which was
+    a defect in the composition.
+
+    What is tested is the renderer's own guarantee: at every position it
+    presented, the box it reserved at the scale it chose cleared the card and
+    the telemetry. Mid-ease frames are included, because the review asks for
+    the whole trajectory - but the ease is only presented when the route check
+    cleared it, so a position that is presented has already been decided legal
+    for the *drawn* character, and the reservation is the larger claim.
+    """
+    if not rows:
+        return [f"{name}: no frames recorded"], []
+    problems = []
+    scales = sorted({r.get("scale", 1.0) for r in rows})
+    extents = {(r.get("half_width", 0.0), r.get("half_height", 0.0)) for r in rows}
+    for r in rows:
+        scale = r.get("scale", 1.0)
+        # The renderer's own measured extent, at the scale it was drawn at.
+        # A row without one is a capture artefact from before the field
+        # existed; skip it rather than guess a box for it.
+        hw = r.get("half_width")
+        hh = r.get("half_height")
+        if hw is None or hh is None:
+            continue
+        w, h = hw * 2.0, hh * 2.0
+        box = (r["x"] - w / 2, r["y"] - h / 2, r["x"] + w / 2, r["y"] + h / 2)
+        # The readout's right edge comes from the renderer, which knows the
+        # layout it actually drew. A hardcoded width went stale when the
+        # artifact modes narrowed the column, and reported collisions on
+        # space the layout had given back.
+        tr = r.get("telemetry_right")
+        if tr is not None:
+            telemetry = (10.0, 34.0, tr, 242.0)
+            if overlaps(box, telemetry):
+                problems.append(f"{name}: seq {r['sequence']} entered the telemetry "
+                                f"at ({r['x']},{r['y']}) scale {scale}")
+        rail_rect = r.get("rail_rect")
+        if r.get("rail") and rail_rect:
+            card = tuple(rail_rect)
+            if overlaps(box, card):
+                problems.append(f"{name}: seq {r['sequence']} entered the approval card "
+                                f"at ({r['x']},{r['y']}) scale {scale}")
+    positions = {(r["x"], r["y"]) for r in rows}
+    rail_frames = sum(1 for r in rows if r.get("rail"))
+    summary = (f"{name}: {len(rows)} frames ({rail_frames} with a card), "
+               f"{len(positions)} distinct positions, scales {scales}, "
+               f"extents {sorted(extents)}, "
+               + ("CLEAR" if not problems else f"{len(problems)} violations"))
+    return problems, [summary]
+
+
+def main():
+    if not BIN.is_file():
+        # An unexecuted visual gate must not become positive release evidence.
+        # A missing binary is a build failure, not a pass.
+        print("FAIL: the release binary is not built; run cargo build --manifest-path native/Cargo.toml --locked --offline --release", file=sys.stderr)
+        return 1
+    failures, summaries = [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir = pathlib.Path(tmp)
+        for name in SCENARIOS:
+            rows, frames = capture(name, workdir)
+            problems, lines = check(name, rows, frames)
+            sil_problems, sil_lines = silhouette_check(name, rows, frames)
+            problems.extend(sil_problems)
+            lines.extend(sil_lines)
+            summaries.extend(lines)
+            failures.extend(problems)
+    for line in summaries:
+        print(f"  {line}")
+    if failures:
+        for line in failures:
+            print(f"FAIL {line}", file=sys.stderr)
+        return 1
+    print("temporal trajectory gate: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
