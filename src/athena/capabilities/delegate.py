@@ -1,27 +1,12 @@
-"""``delegate`` capability.
-
-Spawns a child Task via an injected TaskManager/Delegation handle (BUILDSPEC
-section 4.7 / 69). Effect is tagged so policy can gate delegation.
-
-The model-facing primitive supports structured operations (P0-17):
-
-    delegate.spawn   -> create + enqueue a child, return child id
-    delegate.status  -> query child status (RUNNING/COMPLETE/etc.)
-    delegate.collect -> wait for and return the child's TaskResult
-    delegate.steer   -> queue bounded guidance for a live child
-    delegate.cancel  -> cancel the child
-"""
+"""``delegate`` capability: spawn/status/collect/steer/cancel child Tasks."""
 
 from __future__ import annotations
 from athena.capabilities.operations import native_descriptor
 
 
 from athena.protocol.capabilities import (
-    CapabilityOrigin,
-    CapabilityRequest,
-    CapabilityResult,
-    CapabilityResultStatus,
-    EffectClass,
+    CapabilityOrigin, CapabilityRequest, CapabilityResult,
+    CapabilityResultStatus, EffectClass, ResourceClass,
 )
 from athena.protocol.ids import new_id
 from athena.protocol.tasks import ContextRef, TaskStatus
@@ -101,6 +86,7 @@ class DelegateCapability:
         effects=frozenset(
             {EffectClass.READ_LOCAL, EffectClass.WRITE_LOCAL, EffectClass.SPAWN_PROCESS}
         ),
+        resources=frozenset({ResourceClass.STATE}),
         tags=frozenset({"delegate", "parallel", "child", "specialist"}),
         origin=CapabilityOrigin.NATIVE,
     )

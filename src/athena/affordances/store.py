@@ -23,25 +23,9 @@ class GeneratedCapabilityStore:
         self._ready = False
 
     async def _ensure(self) -> None:
+        """Schema is owned by the canonical state migration system."""
         if self._ready:
             return
-        await self._db.execute(
-            "CREATE TABLE IF NOT EXISTS generated_capabilities ("
-            "id TEXT PRIMARY KEY, scope TEXT NOT NULL, owner TEXT NOT NULL, "
-            "project_scope TEXT, user_scope TEXT, definition TEXT NOT NULL, "
-            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
-            "enabled INTEGER NOT NULL DEFAULT 1)"
-        )
-        await self._db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_generated_scope_owner "
-            "ON generated_capabilities(scope, owner)"
-        )
-        await self._db.execute(
-            "CREATE TABLE IF NOT EXISTS generated_active_families ("
-            "scope TEXT NOT NULL, owner TEXT NOT NULL, family_id TEXT NOT NULL, "
-            "capability_id TEXT NOT NULL, revision INTEGER NOT NULL, "
-            "PRIMARY KEY(scope, owner, family_id))"
-        )
         # Backfill the normalized active-family index for databases created by
         # earlier releases. Existing duplicate rows are left untouched for
         # auditability; the newest active revision is retained by the CAS

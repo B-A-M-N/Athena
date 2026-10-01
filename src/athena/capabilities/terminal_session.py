@@ -43,7 +43,7 @@ from athena.protocol.ids import new_id
 from athena.protocol.resources import TaskResourceCloseResult
 
 try:
-    import pexpect  # type: ignore[import-untyped]
+    import pexpect
 except ImportError:  # pragma: no cover
     pexpect = None
 

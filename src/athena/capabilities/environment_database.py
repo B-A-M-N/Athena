@@ -26,6 +26,20 @@ from athena.capabilities.environment_common import _database_request_digest
 from athena.capabilities.environment_common import _external_receipt_result
 from athena.capabilities.environment_common import _database_effects
 
+def _database_identity(arguments, workspace=None) -> str:
+    """Canonical SQLite transaction identity owned by the database adapter."""
+    import hashlib
+    import os
+
+    raw_path = str(arguments.get("path") or "")
+    if workspace is not None and getattr(workspace, "root", None) and not os.path.isabs(raw_path):
+        raw_path = os.path.join(workspace.root, raw_path)
+    path = os.path.realpath(raw_path)
+    sql_digest = hashlib.sha256(
+        str(arguments.get("sql") or "").strip().encode()
+    ).hexdigest()
+    return f"sqlite:{path}:{sql_digest}"
+
 
 class DatabaseCapability:
     """SQL execution with schema introspection (SQLite built-in)."""
@@ -103,6 +117,7 @@ class DatabaseCapability:
                 reversible=True,
                 approval_floor="ask",
                 identity_fields=("path", "sql"),
+                identity_resolver=_database_identity,
             ),
         },
         origin=CapabilityOrigin.NATIVE,

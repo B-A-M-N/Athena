@@ -91,7 +91,7 @@ class StaticValidationPhase:
                 "source",
                 failed or "generated source failed static validation",
             )
-        from jsonschema.exceptions import SchemaError  # type: ignore[import-untyped]
+        from jsonschema.exceptions import SchemaError
 
         from athena.schema import compile_validator
 

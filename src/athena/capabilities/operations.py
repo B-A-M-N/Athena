@@ -208,7 +208,7 @@ OPERATION_EFFECTS: dict[str, dict[str, frozenset[EffectClass]]] = {
         "status": frozenset({EffectClass.READ_LOCAL}),
         "collect": frozenset({EffectClass.READ_LOCAL}),
         "steer": frozenset({EffectClass.WRITE_LOCAL}),
-        "cancel": frozenset({EffectClass.SPAWN_PROCESS}),
+        "cancel": frozenset({EffectClass.WRITE_LOCAL}),
     },
     "delegate.external": {
         "list": frozenset({EffectClass.READ_LOCAL}),

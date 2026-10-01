@@ -28,50 +28,7 @@ class ContinuationStore:
         self._ensured = False
 
     async def ensure_table(self) -> None:
-        if self._ensured:
-            return
-        await self._db.execute(
-            "CREATE TABLE IF NOT EXISTS continuations("
-            "id TEXT PRIMARY KEY, "
-            "task_id TEXT, "
-            "call_id TEXT, "
-            "capability_id TEXT, "
-            "canonical_arguments TEXT, "
-            "schema_hash TEXT, "
-            "effects TEXT, "
-            "workspace_id TEXT, "
-            "approval_id TEXT, "
-            "provider_profile_id TEXT, "
-            "model_id TEXT, "
-            "repair_policy_version TEXT, "
-            "model_turn INTEGER, "
-            "policy_context TEXT, "
-            "created_at TEXT NOT NULL, "
-            "resolved_at TEXT, "
-            "decision TEXT, "
-            "claimed_at TEXT, "
-            "consumed_at TEXT)"
-        )
-        # Existing databases need the same durable continuation contract.
-        for column, definition in (
-            ("approval_id", "TEXT"),
-            ("provider_profile_id", "TEXT"),
-            ("model_id", "TEXT"),
-            ("repair_policy_version", "TEXT"),
-            ("model_turn", "INTEGER"),
-            ("policy_context", "TEXT"),
-            ("decision", "TEXT"),
-            ("claimed_at", "TEXT"),
-            ("consumed_at", "TEXT"),
-        ):
-            try:
-                await self._db.execute(
-                    f"ALTER TABLE continuations ADD COLUMN {column} {definition}"
-                )
-            except Exception:
-                # The column already exists on normal startup. Other schema
-                # failures are surfaced by the original CREATE/next operation.
-                pass
+        """Schema is owned by the canonical state migration system (item 7)."""
         self._ensured = True
 
     async def record(

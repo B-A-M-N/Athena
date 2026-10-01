@@ -13,6 +13,7 @@ from athena.protocol.capabilities import (
     CapabilityResult,
     CapabilityResultStatus,
     EffectClass,
+    ResourceClass,
 )
 
 
@@ -134,7 +135,32 @@ class FusionCapability:
                 "invariants": {
                     "type": "array",
                     "maxItems": 100,
-                    "items": {"type": "object", "additionalProperties": True},
+                    "items": {
+                        "type": "object",
+                        "required": ["description"],
+                        "properties": {
+                            "id": {"type": "string", "maxLength": 128},
+                            "description": {"type": "string", "minLength": 1, "maxLength": 2000},
+                            "required": {"type": "boolean"},
+                            "verification": {
+                                "type": "object",
+                                "required": ["type"],
+                                "properties": {
+                                    "type": {
+                                        "type": "string",
+                                        "enum": ["command", "file", "artifact_predicate",
+                                                 "capability_check", "model_judgment", "manual"],
+                                    },
+                                    "command": {"type": "string", "maxLength": 10000},
+                                    "path": {"type": "string", "maxLength": 2048},
+                                    "predicate": {"type": "string", "maxLength": 10000},
+                                    "capability": {"type": "string", "maxLength": 128},
+                                },
+                                "additionalProperties": False,
+                            },
+                        },
+                        "additionalProperties": False,
+                    },
                 },
                 "profile": {"type": "string", "maxLength": 128},
                 "auto_fork_on_failure": {"type": "boolean"},
@@ -186,6 +212,7 @@ class FusionCapability:
                 EffectClass.SPAWN_PROCESS,
             }
         ),
+        resources=frozenset({ResourceClass.STATE}),
         origin=CapabilityOrigin.NATIVE,
     )
 
@@ -278,16 +305,7 @@ class FusionCapability:
                 if branch is None:
                     return _result(request, ok=False, error="branch not found")
                 outcome = await orchestrator.synthesize_from_branch(
-                    self._service._registry,
-                    name=str(args.get("name") or ""),
-                    description=str(args.get("description") or ""),
-                    code=str(args.get("code") or ""),
-                    input_schema=dict(args.get("input_schema") or {}),
-                    effects=set(args.get("effects") or set()),
-                    task_id=task_id,
-                    validation_cases=[dict(item) for item in args.get("validation_cases") or ()],
-                    branch_id=branch.id,
-                    workspace=branch.shadow_workspace,
+                    _build_synthesis_request(branch, task_id)
                 )
                 return _result(
                     request,
@@ -405,14 +423,59 @@ def _owned_branch(orchestrator: Any, branch_id: str, task_id: str) -> Any | None
 def _checkpoint_owned_by_task(checkpoint: Any, task_id: str) -> bool:
     """Keep checkpoint inspection/release inside the creating task scope.
 
-    Older checkpoint adapters and small test doubles may omit ``task_id``;
-    those are accepted for compatibility. Durable manifests always include
-    it, so a real checkpoint cannot be used to probe another task's snapshot.
+    Production inspection/release fail closed when ownership is absent
+    (audit item 13): a checkpoint without ``task_id`` is never inferred as
+    owned by the current task, and no environment switch widens that
+    boundary.
     """
     if not isinstance(checkpoint, dict):
         return False
     owner = checkpoint.get("task_id")
-    return owner is None or str(owner) == task_id
+    if owner is None:
+        # Ownerless checkpoints are never operator-reachable through an
+        # environment switch; legacy/test adapters inject ownership explicitly.
+        return False
+    return str(owner) == task_id
+
+
+def _build_synthesis_request(branch: Any, task_id: str):
+    """Build the canonical branch evidence bundle for synthesis."""
+    from athena.protocol.fusion import SynthesisFromBranchRequest, TraceBundle
+
+    certificate = branch.verification_certificate.to_record() if hasattr(branch, "verification_certificate") else {}
+    mutations = tuple(dict(m) for m in getattr(branch, "mutations", ()) or ())
+    verification = tuple(dict(v) for v in getattr(branch, "verification", ()) or ())
+    affected = tuple(sorted({
+        str(m.get("path") or m.get("resource") or "")
+        for m in mutations if m.get("path") or m.get("resource")
+    }))
+    workspace_fp = str(getattr(branch, "base_manifest", None) or certificate.get("candidate_fingerprint") or "")
+    proposal = tuple(
+        dict(s) for s in (getattr(branch, "proposal", None) or ())
+        if isinstance(s, dict) and s.get("capability_id")
+    )
+    trace = TraceBundle(
+        branch_id=str(branch.id),
+        task_id=str(task_id),
+        capability_calls=proposal,
+        mutations=mutations,
+        affected_resources=affected,
+        verification_receipts=verification,
+        verification_certificate_digest=str(certificate.get("certificate_hash") or ""),
+        workspace_fingerprint=workspace_fp,
+        environment_fingerprint=str(certificate.get("environment_fingerprint") or ""),
+    )
+    return SynthesisFromBranchRequest(
+        branch_id=branch.id,
+        task_id=task_id,
+        mutations=mutations,
+        verification=verification,
+        verification_certificate=certificate,
+        affected_resources=affected,
+        workspace_fingerprint=workspace_fp or None,
+        environment_fingerprint=str(certificate.get("environment_fingerprint")) or None,
+        trace=trace,
+    )
 
 
 def _result(

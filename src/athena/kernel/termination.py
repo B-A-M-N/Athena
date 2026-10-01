@@ -15,13 +15,13 @@ from typing import Any, Callable, Protocol, Sequence
 from athena.protocol.messages import (
     CapabilityCallBlock,
     ContentBlock,
-    TextBlock,
 )
 from athena.evidence import WorkEvidence, result_qualifies_as_work_evidence
 from athena.protocol.models import ModelResponse
 from athena.protocol.tasks import Criterion, TaskSpec, TaskStatus
 from athena.protocol.tasks import MutationMode
 from athena.protocol.termination import TerminationDecision
+from athena.kernel.response_summary import response_summary
 from athena.strategy import (
     EXECUTION,
     EXTERNAL_ACTION,
@@ -51,6 +51,12 @@ def work_evidence_satisfies(
 ) -> bool:
     if completion_mode != OBSERVABLE_WORK_REQUIRED:
         return True
+    # Typed obligation from the execution plan is the canonical source (item 9);
+    # the objective-text classifier below is a compatibility fallback.
+    plan = getattr(task, "execution_plan", None)
+    obligation = getattr(plan, "evidence_obligation", None) if plan is not None else None
+    if obligation is not None:
+        return obligation.satisfied_by(evidence)
     expected = resolve_turn_intent(task.objective).kind
     if expected == MUTATION:
         return any(item.kind == MUTATION and item.mutation_ref for item in evidence)
@@ -60,8 +66,6 @@ def work_evidence_satisfies(
         return any(item.kind == EXECUTION for item in evidence)
     if expected == OBSERVATION:
         return any(item.kind in {OBSERVATION, "artifact"} for item in evidence)
-    # A compatibility caller may request the generic observable gate for a
-    # novel action; any non-control typed evidence is sufficient.
     return bool(evidence)
 
 
@@ -77,9 +81,8 @@ def _criterion_research_evidence_satisfied(
             continue
         if requirement_id in item.research_requirement_ids:
             return True
-        # A legacy single-bundle criterion has no stable requirement id. Keep
-        # that compatibility path only when there cannot be cross-criterion
-        # evidence confusion; multiple evidence criteria fail closed.
+        # Legacy single-bundle criterion has no requirement id; fail closed
+        # when multiple evidence criteria could cross-confuse.
         if total_required == 1 and not item.research_requirement_ids:
             return True
     return False
@@ -246,8 +249,18 @@ class TerminationEvaluator:
                 summary=response_summary(response),
             )
 
-        expected = resolve_turn_intent(task.objective).kind
-        state_only_objective = expected in {OBSERVATION, RESPONSE}
+        # The execution plan's obligation is the canonical source for whether
+        # verified criteria alone suffice; objective-verb classification is
+        # a legacy fallback only when no plan/obligation exists.
+        plan = getattr(task, "execution_plan", None)
+        obligation = getattr(plan, "evidence_obligation", None) if plan is not None else None
+        if obligation is not None:
+            # A causal-proof obligation means this is not a state-only
+            # objective, regardless of the English wording.
+            state_only_objective = not obligation.causal_proof_required
+        else:
+            expected = resolve_turn_intent(task.objective).kind
+            state_only_objective = expected in {OBSERVATION, RESPONSE}
         verified_criteria_sufficient = (
             bool(required_criteria) and not unresolved and state_only_objective
         )
@@ -325,6 +338,4 @@ def _should_defer_reality_verification(
     return bool(setting and _reality_owns_verification(task))
 
 
-def response_summary(response: ModelResponse) -> str:
-    parts = [b.text for b in response.blocks if isinstance(b, TextBlock) and b.text]
-    return "\n".join(parts)
+

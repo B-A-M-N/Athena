@@ -62,14 +62,56 @@ class CapabilitySearch:
                 *(capability_synonyms(part) for part in descriptor.id.casefold().split("."))
             )
             description = capability_search_tokens(descriptor.description, include_weak=explicit)
+
+            # Expanded deterministic index (item 10): operation names,
+            # input/output property names, resource classes, effects, and
+            # declared prerequisites are all searchable vocabulary.
+            schema = descriptor.input_schema or {}
+            schema_props = schema.get("properties") if isinstance(schema, dict) else None
+            property_names = capability_search_tokens(
+                list((schema_props or {}).keys()) if isinstance(schema_props, dict) else ()
+            )
+            output_schema = descriptor.output_schema or {}
+            output_props = output_schema.get("properties") if isinstance(output_schema, dict) else None
+            output_property_names = capability_search_tokens(
+                list((output_props or {}).keys()) if isinstance(output_props, dict) else ()
+            )
+            operation_names = capability_search_tokens(
+                list(schema_props.get("operation", {}).get("enum", []) or [])
+                if isinstance(schema_props, dict) and isinstance(schema_props.get("operation"), dict)
+                else []
+            )
+            resource_tokens = capability_search_tokens(
+                [resource.value for resource in descriptor.resolve_resources()]
+            )
+            effect_tokens = capability_search_tokens([effect.value for effect in descriptor.effects])
+            # Generated-capability proven inputs and prerequisite names are
+            # searchable vocabulary (audit item 13).
+            required_cap_tokens = capability_search_tokens(
+                tuple(getattr(record, "required_capabilities", ()) or ())
+            )
+            representative_tokens = capability_search_tokens(
+                tuple(
+                    str(value)
+                    for value in (getattr(record, "proof_record", None) or {})
+                    .get("representative_inputs", ())
+                ) if record is not None else ()
+            )
+            structural_index = (
+                property_names | output_property_names | operation_names
+                | resource_tokens | effect_tokens | required_cap_tokens
+                | representative_tokens
+            )
+
             identity_hits = terms & (capability_id | record_name)
             tag_hits = terms & descriptor_tags
             alias_hits = terms & aliases
             description_hits = terms & (description | record_terms)
+            structural_hits = terms & structural_index
             # Descriptor prose is a weak signal under automatic disclosure:
             # it can supplement a strong identity/tag/synonym hit, or stand
             # alone only when two meaningful words agree.
-            strong_hits = identity_hits | tag_hits | alias_hits
+            strong_hits = identity_hits | tag_hits | alias_hits | structural_hits
             if explicit:
                 if not (strong_hits or description_hits):
                     continue
@@ -88,6 +130,7 @@ class CapabilitySearch:
                 len(identity_hits) * 12
                 + len(tag_hits) * 10
                 + len(alias_hits) * 8
+                + len(structural_hits) * 4
                 + len(description_hits) * 2
                 + len(partial_hits)
             )

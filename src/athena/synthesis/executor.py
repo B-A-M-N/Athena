@@ -19,6 +19,7 @@ from athena.protocol.capabilities import (
     CapabilityResultStatus,
     EffectClass,
 )
+from athena.protocol.reality_semantics import RealitySemantics
 from athena.schema import validate_schema
 from athena.synthesis.models import SyntheticCapability
 
@@ -48,6 +49,10 @@ class GeneratedExecutor:
         self.child = child
         self.proof_sink = proof_sink
         self.candidate_sink = candidate_sink
+        # Effective RealitySemantics is host-derived from the sandboxed
+        # execution envelope (audit item 14). Generated source never declares
+        # its own authority; arbitrary generated Python is conservatively
+        # opaque so Reality classifies it through the canonical contract.
         self.descriptor = CapabilityDescriptor(
             id=cap.id,
             description=f"[synthetic] {cap.description} "
@@ -62,6 +67,16 @@ class GeneratedExecutor:
             # dispatcher heuristic could recover their complete envelope.
             effect_resolver=lambda _arguments: frozenset(
                 EffectClass(effect) for effect in runtime_effects
+            ),
+            reality_semantics=RealitySemantics(
+                workspace_binding="project" if cap.task_id else "process",
+                opaque_execution=True,
+                reversible=False,
+                environment_mutation=bool(
+                    set(runtime_effects)
+                    & {"network_write", "external_message", "external_publish", "privileged"}
+                ),
+                verification_floor="standard",
             ),
             origin=CapabilityOrigin.PROJECT if cap.task_id is None else CapabilityOrigin.GENERATED,
             version="0",

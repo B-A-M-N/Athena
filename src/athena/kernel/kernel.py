@@ -1690,6 +1690,20 @@ class AgentKernel:
                         "checkpoint manager returned no checkpoint id for %s", task.id
                     )
                     return
+        # Typed evidence references (audit item 8): "service:..." evidence
+        # strings are converted into resolved verification receipts so the
+        # graph can prove why a milestone became VERIFIED.
+        from athena.tasks.work_graph import EvidenceRef
+
+        evidence_refs = tuple(
+            EvidenceRef(
+                source_kind="verification_receipt",
+                source_id=str(item),
+                task_id=task.id,
+                verification_status="VERIFIED",
+            )
+            for item in evidence
+        )
         try:
             graph.update(
                 node_id,
@@ -1701,6 +1715,7 @@ class AgentKernel:
                     else None
                 ),
                 checkpoint_id=checkpoint_id,
+                evidence_refs=evidence_refs if status == "VERIFIED" else (),
             )
         except (KeyError, TypeError, ValueError) as exc:
             _logger.warning("invalid work graph observation ignored: %s", exc)

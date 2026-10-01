@@ -50,6 +50,7 @@ from athena.fusion.ports import FusionPorts
 from athena.fusion.selection import CandidateSelectionStore
 from athena.causal.fork import TaskForker
 from athena.protocol.failure import RecoveryDiagnostic
+from athena.protocol.fusion import SynthesisFromBranchRequest
 
 __all__ = ["ExperimentResult", "FusionOrchestrator"]
 
@@ -200,12 +201,11 @@ class FusionOrchestrator:
         )
         self._branch_synthesis = BranchSynthesisMechanism(
             shadow=self.shadow,
-            synthesis=self._synthesis,
             dispatcher=self._dispatcher,
             fabric=self._fabric,
             verification_environment=self._verification_environment,
             verification_environment_resolver=self._verification_environment_resolver,
-            synthesis_ref=self._synthesis_ref,
+            workflow_store=self._workflow_store,
         )
         self._invariant_probes = InvariantProbeMechanism(
             dispatcher=self._dispatcher,
@@ -637,31 +637,10 @@ class FusionOrchestrator:
 
     async def synthesize_from_branch(
         self,
-        registry,
-        *,
-        name: str,
-        description: str,
-        code: str,
-        input_schema: dict,
-        effects: set,
-        task_id: str | None,
-        validation_cases: list[dict],
-        branch_id: str | None = None,
-        workspace: Any | None = None,
+        request: SynthesisFromBranchRequest,
     ) -> dict:
-        """Delegate branch-bound synthesis to the explicit admission mechanism."""
-        return await self._branch_synthesis.run(
-            registry,
-            name=name,
-            description=description,
-            code=code,
-            input_schema=input_schema,
-            effects=effects,
-            task_id=task_id,
-            validation_cases=validation_cases,
-            branch_id=branch_id,
-            workspace=workspace,
-        )
+        """Route a branch evidence bundle through the synthesis authority."""
+        return await self._branch_synthesis.run(request)
 
     # ------------------------------------------------------------------
     # Internals

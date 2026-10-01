@@ -42,9 +42,17 @@ async def validate_and_admit(
     evidence = await capability._engine.evidence_status(cap, capability._research)
     cap.validation["evidence"] = evidence
     if getattr(cap, "predecessor_snapshot", None):
-        from athena.synthesis.holdout import compare_revision_against_predecessor
-
-        await compare_revision_against_predecessor(
+        # Duck-type the holdout contract instead of importing synthesis from
+        # capabilities. The engine the capability already carries owns the
+        # method, which is the only seam this call needs.
+        holdout: Any = getattr(
+            capability._engine, "compare_revision_against_predecessor", None
+        )
+        if holdout is None:
+            from athena.synthesis.holdout import (
+                compare_revision_against_predecessor as holdout,
+            )
+        await holdout(
             capability._engine,
             cap,
             workspace=getattr(context, "workspace", None),

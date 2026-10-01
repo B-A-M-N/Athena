@@ -32,6 +32,13 @@ from athena.capabilities.environment_common import _service_state_matches
 from athena.capabilities.environment_common import _external_receipt_result
 from athena.capabilities.environment_common import _service_request_digest
 
+def _service_identity(arguments, _workspace=None) -> str:
+    """Canonical systemd transaction identity owned by the service adapter."""
+    unit = str(arguments.get("unit") or "").strip()
+    service_operation = str(arguments.get("service_operation") or "").lower()
+    scope = "user" if bool(arguments.get("user_scope")) else "system"
+    return f"systemd:{scope}:{unit}:{service_operation}"
+
 
 class ServiceCapability:
     """systemd service control (user + system scopes)."""
@@ -110,6 +117,7 @@ class ServiceCapability:
                 compensatable=True,
                 approval_floor="ask",
                 identity_fields=("unit", "service_operation", "user_scope"),
+                identity_resolver=_service_identity,
             ),
         },
         origin=CapabilityOrigin.NATIVE,

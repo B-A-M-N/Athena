@@ -173,3 +173,71 @@ async def test_fusion_releases_only_task_owned_checkpoint():
     assert '"released": true' in own.output
     assert foreign.status is CapabilityResultStatus.FAILED
     assert foreign.error == "checkpoint not found"
+
+
+def _validate_schema(args: dict, schema: dict) -> list[str]:
+    """Minimal JSON Schema subset validator for additionalProperties=False."""
+    errors = []
+    if schema.get("type") != "object":
+        return errors
+    props = schema.get("properties") or {}
+    for key in args:
+        if key not in props and schema.get("additionalProperties") is False:
+            errors.append(f"additional property {key!r} not permitted")
+    for key, value in args.items():
+        prop = props.get(key)
+        if prop is None:
+            continue
+        if "enum" in prop and value not in prop["enum"]:
+            errors.append(f"{key!r} must be one of {prop['enum']}")
+        if prop.get("type") == "string" and not isinstance(value, str):
+            errors.append(f"{key!r} must be a string")
+        if prop.get("type") == "object" and not isinstance(value, dict):
+            errors.append(f"{key!r} must be an object")
+        if prop.get("type") == "array" and not isinstance(value, list):
+            errors.append(f"{key!r} must be an array")
+    return errors
+
+
+async def test_model_valid_fusion_schema_covers_every_advertised_operation():
+    """Every operation advertised in the fusion schema is invocable with
+    schema-valid arguments, and no operation requires a blocked property."""
+    descriptor = FusionCapability.descriptor
+    schema = descriptor.input_schema
+    operations = schema["properties"]["operation"]["enum"]
+    assert operations, "descriptor must advertise operations"
+
+    minimal_args_by_operation = {
+        "run": {"proposal": [{"capability_id": "fs", "arguments": {}}]},
+        "compare": {"proposals": [
+            [{"capability_id": "fs", "arguments": {}}],
+            [{"capability_id": "fs", "arguments": {}}],
+        ]},
+        "status": {"branch_id": "b"},
+        "discard": {"branch_id": "b", "reason": "test"},
+        "fork": {"after_event_sequence": 0},
+        "checkpoint": {},
+        "inspect_checkpoint": {"checkpoint_id": "c"},
+        "release_checkpoint": {"checkpoint_id": "c"},
+        "synthesize": {"branch_id": "b"},
+    }
+    for operation in operations:
+        args = {"operation": operation, **minimal_args_by_operation.get(operation, {})}
+        errors = _validate_schema(args, schema)
+        assert not errors, f"operation {operation!r}: schema-invalid minimal args: {errors}"
+
+    # oneOf constraints: each operation must match at least one branch
+    one_of = schema.get("oneOf") or []
+    assert one_of, "fusion schema must constrain operations via oneOf"
+    for operation in operations:
+        args = {"operation": operation, **minimal_args_by_operation.get(operation, {})}
+        matched = False
+        for branch in one_of:
+            branch_props = branch.get("properties") or {}
+            op_prop = branch_props.get("operation") or {}
+            if op_prop.get("const") == operation or operation in (op_prop.get("enum") or []):
+                required = branch.get("required") or []
+                if all(key in args for key in required):
+                    matched = True
+                    break
+        assert matched, f"operation {operation!r} does not satisfy any oneOf branch"

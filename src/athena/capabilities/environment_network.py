@@ -4,6 +4,7 @@ http, tcp_connect, dns, listeners, connections, ping. Read-only effects."""
 
 from athena.capabilities import environment as _facade
 from athena.capabilities.operations import native_descriptor
+from athena.protocol import identity
 from athena.protocol.capabilities import CapabilityOrigin
 from athena.protocol.capabilities import CapabilityRequest
 from athena.protocol.capabilities import CapabilityResult
@@ -165,6 +166,7 @@ class NetworkCapability:
                 compensatable=True,
                 approval_floor="ask",
                 identity_fields=("url", "method"),
+                identity_resolver=lambda args, _workspace: identity.canonical_http_identity(args),
             ),
         },
         origin=CapabilityOrigin.NATIVE,

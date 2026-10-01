@@ -679,6 +679,11 @@ class CapabilityDispatcher:
             if "resolved_effects" not in (result.metadata or {}):
                 receipt_meta = dict(result.metadata or {})
                 receipt_meta["resolved_effects"] = sorted(effect.value for effect in effects)
+                resource_keys = DispatchOrdering(self).resource_keys_for(
+                    request, routed_workspace, tuple(effects), executor=executor,
+                )
+                if resource_keys:
+                    receipt_meta["resolved_resource_ids"] = list(resource_keys)
                 if execution_backend := getattr(routed_workspace, "execution_backend", None):
                     receipt_meta["execution_backend"] = execution_backend
                 if route is not None and route.disposition is not None:

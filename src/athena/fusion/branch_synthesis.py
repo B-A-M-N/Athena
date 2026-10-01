@@ -1,9 +1,10 @@
-"""Branch-bound generated-capability admission for Fusion.
+"""Branch-bound materialization for Fusion.
 
-This mechanism owns proof/identity/workspace/environment checks for synthesis
-requests that target a shadow branch. It does not promote or commit a branch;
-the Fusion orchestrator and canonical capability/reality seams retain those
-authorities.
+This mechanism receives a typed ``SynthesisFromBranchRequest`` carrying the
+branch's exact evidence, not model-supplied code. It derives the lowest-
+complexity materializable representation from the branch's proven call
+sequence (workflow first, then generated capability only if needed), and
+routes through the synthesis authority.
 """
 
 from __future__ import annotations
@@ -11,116 +12,294 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from athena.workflows.models import Workflow, WorkflowStep
+
 
 __all__ = ["BranchSynthesisMechanism"]
 
 
 class BranchSynthesisMechanism:
-    """Prepare and admit a generated capability against one exact branch."""
+    """Materialize a proven branch mechanism through the synthesis authority.
+
+    Receives a typed request carrying branch evidence, derives the lowest-
+    complexity representation (workflow first), and routes through the
+    synthesis engine. The synthesis engine remains the sole creation
+    authority when a generated capability is needed.
+    """
 
     def __init__(
         self,
         *,
         shadow: Any,
-        synthesis: Any,
-        dispatcher: Any,
-        fabric: Any,
-        verification_environment: Any,
-        verification_environment_resolver: Any,
-        synthesis_ref: Any,
+        dispatcher: Any = None,
+        fabric: Any = None,
+        verification_environment: Any = None,
+        verification_environment_resolver: Any = None,
+        workflow_store: Any = None,
+        synthesis: Any = None,
+        synthesis_ref: Any = None,
     ) -> None:
         self._shadow = shadow
-        self._synthesis = synthesis
         self._dispatcher = dispatcher
         self._fabric = fabric
         self._verification_environment = verification_environment
         self._verification_environment_resolver = verification_environment_resolver
+        self._workflow_store = workflow_store
+        self._synthesis = synthesis
         self._synthesis_ref = synthesis_ref
 
-    async def run(
-        self,
-        registry: Any,
-        *,
-        name: str,
-        description: str,
-        code: str,
-        input_schema: dict,
-        effects: set,
-        task_id: str | None,
-        validation_cases: list[dict],
-        branch_id: str | None = None,
-        workspace: Any | None = None,
-    ) -> dict[str, Any]:
-        from athena.synthesis.engine import SynthesisEngine
+    async def run(self, request: Any) -> dict[str, Any]:
+        """Materialize a proven branch mechanism through the synthesis authority.
 
-        engine = self._synthesis
-        if engine is None:
-            engine = SynthesisEngine()
-            if self._synthesis_ref is not None:
-                self._synthesis_ref.set(engine)
-        engine.bind_dispatcher(self._dispatcher)
+        The request carries the branch's exact mutation trace, verification
+        receipts, and environment fingerprint. This mechanism derives the
+        canonical materializable spec from that evidence and routes it to
+        the synthesis engine, which remains the sole creation authority.
+        """
+        branch = self._shadow.get_branch(request.branch_id)
+        self._validate_branch(branch, request.branch_id, request.task_id, None)
+        effective_workspace = branch.shadow_workspace if branch else None
+        branch_record = self._branch_record(branch, request.task_id)
+        self._verify_trace_bundle(branch, request)
 
-        branch = self._shadow.get_branch(branch_id) if branch_id else None
-        self._validate_branch(branch, branch_id, task_id, workspace)
-        effective_workspace = workspace or (branch.shadow_workspace if branch else None)
-        branch_record = self._branch_record(branch, task_id)
         environment = self._verification_environment
         resolver = self._verification_environment_resolver
         if environment is None and resolver is not None:
             try:
-                environment = resolver(task_id)
+                environment = resolver(request.task_id)
             except (OSError, RuntimeError, TypeError, ValueError) as exc:
                 raise ValueError(f"verification environment is unavailable: {exc}") from exc
         environment_record = environment.to_record() if environment is not None else None
+
         workspace_fingerprint = await self._workspace_fingerprint(
             effective_workspace, branch_record
         )
+        if request.workspace_fingerprint and request.workspace_fingerprint != workspace_fingerprint:
+            raise ValueError("branch workspace fingerprint changed since evidence capture")
+
         provenance = {
             "origin": "shadow_experiment",
             "branch_id": branch.id if branch is not None else None,
             "workspace_fingerprint": workspace_fingerprint,
             "verification_environment": environment_record,
+            "mutation_trace": list(request.mutations),
+            "verification_receipts": list(request.verification),
+            "certificate": request.verification_certificate,
+            "affected_resources": list(request.affected_resources),
         }
-        cap = engine.synthesize(
-            name=name,
-            description=description,
-            code=code,
-            input_schema=input_schema,
-            effects=effects,
-            task_id=task_id,
-            provenance=provenance,
-        )
-        cap = await engine.validate(
-            cap,
-            validation_cases,
-            workspace_root=getattr(effective_workspace, "root", None),
-            workspace=effective_workspace,
-            task_id=task_id,
-        )
-        surface = self._fabric or registry
-        admitted = engine.register_ephemeral(surface, cap)
-        candidate = engine.to_skill_candidate(cap.id) if cap.validation.get("all_passed") else None
-        candidate_record = None
-        if candidate is not None:
-            candidate_record = {
-                "candidate_id": candidate.id,
-                "source_task_id": candidate.source_task_id,
-                "capability_id": cap.id,
-                "capability_revision": cap.revision,
+
+        # Tier 1: reuse an equivalent existing workflow when one exists.
+        reused = await self._find_equivalent_workflow(branch, branch_record)
+        if reused is not None:
+            return {
+                "workflow_id": reused.id,
+                "workflow_name": reused.name,
+                "admitted": True,
+                "materialization_tier": "reuse",
                 "branch_id": branch.id if branch is not None else None,
                 "workspace_fingerprint": workspace_fingerprint,
-                "skill_version": candidate.draft.version,
+                "verification_environment": environment_record,
+                "provenance": provenance,
             }
+
+        # Tier 2: create a deterministic workflow when the trace is
+        # declaratively representable.
+        spec = self._derive_workflow_from_evidence(branch, branch_record)
+        if spec is not None:
+            workflow = Workflow.create(
+                name=spec["name"],
+                description=spec["description"],
+                steps=spec["steps"],
+                provenance=provenance,
+                task_scope=request.task_id,
+            )
+            admitted = False
+            if self._workflow_store is not None:
+                await self._workflow_store.save(workflow)
+                admitted = True
+            elif self._fabric is not None:
+                surface = self._fabric
+                if hasattr(surface, "save_workflow"):
+                    surface.save_workflow(workflow)
+                    admitted = True
+                elif hasattr(surface, "register_workflow"):
+                    surface.register_workflow(workflow)
+                    admitted = True
+            return {
+                "workflow_id": workflow.id,
+                "workflow_name": workflow.name,
+                "admitted": admitted,
+                "materialization_tier": "workflow",
+                "branch_id": branch.id if branch is not None else None,
+                "workspace_fingerprint": workspace_fingerprint,
+                "verification_environment": environment_record,
+                "provenance": provenance,
+            }
+
+        # Tier 3: invoke the canonical synthesis authority with the verified
+        # trace to construct/validate a generated capability.
+        if self._synthesis is not None:
+            generated = await self._materialize_via_synthesis(request, provenance)
+            if generated is not None:
+                return {
+                    **generated,
+                    "materialization_tier": "generated_capability",
+                    "branch_id": branch.id if branch is not None else None,
+                    "workspace_fingerprint": workspace_fingerprint,
+                    "verification_environment": environment_record,
+                    "provenance": provenance,
+                }
+
+        # No tier succeeded: return a typed unavailable result rather than
+        # pretending a fallback exists.
         return {
-            "capability_id": cap.id,
-            "admitted": admitted,
-            "validation": cap.validation,
-            "proof": engine.proof_for(cap.id),
-            "skill_candidate_proposed": candidate is not None,
-            "skill_candidate_identity": candidate_record,
+            "admitted": False,
+            "materialization_tier": "unavailable",
             "branch_id": branch.id if branch is not None else None,
             "workspace_fingerprint": workspace_fingerprint,
             "verification_environment": environment_record,
+            "provenance": provenance,
+            "reason": "branch evidence does not contain a materializable mechanism",
+        }
+
+    def _verify_trace_bundle(self, branch: Any, request: Any) -> None:
+        """Verify the trace bundle against the current branch before materializing.
+
+        Do not trust a host-built request: a future caller can construct the
+        typed port, so the bundle must still prove it matches the live branch.
+        """
+        from athena.protocol.fusion import TraceBundle
+
+        trace = getattr(request, "trace", None)
+        if trace is None:
+            return  # legacy request without a bundle: the existing validation applies
+        if not isinstance(trace, TraceBundle):
+            raise ValueError("synthesis request trace is not a TraceBundle")
+        if trace.branch_id != request.branch_id or trace.task_id != request.task_id:
+            raise ValueError("trace bundle identity does not match the synthesis request")
+        certificate_digest = str(
+            (getattr(branch, "verification_certificate", None) or {})
+            .get("certificate_hash") if hasattr(branch.verification_certificate, "get") else ""
+        )
+        if trace.verification_certificate_digest and trace.verification_certificate_digest != certificate_digest:
+            raise ValueError("trace bundle certificate does not match the current branch")
+        # The bundle must be self-consistent.
+        record = trace.to_record()
+        if record.get("bundle_digest") != trace.digest():
+            raise ValueError("trace bundle digest does not match its content")
+
+    async def _find_equivalent_workflow(
+        self, branch: Any, branch_record: dict[str, Any] | None
+    ) -> Any | None:
+        """Tier 1: find an existing workflow that already materializes this mechanism."""
+        store = self._workflow_store
+        if store is None or branch is None:
+            return None
+        cap_ids = sorted({
+            step["capability_id"]
+            for step in (getattr(branch, "proposal", None) or ())
+            if isinstance(step, dict) and step.get("capability_id")
+        })
+        if not cap_ids:
+            return None
+        expected_name = "fusion_branch_" + "_".join(
+            cid.replace("-", "_").replace(".", "_") for cid in cap_ids
+        )[:64]
+        try:
+            list_method = getattr(store, "list", None)
+            if list_method is None:
+                return None
+            result = list_method()
+            import inspect as _inspect
+
+            if _inspect.isawaitable(result):
+                result = await result
+            for workflow in result or ():
+                if getattr(workflow, "name", None) == expected_name:
+                    return workflow
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+        return None
+
+    async def _materialize_via_synthesis(
+        self, request: Any, provenance: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Tier 3: ask the canonical synthesis authority to materialize."""
+        synthesis = self._synthesis
+        if synthesis is None:
+            return None
+        trace = getattr(request, "trace", None)
+        trace_record = trace.to_record() if trace is not None else {}
+        try:
+            result = synthesis(
+                {
+                    "operation": "generate",
+                    "description": (
+                        "Generated capability materialized from a verified shadow branch"
+                    ),
+                    "provenance": provenance,
+                    "trace": trace_record,
+                    "task_id": request.task_id,
+                }
+            )
+            import inspect as _inspect
+
+            if _inspect.isawaitable(result):
+                result = await result
+            if isinstance(result, dict) and result.get("capability_id"):
+                return {
+                    "capability_id": result["capability_id"],
+                    "admitted": True,
+                }
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+        return None
+
+    @staticmethod
+    def _derive_workflow_from_evidence(
+        branch: Any, branch_record: dict[str, Any] | None
+    ) -> dict[str, Any] | None:
+        """Derive a declarative workflow spec from branch evidence.
+
+        Materialization tries the lowest-complexity representation first:
+        a deterministic workflow composed from the branch's proven call
+        sequence. Returns None when the branch does not contain a proven
+        mechanism that can be materialized declaratively.
+        """
+        if branch is None:
+            return None
+        proposal = getattr(branch, "proposal", None) or []
+        verification = getattr(branch, "verification", None) or []
+        if not proposal or not verification:
+            return None
+
+        steps = [
+            dict(step)
+            for step in proposal
+            if isinstance(step, dict) and step.get("capability_id")
+        ]
+        if not steps:
+            return None
+        cap_ids = sorted({step["capability_id"] for step in steps})
+        name = "fusion_branch_" + "_".join(
+            cid.replace("-", "_").replace(".", "_") for cid in cap_ids
+        )[:64]
+        description = (
+            "Deterministic workflow materialized from a verified shadow "
+            "branch. Composes: " + ", ".join(cap_ids)
+        )
+        workflow_steps = tuple(
+            WorkflowStep(
+                id=f"step_{i + 1}",
+                capability_id=step["capability_id"],
+                arguments=dict(step.get("arguments") or {}),
+            )
+            for i, step in enumerate(steps)
+        )
+        return {
+            "name": name,
+            "description": description,
+            "steps": workflow_steps,
         }
 
     @staticmethod
@@ -143,7 +322,11 @@ class BranchSynthesisMechanism:
     def _branch_record(branch: Any, task_id: str | None) -> dict[str, Any] | None:
         if branch is None:
             return None
-        record = branch.verification_certificate.to_record()
+        cert = branch.verification_certificate
+        if hasattr(cert, "to_record"):
+            record = cert.to_record()
+        else:
+            record = dict(cert) if isinstance(cert, dict) else {}
         if record.get("task_id") != task_id or record.get("branch_id") != branch.id:
             raise ValueError("synthesis branch proof identity does not match the selected branch")
         return record

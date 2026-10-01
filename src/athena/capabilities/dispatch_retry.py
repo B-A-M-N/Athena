@@ -22,7 +22,17 @@ async def invoke_with_retry(
 ):
     """Retry only classified, known-outcome read-only failures."""
     descriptor = getattr(executor, "descriptor", None)
-    policy = descriptor.resolve_retry_policy() if descriptor is not None else RetryPolicy.NEVER
+    resolved_effects = None
+    if descriptor is not None:
+        try:
+            resolved_effects = descriptor.resolve_effects(request.arguments or {})
+        except (TypeError, ValueError):
+            resolved_effects = None
+        policy = descriptor.resolve_retry_policy(
+            request.arguments or {}, resolved_effects=resolved_effects
+        )
+    else:
+        policy = RetryPolicy.NEVER
     max_attempts = 2 if policy is RetryPolicy.READ_ONLY else 1
     attempts: list[dict[str, Any]] = []
     for attempt in range(1, max_attempts + 1):

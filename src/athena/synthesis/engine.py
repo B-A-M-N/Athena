@@ -54,6 +54,7 @@ from athena.synthesis.oracle_receipts import (
 from athena.synthesis.child_runtime import ChildRuntime, _namespace_python_paths  # noqa: F401 (patch-seam re-export)
 from athena.synthesis.helpers import (  # noqa: F401 — compatibility re-exports
     _candidate_ready,
+    _check_invariants,
     _promotion_proof_error,
     _risk_tier,
     _schema_for_values,
@@ -922,51 +923,6 @@ def _check_resource_expectations(
         if violated:
             return f"forbidden resource changes: {violated}", changed
     return None, changed
-
-
-async def _check_invariants(
-    case: Mapping[str, object],
-    host: GeneratedToolHost | None,
-) -> str | None:
-    """Run postconditions through the same host boundary as the tool."""
-    raw = case.get("invariants") or ()
-    if not raw:
-        return None
-    if host is None:
-        return "invariants require a governed host context"
-    if not isinstance(raw, (list, tuple)):
-        return "invariants must be a list"
-    for index, item in enumerate(raw):
-        if not isinstance(item, Mapping):
-            return f"invariant {index} must be an object"
-        capability_id = str(
-            item.get("capability_id")
-            or item.get("capability")
-            or ("execute" if item.get("command") else "")
-        )
-        arguments = dict(item.get("arguments") or item.get("args") or {})
-        if item.get("command") is not None:
-            arguments = {
-                "language": str(item.get("language") or "shell"),
-                "code": str(item["command"]),
-                **arguments,
-            }
-        if not capability_id:
-            return f"invariant {index} has no capability_id or command"
-        try:
-            value = await host.call(capability_id, arguments)
-        except Exception as exc:  # noqa: BLE001 - fixture failure is evidence
-            return f"invariant {index} failed: {exc}"
-        expected = item.get("expect_output", _MISSING)
-        if expected is not _MISSING and value != expected:
-            return f"invariant {index} output mismatch"
-        contains = item.get("expect_output_contains")
-        if (
-            contains is not None
-            and str(contains).casefold() not in json.dumps(value, sort_keys=True).casefold()
-        ):
-            return f"invariant {index} output did not contain {contains!r}"
-    return None
 
 
 def _first_schema_indexes(schemas: list[dict]) -> list[int]:
