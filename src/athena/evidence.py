@@ -26,6 +26,8 @@ class WorkEvidence:
     research_requirement_ids: tuple[str, ...] = ()
     research_evidence_ids: tuple[str, ...] = ()
     research_gap_ids: tuple[str, ...] = ()
+    # Canonical resource identities actually touched by the call.
+    resources: tuple[str, ...] = ()
 
 
 _CONTROL_CAPABILITIES = frozenset(
@@ -142,6 +144,10 @@ def result_qualifies_as_work_evidence(
     )
     research_evidence_ids = tuple(str(item) for item in completion_record.get("evidence_ids") or ())
     research_gap_ids = tuple(str(item) for item in completion_record.get("closed_gap_ids") or ())
+    resources = tuple(
+        str(item) for item in metadata.get("resolved_resource_ids") or ()
+        if isinstance(item, str) and item
+    )
 
     capability_leaf = capability_id.rsplit(".", 1)[-1]
     # Canonical receipt path: the dispatcher has already resolved the exact
@@ -194,6 +200,7 @@ def result_qualifies_as_work_evidence(
         research_requirement_ids=research_requirement_ids,
         research_evidence_ids=research_evidence_ids,
         research_gap_ids=research_gap_ids,
+        resources=resources,
     )
     if required_kind is not None and required_kind not in {
         kind,

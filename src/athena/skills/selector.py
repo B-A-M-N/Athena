@@ -244,19 +244,55 @@ class SkillSelector:
         objective_intents = classify_intents(str(context.get("objective") or ""))
         if objective_intents & cls._incompatible_intents(skill):
             return False
+        # ``supported_intents`` is a positive ranking signal, not a hard gate
+        # (audit item 11): a skill with useful instructions still applies to a
+        # task whose objective wording does not match a fixed intent label.
+        # An explicit ``require_supported_intent: true`` opts into the gate.
         supported_intents = cls._declared_intents(skill)
-        if objective_intents and supported_intents and not (objective_intents & supported_intents):
-            return False
+        require_intent = bool(cls._applicability(skill).get("require_supported_intent"))
         if (
             cls._incompatible_intents(skill)
             and objective_intents
             and cls._incompatible_intents(skill) & objective_intents
         ):
             return False
+        if require_intent and objective_intents and supported_intents:
+            if not (objective_intents & supported_intents):
+                return False
         required = applicability.get("required_capabilities") or meta.get("required_capabilities")
         available = set(str(value) for value in (context.get("available_capabilities") or ()))
         if required and not set(str(value) for value in required).issubset(available):
             return False
+
+        # Generic applicability (audit item 11): resource classes, task
+        # properties, and normalized tags are primary applicability signals;
+        # built-in intent labels are optional ranking features only.
+        required_resources = applicability.get("required_resource_classes")
+        if required_resources:
+            available_resources = set(
+                str(value) for value in (context.get("resource_classes") or ())
+            )
+            if not set(str(value) for value in required_resources).issubset(available_resources):
+                return False
+        required_tags = applicability.get("required_tags")
+        if required_tags:
+            # ``required_tags`` describes environmental/task requirements:
+            # compare against the task's contextual tags, not the skill's
+            # own descriptive metadata (audit item 13).
+            contextual_tags = set(
+                str(value).casefold() for value in (context.get("tags") or ())
+            )
+            wanted = set(str(value).casefold() for value in required_tags)
+            if not wanted.issubset(contextual_tags):
+                return False
+        task_properties = applicability.get("task_properties")
+        if task_properties:
+            actual_properties = context.get("task_properties")
+            if not isinstance(actual_properties, Mapping):
+                return False
+            for key, expected in task_properties.items():
+                if str(actual_properties.get(key)) != str(expected):
+                    return False
         required_dependencies = applicability.get("required_dependencies") or meta.get(
             "required_dependencies"
         )

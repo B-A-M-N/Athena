@@ -13,6 +13,8 @@ import json
 from typing import Any, Mapping, TextIO
 
 from athena.presentation.ansi_scene import render_scene_lines
+from athena.presentation.code_diff import active_code_line, hunks_payload
+from athena.presentation.operation_payload import operation_payload
 from athena.presentation.layout import Rect
 from athena.presentation.projection import ProjectionState
 from athena.presentation.scene import TreeNode, build_oi_scene
@@ -177,21 +179,7 @@ def native_projection_frame(
     # remains available to explicit history views only.
     active = state.operations.get(state.active_operation_id) if state.active_operation_id else None
     code_view = scene.code_view
-    operation = None
-    if active is not None:
-        operation = {
-            "id": sanitize_terminal_text(active.id),
-            "label": sanitize_terminal_text(active.label),
-            "capability": sanitize_terminal_text(active.label),
-            "operation": sanitize_terminal_text(active.detail),
-            "target": sanitize_terminal_text(active.target),
-            "state": sanitize_terminal_text(active.state),
-            "action_kind": sanitize_terminal_text(active.action_kind),
-            "mutation_state": sanitize_terminal_text(active.mutation_state),
-            "progress": sanitize_terminal_text(active.progress),
-            "progress_value": active.progress_value,
-            "progress_determinate": active.progress_determinate,
-        }
+    operation = operation_payload(active)
     serialized_code = None
     if code_view is not None:
         serialized_code = {
@@ -199,7 +187,18 @@ def native_projection_frame(
             "language": sanitize_terminal_text(code_view.language),
             "text": sanitize_terminal_text(code_view.text),
             "lines": [sanitize_terminal_text(line) for line in code_view.lines],
+            # The string form, kept as a compatibility fallback for a native
+            # binary that predates the typed field. The renderer prefers
+            # `hunks` and reads these only when it is absent.
             "diff": [sanitize_terminal_text(line) for line in code_view.diff_hunks],
+            # The typed form: positions on both sides, so the OI can place a
+            # removal where it happened rather than inferring it from matched
+            # text. `hunks_payload` returns an empty list when the producer had
+            # no positional information, which is a meaningful answer: the
+            # renderer must not invent positions it was not given.
+            "hunks": hunks_payload(code_view.diff_hunks),
+            "start_line": code_view.visible_start + 1,
+            "active_line": active_code_line(code_view),
             "visible_start": code_view.visible_start,
             "visible_end": code_view.visible_end,
             "reveal_offset": code_view.reveal_offset,
@@ -372,6 +371,7 @@ def native_projection_frame(
             "status": sanitize_terminal_text(scene.model_request_status),
         },
         "workspace_tree": _tree_payload(scene.workspace_tree),
+        "search_results": _json_safe(scene.search_results) if scene.search_results else None,
         "runtime_tree": _tree_payload(scene.runtime_tree),
         "trace": [sanitize_terminal_text(item) for item in scene.trace],
         "stream_tail": [sanitize_terminal_text(item) for item in list(state.stream)[-8:]],

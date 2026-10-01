@@ -25,6 +25,7 @@ from athena.models.admission import (
 )
 from athena.models.inventory import EffectiveModelDescriptor
 from athena.models.ranking import ModelRanking
+from athena.models.reliability import stats_key
 from athena.protocol.errors import ModelUnavailable, ProviderUnavailable
 from athena.protocol.models import ModelInfo, ModelQualityTier, ModelRequirements
 from athena.protocol.tasks import ModelPolicy
@@ -187,15 +188,18 @@ class ModelRouter:
 
         stats = await self._historical_stats(policy.role)
         candidates = admission.eligible
+        task_class = str(getattr(requirements, "task_class", "") or "")
         history_used = any(
-            (descriptor.provider, descriptor.model, policy.role) in stats
-            for descriptor in candidates
+            (d.provider, d.model, policy.role, task_class) in stats
+            or (d.provider, d.model, policy.role, "") in stats
+            for d in candidates
         )
         best = self._ranking.choose(
             candidates,
             stats=stats,
             role=policy.role,
             routing_preference=policy.routing_preference,
+            task_class=task_class,
         )
         return ModelSelection(
             provider=best.provider,
@@ -240,7 +244,7 @@ class ModelRouter:
     async def _historical_stats(
         self,
         role: str,
-    ) -> dict[tuple[str, str, str], tuple[int, int, float]]:
+    ) -> dict[tuple, tuple[int, int, float]]:
         """Read a short rolling window of canonical provider attempt telemetry."""
         usage_source = self._usage_provider
         if usage_source is None or not hasattr(usage_source, "list_recent"):
@@ -252,7 +256,7 @@ class ModelRouter:
             rows = await usage_source.list_recent(limit=500)
         except (OSError, RuntimeError, TypeError, ValueError):
             return {}
-        stats: dict[tuple[str, str, str], tuple[int, int, float]] = {}
+        stats: dict[tuple, tuple[int, int, float]] = {}
         for row in rows or ():
             if not isinstance(row, Mapping):
                 continue
@@ -263,12 +267,6 @@ class ModelRouter:
             state = str(metadata.get("state") or "").lower()
             if state not in {"success", "failed"}:
                 continue
-            key = (
-                str(row.get("provider") or ""),
-                str(row.get("model") or ""),
-                row_role,
-            )
-            attempts, successes, latency = stats.get(key, (0, 0, 0.0))
             duration = metadata.get("duration_ms")
             try:
                 measured = max(
@@ -277,11 +275,19 @@ class ModelRouter:
                 )
             except (TypeError, ValueError):
                 measured = 0.0
-            stats[key] = (
-                attempts + 1,
-                successes + int(state == "success"),
-                latency + measured,
-            )
+            # Aggregate every observation into the exact task-class bucket,
+            # the role-level aggregate, and the provider/model global
+            # aggregate (audit item 12). Under-eight-sample class buckets
+            # then fall back to the role aggregate rather than no history.
+            exact_key = stats_key(row, metadata, row_role)
+            role_key = stats_key(row, {**metadata, "task_class": ""}, row_role)
+            for key in {exact_key, role_key}:
+                attempts, successes, latency = stats.get(key, (0, 0, 0.0))
+                stats[key] = (
+                    attempts + 1,
+                    successes + int(state == "success"),
+                    latency + measured,
+                )
         self._stats_cache = (now, stats)
         return {key: value for key, value in stats.items() if key[2] == role}
 

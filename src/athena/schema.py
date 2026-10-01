@@ -21,7 +21,7 @@ def validate_schema(schema: Mapping[str, Any], arguments: Any) -> list[str]:
 def compile_validator(schema: Mapping[str, Any]):
     """Compile and validate one bounded JSON Schema document."""
     try:
-        from jsonschema.validators import validator_for  # type: ignore[import-untyped]
+        from jsonschema.validators import validator_for
     except ImportError as exc:  # pragma: no cover - dependency is mandatory
         raise RuntimeError("jsonschema is required for JSON schemas") from exc
     effective = _effective_schema(schema)

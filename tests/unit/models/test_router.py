@@ -465,3 +465,70 @@ async def test_bare_provider_name_still_excludes_the_whole_provider():
 
     with pytest.raises(ModelUnavailable):
         await router.select(exclude=frozenset({"megaprov"}))
+
+
+async def test_task_class_reliability_requires_minimum_samples():
+    """A task-class bucket below the minimum-sample floor falls back to the
+    role-level bucket, so heterogeneous history cannot misroute (item 16)."""
+    from athena.models.ranking import ModelRanking
+    from athena.models.inventory import EffectiveModelDescriptor
+    from athena.protocol.models import ModelInfo, PrivacyClass
+
+    def descriptor(provider, model_id):
+        return EffectiveModelDescriptor(
+            info=ModelInfo(
+                id=model_id, provider=provider,
+                context_limit=100000, privacy_class=PrivacyClass.LOCAL,
+            ),
+        )
+
+    a = descriptor("prov-a", "model-a")
+    b = descriptor("prov-b", "model-b")
+    # Provider B has 2 failures in the "code-tool" task bucket (below floor=8)
+    # but a clean role-level record. Provider A has a modest role-level record.
+    stats = {
+        ("prov-b", "model-b", "primary", "code-tool"): (2, 0, 2000.0),
+        ("prov-a", "model-a", "primary", ""): (10, 9, 5000.0),
+        ("prov-b", "model-b", "primary", ""): (10, 10, 5000.0),
+    }
+    ranking = ModelRanking()
+    chosen = ranking.choose(
+        [a, b],
+        stats=stats,
+        role="primary",
+        task_class="code-tool",
+    )
+    # Below the floor the bucket must not poison provider B's reliability.
+    assert chosen.provider == "prov-b"
+
+
+async def test_task_class_bucket_with_enough_samples_is_authoritative():
+    from athena.models.ranking import ModelRanking
+    from athena.models.inventory import EffectiveModelDescriptor
+    from athena.protocol.models import ModelInfo, PrivacyClass
+
+    def descriptor(provider, model_id):
+        return EffectiveModelDescriptor(
+            info=ModelInfo(
+                id=model_id, provider=provider,
+                context_limit=100000, privacy_class=PrivacyClass.LOCAL,
+            ),
+        )
+
+    a = descriptor("prov-a", "model-a")
+    b = descriptor("prov-b", "model-b")
+    # Provider B has 20/20 successes in the code-tool bucket — clearly better
+    # than A's 10/9 at role level, and the floor is met, so B is chosen.
+    stats = {
+        ("prov-b", "model-b", "primary", "code-tool"): (20, 20, 4000.0),
+        ("prov-a", "model-a", "primary", ""): (10, 9, 5000.0),
+        ("prov-b", "model-b", "primary", ""): (10, 5, 9000.0),
+    }
+    ranking = ModelRanking()
+    chosen = ranking.choose(
+        [a, b],
+        stats=stats,
+        role="primary",
+        task_class="code-tool",
+    )
+    assert chosen.provider == "prov-b"

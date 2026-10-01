@@ -149,7 +149,6 @@ service composition lifecycle.
 - `mutation_support.py` owns post-mutation project-index and task-world-state invalidation; durable claim state remains the world-state authority.
 - `affordance_support.py` owns task-scoped cleanup of generated overlays, scratch state, and workflow projections; finalization remains the task manager authority.
 - `task_observation.py` owns read-only task/session/result/event/job/workflow projections; `TaskAPI` remains intake/admission and durable stores remain authoritative.
-- `task_observation.py` owns read-only task/session/result/event/job/workflow projections; `TaskAPI` remains intake/admission and durable stores remain authoritative.
 - `user_turn_support.py` owns canonical durable user-turn persistence before enqueue; task intake/recovery remain the admission and lifecycle authorities.
 - `steering.py` owns ancestor authorization, steerable-status checks, durable steering enqueue, and worker notification; it does not reason or dispatch capabilities.
 - `resource_cleanup_support.py` owns operator retry of durable resource cleanup and pending-finalization commit evidence; task finalization remains authoritative.

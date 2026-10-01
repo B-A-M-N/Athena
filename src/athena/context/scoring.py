@@ -22,7 +22,7 @@ MEMORY_SCOPE_WEIGHTS = {
 # objective's tokens to earn context space on an ordinary work turn.
 WORK_MATCH_FLOOR = 0.34
 
-_DEFAULT_FALLBACK_BUNDLE: tuple[str, ...] = ("fs", "git", "capabilities")
+DEFAULT_FALLBACK_BUNDLE: tuple[str, ...] = ("fs", "git", "capabilities")
 
 
 def objective_tokens(objective: str) -> set[str]:
@@ -30,12 +30,26 @@ def objective_tokens(objective: str) -> set[str]:
 
 
 def strong_matches(objective: str, records: list[Any]) -> list[Any]:
-    """Keep records whose token overlap clears the WORK-mode floor."""
+    """Keep records whose token overlap clears the WORK-mode floor.
+
+    Records carrying a non-lexical retrieval score (``scoring_mode`` set to
+    something other than "lexical") skip the lexical overlap veto (audit
+    item 11): a semantic hit must not be erased because its wording differs.
+    """
     qset = objective_tokens(objective)
     if not qset:
         return []
     kept: list[Any] = []
     for rec in records:
+        scoring_mode = str(
+            getattr(rec, "scoring_mode", None)
+            or (rec.get("scoring_mode") if isinstance(rec, dict) else None)
+            or (dict(getattr(rec, "metadata", None) or {}).get("_athena:scoring_mode") if hasattr(rec, "metadata") else None)
+            or "lexical"
+        )
+        if scoring_mode != "lexical":
+            kept.append(rec)
+            continue
         text = str(
             getattr(rec, "content", None)
             or (rec.get("content") if isinstance(rec, dict) else None)
@@ -52,90 +66,3 @@ def strong_matches(objective: str, records: list[Any]) -> list[Any]:
     return kept
 
 
-def fallback_bundle_ids(objective: str) -> tuple[str, ...]:
-    """Map an action-shaped miss to the smallest foundational capability set."""
-    tokens = objective_tokens(objective)
-    if tokens & {
-        "debug",
-        "fix",
-        "failing",
-        "failure",
-        "broken",
-        "crash",
-        "crashed",
-        "error",
-        "errors",
-        "bug",
-        "regression",
-        "test",
-        "tests",
-        "pytest",
-        "lint",
-        "traceback",
-        "stack",
-        "trace",
-    }:
-        return ("fs", "execute", "diagnostics", "git", "capabilities")
-    if tokens & {
-        "commit",
-        "branch",
-        "merge",
-        "rebase",
-        "push",
-        "pull",
-        "git",
-        "changelog",
-        "blame",
-        "revert",
-        "tag",
-        "stash",
-    }:
-        return ("git", "fs", "capabilities")
-    if tokens & {
-        "remember",
-        "recall",
-        "earlier",
-        "previous",
-        "before",
-        "preference",
-        "favorite",
-        "memory",
-        "last",
-        "decided",
-        "chose",
-        "said",
-        "discussed",
-    }:
-        return ("memory", "session_search", "capabilities")
-    if tokens & {
-        "research",
-        "investigate",
-        "evidence",
-        "source",
-        "sources",
-        "latest",
-        "release",
-        "protocol",
-        "study",
-        "compare",
-        "survey",
-    }:
-        return ("research", "capabilities")
-    if tokens & {
-        "terminal",
-        "session",
-        "pty",
-        "watch",
-        "stream",
-        "long-running",
-        "background",
-        "process",
-        "daemon",
-        "server",
-        "serve",
-    }:
-        return ("execute", "terminal_session", "process", "capabilities")
-    return _DEFAULT_FALLBACK_BUNDLE
-
-
-DEFAULT_FALLBACK_BUNDLE = _DEFAULT_FALLBACK_BUNDLE

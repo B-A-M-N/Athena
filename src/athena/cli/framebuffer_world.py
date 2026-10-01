@@ -12,6 +12,21 @@ from athena.cli.render.dotmatrix import build_owl_field, hash2
 __all__ = ["BuddyWorld"]
 
 
+
+def _blur(image_filter: Any, image: Any, *, radius: float) -> Any | None:
+    """Apply a Gaussian blur, or return None when Pillow cannot perform one.
+
+    The glow is a decorative layer. Some Pillow builds expose the
+    ``GaussianBlur`` filter without the underlying ``Image.gaussian_blur``
+    primitive it calls; treating that as fatal crashed every render instead of
+    degrading to an unblurred glow.
+    """
+    try:
+        return image_filter.GaussianBlur(radius=radius).filter(image)
+    except Exception:  # noqa: BLE001 - decorative layer must never fail a frame
+        return None
+
+
 class BuddyWorld:
     """Render the retained, transparent mascot terrain layer."""
 
@@ -163,4 +178,8 @@ class BuddyWorld:
                 draw.rectangle(rect, fill=fill)
                 glow_draw.rectangle(rect, fill=(fill[0], fill[1], fill[2], fill[3] // 3))
 
-        image.alpha_composite(self._image_filter.GaussianBlur(glow, radius=1.25))
+        # GaussianBlur is a filter factory, not a callable that takes the image.
+        # Passing `glow` positionally collided with the `radius` keyword.
+        blurred = _blur(self._image_filter, glow, radius=1.25)
+        if blurred is not None:
+            image.alpha_composite(blurred)

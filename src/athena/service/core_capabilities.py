@@ -362,7 +362,17 @@ async def register_core_capabilities(
         if ports.runtime_state_root
         else None
     )
-    ports.checkpoints = CheckpointManager(root=checkpoint_root or "/tmp/athena-checkpoints")
+    if checkpoint_root is None:
+        # Durable checkpoint state is mandatory by default (audit item 3).
+        # Missing runtime_state_root must not silently degrade to /tmp.
+        # ATHENA_CHECKPOINT_ROOT is an explicit root override, not a default;
+        # explicit ephemeral deployments opt in via ATHENA_CHECKPOINT_ROOT.
+        checkpoint_root = str(os.environ.get("ATHENA_CHECKPOINT_ROOT") or "")
+    if not checkpoint_root:
+        raise RuntimeError(
+            "checkpoint durability requires a state root: set ATHENA_CHECKPOINT_ROOT"
+        )
+    ports.checkpoints = CheckpointManager(root=checkpoint_root)
     if ports.resource_finalizer is not None:
         ports.resource_finalizer.bind_checkpoint_manager(ports.checkpoints)
     ports.reality_gate.bind_checkpoint_manager(ports.checkpoints)

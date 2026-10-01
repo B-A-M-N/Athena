@@ -13,6 +13,7 @@ from athena.capabilities.dispatcher import SuspendedCall
 from athena.kernel.dispatch import CapabilityDispatchShim, DispatchResult
 from athena.kernel.kernel import AgentKernel
 from athena.protocol.capabilities import (
+    ExternalEffectContract,
     CapabilityDescriptor,
     CapabilityRequest,
     CapabilityResult,
@@ -583,6 +584,12 @@ async def test_external_failure_keeps_workflow_item_recoverable(tmp_path):
                 description="network",
                 input_schema={"type": "object"},
                 operation_effects={"http_transaction": frozenset()},
+                external_effects={
+                    "http_transaction": ExternalEffectContract(
+                        phases=frozenset({"prepare", "apply", "verify", "compensate"}),
+                        identity_fields=("url",),
+                    ),
+                },
             )
         raise KeyError(identifier)
 
@@ -604,7 +611,11 @@ async def test_external_failure_keeps_workflow_item_recoverable(tmp_path):
     )
     record = json.loads(row["execution_records"])[0]
     assert record["state"] == "APPLYING"
-    assert record["external_transaction_id"] == "external-tx-1"
+    # The durable transaction id is derived from immutable run/step/item
+    # identity — the model may not manufacture it in arguments.
+    assert record["external_transaction_id"]
+    assert record["external_transaction_id"].startswith("workflow-external-tx-")
+    assert record["external_transaction_id"] != "external-tx-1"
 
 
 async def test_verified_external_receipt_resumes_workflow_without_redispatch(tmp_path):
@@ -621,6 +632,8 @@ async def test_verified_external_receipt_resumes_workflow_without_redispatch(tmp
         workspace_revision="revision",
         environment_identity="environment",
     )
+    # The executor derives the durable transaction id and passes it to
+    # preparation; this test simulates that orchestration explicitly.
     await store.prepare_step(
         run_id,
         "write",
@@ -631,6 +644,7 @@ async def test_verified_external_receipt_resumes_workflow_without_redispatch(tmp
             "phase": "apply",
             "transaction_id": "external-tx-2",
         },
+        transaction_id="external-tx-2",
     )
     await store.mark_item_applying(run_id, "write", 0)
     reconciled = await store.reconcile_external_effect(
@@ -1325,3 +1339,94 @@ async def test_durable_workflow_approval_resume_reconstructs_outer_call(tmp_path
         "workflow-outer-call",
     ]
     assert continuation.consumed == "workflow-child-call"
+
+
+async def test_generic_external_effect_recovery_without_capability_name_list(tmp_path):
+    """A fourth external-effect capability recovers without any workflow-code
+    special case: the descriptor's ExternalEffectContract drives the whole
+    prepare → apply → crash → restart → reconcile cycle."""
+    db = _FastDatabase()
+    store = WorkflowRunStore(db)
+    workspace = WorkspaceSpec(id="repo", root=str(tmp_path))
+    run_id, _, _, _ = await store.start(
+        workflow_id="workflow-generic-external",
+        task_id="task-generic-external",
+        inputs={},
+        run_id="run-generic-external",
+        definition_hash="definition",
+        workspace=workspace,
+        workspace_revision="revision",
+        environment_identity="environment",
+    )
+
+    # Derive the tx id exactly as the executor does, using the descriptor
+    # contract for a synthetic capability no workflow code knows about.
+    from athena.workflows.identity import canonical_hash
+
+    synthetic_descriptor = CapabilityDescriptor(
+        id="mcp_generic_thing",
+        description="synthetic MCP capability",
+        input_schema={"type": "object"},
+        operation_effects={"trigger_remote": frozenset()},
+        external_effects={
+            "trigger_remote": ExternalEffectContract(
+                phases=frozenset({"prepare", "apply", "verify", "compensate"}),
+                identity_fields=("target",),
+            ),
+        },
+    )
+    args = {"operation": "trigger_remote", "phase": "apply", "target": "unit-7"}
+    external_identity = synthetic_descriptor.resolve_external_identity(args)
+    assert external_identity
+
+    transaction_id = "workflow-external-tx-" + canonical_hash(
+        {
+            "run_id": run_id,
+            "step_id": "fire",
+            "item_index": 0,
+            "capability_id": "mcp_generic_thing",
+            "external_identity": external_identity,
+        }
+    )[:32]
+
+    prepared = await store.prepare_step(
+        run_id,
+        "fire",
+        item_index=0,
+        capability_id="mcp_generic_thing",
+        arguments=args,
+        transaction_id=transaction_id,
+    )
+    assert prepared["external_transaction_id"] == transaction_id
+
+    # Crash: item is APPLYING, receipt arrives on restart.
+    await store.mark_item_applying(run_id, "fire", 0)
+    reconciled = await store.reconcile_external_effect(
+        run_id,
+        workflow_id="workflow-generic-external",
+        step_id="fire",
+        item_index=0,
+        transaction_id=transaction_id,
+        receipt={
+            "transaction_id": transaction_id,
+            "task_id": "task-generic-external",
+            "capability_id": "mcp_generic_thing",
+            "status": "VERIFIED",
+            "phase": "verify",
+            "response": {"done": True},
+        },
+        resolution="resume",
+    )
+    assert reconciled["status"] == "resumed"
+    _, outputs, completed, status = await store.start(
+        workflow_id="workflow-generic-external",
+        task_id="task-generic-external",
+        inputs={},
+        run_id=run_id,
+        definition_hash="definition",
+        workspace=workspace,
+        workspace_revision="revision",
+        environment_identity="environment",
+    )
+    assert status == "running"
+    assert "fire" in completed

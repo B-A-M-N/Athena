@@ -46,6 +46,7 @@ class WorkflowStepPreparation:
         item_index: int,
         capability_id: str,
         arguments: Mapping[str, Any],
+        transaction_id: str | None = None,
     ) -> dict[str, Any]:
         """Persist a stable execution/call identity before dispatch."""
         await self._ensure_item_table()
@@ -101,10 +102,7 @@ class WorkflowStepPreparation:
                     "call_id": f"workflow-call-{suffix}",
                     "argument_digest": digest,
                     "capability_id": capability_id,
-                    "external_transaction_id": _external_transaction_id(
-                        capability_id,
-                        arguments,
-                    ),
+                    "external_transaction_id": transaction_id,
                     "state": "PREPARED",
                     "output": None,
                     "output_recorded": False,
@@ -157,33 +155,4 @@ class WorkflowStepPreparation:
                 return record
 
 
-def _external_transaction_id(
-    capability_id: str,
-    arguments: Mapping[str, Any],
-) -> str | None:
-    """Persist the non-secret transaction pointer needed for recovery."""
-    operation = str(arguments.get("operation") or "")
-    transaction_id = str(arguments.get("transaction_id") or "").strip()
-    if not transaction_id:
-        return None
-    if capability_id not in {"network", "service", "database"}:
-        return None
-    if not operation.endswith("_transaction") and not (
-        (capability_id == "network" and operation == "http")
-        or (capability_id == "service" and operation in _SERVICE_MUTATIONS)
-        or (capability_id == "database" and operation == "execute")
-    ):
-        return None
-    return transaction_id
 
-
-_SERVICE_MUTATIONS = {
-    "start",
-    "stop",
-    "restart",
-    "reload",
-    "enable",
-    "disable",
-    "mask",
-    "unmask",
-}

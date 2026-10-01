@@ -175,7 +175,7 @@ def test_glass_framebuffer_caches_static_scene_layer() -> None:
 
     assert first is not None and second is not None
     assert first.png != second.png
-    assert len(framebuffer._base_frames) == 1
+    assert len(framebuffer._cache._base_frames) == 1
 
 
 @pytest.mark.skipif(not pillow_available(), reason="Pillow is optional")
@@ -338,7 +338,7 @@ def test_glass_motion_layer_changes_without_invalidating_scene_base() -> None:
     assert base is not None and first is not None and second is not None
     assert first.png != second.png
     assert first.base_key == base.base_key == second.base_key
-    assert len(framebuffer._base_frames) == 1
+    assert len(framebuffer._cache._base_frames) == 1
 
 
 def test_animation_clock_only_repaints_the_glass_layer() -> None:

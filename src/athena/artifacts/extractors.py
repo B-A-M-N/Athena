@@ -92,7 +92,7 @@ class ArtifactExtractionService:
         if mime != "application/pdf":
             raise ValueError("artifact pages extraction requires application/pdf")
         try:
-            from pypdf import PdfReader  # type: ignore[import-not-found]
+            from pypdf import PdfReader
         except ImportError as exc:
             raise RuntimeError(
                 "PDF page extraction requires the optional pypdf dependency"

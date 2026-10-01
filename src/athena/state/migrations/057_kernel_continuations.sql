@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS continuations(
+    id TEXT PRIMARY KEY,
+    task_id TEXT,
+    call_id TEXT,
+    capability_id TEXT,
+    canonical_arguments TEXT,
+    schema_hash TEXT,
+    effects TEXT,
+    workspace_id TEXT,
+    approval_id TEXT,
+    provider_profile_id TEXT,
+    model_id TEXT,
+    repair_policy_version TEXT,
+    model_turn INTEGER,
+    policy_context TEXT,
+    created_at TEXT NOT NULL,
+    resolved_at TEXT,
+    decision TEXT,
+    claimed_at TEXT,
+    consumed_at TEXT
+);

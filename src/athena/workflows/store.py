@@ -17,15 +17,7 @@ class WorkflowStore:
         self._ready = False
 
     async def _ensure(self) -> None:
-        if self._ready:
-            return
-        await self._db.execute(
-            "CREATE TABLE IF NOT EXISTS workflows ("
-            "id TEXT PRIMARY KEY, name TEXT NOT NULL, scope TEXT NOT NULL, "
-            "task_scope TEXT, project_scope TEXT, user_scope TEXT, "
-            "definition TEXT NOT NULL, "
-            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
-        )
+        """Schema is owned by the canonical state migration system."""
         self._ready = True
 
     async def save(self, workflow: Workflow) -> None:

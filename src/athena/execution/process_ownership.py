@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 try:
-    import psutil  # type: ignore
+    import psutil
 except Exception:  # rationale: psutil is optional; portable fallback remains available
     psutil = None
 

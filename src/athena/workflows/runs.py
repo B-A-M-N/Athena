@@ -123,20 +123,13 @@ class WorkflowRunStore:
         return self._locks.lock(run_id)
 
     async def prepare_step(
-        self,
-        run_id: str,
-        step_id: str,
-        *,
-        item_index: int,
-        capability_id: str,
-        arguments: Mapping[str, Any],
+        self, run_id: str, step_id: str, *, item_index: int,
+        capability_id: str, arguments: Mapping[str, Any],
+        transaction_id: str | None = None,
     ) -> dict[str, Any]:
         return await self._preparation.prepare_step(
-            run_id,
-            step_id,
-            item_index=item_index,
-            capability_id=capability_id,
-            arguments=arguments,
+            run_id, step_id, item_index=item_index, capability_id=capability_id,
+            arguments=arguments, transaction_id=transaction_id,
         )
 
     async def bind_nested_run(
@@ -319,77 +312,6 @@ class WorkflowRunStore:
         return await self._queries.get(run_id)
 
 
-def _external_transaction_id(
-    capability_id: str,
-    arguments: Mapping[str, Any],
-) -> str | None:
-    """Persist the non-secret transaction pointer needed for recovery."""
-    operation = str(arguments.get("operation") or "")
-    transaction_id = str(arguments.get("transaction_id") or "").strip()
-    if not transaction_id:
-        return None
-    if capability_id not in {"network", "service", "database"}:
-        return None
-    if not operation.endswith("_transaction") and not (
-        (capability_id == "network" and operation == "http")
-        or (capability_id == "service" and operation in _SERVICE_MUTATIONS)
-        or (capability_id == "database" and operation == "execute")
-    ):
-        return None
-    return transaction_id
-
-
-def workflow_external_transaction_id(
-    run_id: str,
-    step_id: str,
-    item_index: int,
-    capability_id: str,
-    arguments: Mapping[str, Any],
-) -> str | None:
-    """Derive a stable transaction id for legacy mutating capability calls."""
-    capability_id = str(capability_id or "")
-    operation = str(arguments.get("operation") or "").lower()
-    if capability_id not in {"network", "service", "database"}:
-        return None
-    if str(arguments.get("transaction_id") or "").strip():
-        return str(arguments["transaction_id"]).strip()
-    mutating = (
-        (
-            capability_id == "network"
-            and operation in {"http_transaction", "http"}
-            and str(arguments.get("method") or "GET").upper() not in {"GET", "HEAD", "OPTIONS"}
-        )
-        or (
-            capability_id == "service"
-            and (operation == "service_transaction" or operation in _SERVICE_MUTATIONS)
-        )
-        or (capability_id == "database" and operation in {"database_transaction", "execute"})
-    )
-    if not mutating:
-        return None
-    suffix = canonical_hash(
-        {
-            "run_id": run_id,
-            "step_id": step_id,
-            "item_index": int(item_index),
-            "capability_id": capability_id,
-        }
-    )[:32]
-    return f"workflow-external-tx-{suffix}"
-
-
-_SERVICE_MUTATIONS = {
-    "start",
-    "stop",
-    "restart",
-    "reload",
-    "enable",
-    "disable",
-    "mask",
-    "unmask",
-}
-
-
 def workflow_definition_hash(workflow: Any) -> str:
     return canonical_hash(workflow.to_record())
 
@@ -481,7 +403,6 @@ __all__ = [
     "environment_fingerprint",
     "environment_fingerprint_async",
     "workflow_run_id",
-    "workflow_external_transaction_id",
     "workspace_identity",
     "workspace_revision",
     "workspace_revision_async",

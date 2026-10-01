@@ -23,9 +23,9 @@ from athena.workflows.runs import (
     WorkflowRunRecoveryRequired,
     environment_fingerprint_async,
     workflow_definition_hash,
-    workflow_external_transaction_id,
     workspace_revision_async,
 )
+from athena.workflows.external_effects import external_transaction_id
 from athena.workflows.validation import WorkflowValidator
 
 
@@ -425,16 +425,13 @@ class WorkflowExecutor:
                         )
 
                     arguments = _resolve_values(dict(step.arguments), inputs, outputs, item)
-                    if run_id is not None:
-                        transaction_id = workflow_external_transaction_id(
-                            run_id,
-                            step.id,
-                            item_index,
-                            step.capability_id or "",
-                            arguments,
+                    transaction_id = (
+                        external_transaction_id(
+                            self._dispatcher, self._resolver, run_id, step.id,
+                            item_index, step.capability_id or "", arguments, workspace,
                         )
-                        if transaction_id is not None:
-                            arguments = {**arguments, "transaction_id": transaction_id}
+                        if run_id is not None else None
+                    )
                     prepared = None
                     if run_id is not None and self._run_store is not None:
                         prepared = await self._run_store.prepare_step(
@@ -443,6 +440,7 @@ class WorkflowExecutor:
                             item_index=item_index,
                             capability_id=step.capability_id or "",
                             arguments=arguments,
+                            transaction_id=transaction_id,
                         )
                         if prepared.get("replay"):
                             return _StepItemOutcome(
@@ -480,24 +478,11 @@ class WorkflowExecutor:
                             task_budget=task_budget,
                             _generated_call_depth=generated_call_depth,
                             _generated_call_chain=generated_call_chain,
-                            directives=(
-                                DispatchDirectives(
-                                    workflow_run_id=run_id,
-                                    workflow_step_id=step.id,
-                                    workflow_item_index=item_index,
-                                    workflow_execution_id=(
-                                        str(prepared["execution_id"])
-                                        if prepared is not None
-                                        else None
-                                    ),
-                                    workflow_parent_call_id=parent_call_id,
-                                    workflow_parent_capability_id=(
-                                        "workflow" if parent_call_id else None
-                                    ),
-                                    workflow_id=parent_workflow_id,
-                                )
-                                if run_id is not None
-                                else None
+                            directives=_workflow_directives(
+                                run_id=run_id, step=step, item_index=item_index,
+                                transaction_id=transaction_id, prepared=prepared,
+                                parent_call_id=parent_call_id,
+                                parent_workflow_id=parent_workflow_id,
                             ),
                         )
 
@@ -817,3 +802,17 @@ def _evaluate_condition(
 
 
 __all__ = ["WorkflowExecutor", "WorkflowResult"]
+
+
+def _workflow_directives(*, run_id, step, item_index, transaction_id,
+                         prepared, parent_call_id, parent_workflow_id):
+    return DispatchDirectives(
+        transaction_id=transaction_id,
+        workflow_run_id=run_id,
+        workflow_step_id=step.id,
+        workflow_item_index=item_index,
+        workflow_execution_id=str(prepared["execution_id"]) if prepared else None,
+        workflow_parent_call_id=parent_call_id,
+        workflow_parent_capability_id="workflow" if parent_call_id else None,
+        workflow_id=parent_workflow_id,
+    )

@@ -403,6 +403,7 @@ class OIScene:
     verification_checks: tuple[dict[str, Any], ...] = ()
     progress: dict[str, Any] = field(default_factory=dict)
     workspace_tree: tuple[TreeNode, ...] = ()
+    search_results: dict[str, Any] | None = None
     runtime_tree: tuple[TreeNode, ...] = ()
     trace: tuple[str, ...] = ()
     model_provider: str = ""
@@ -695,11 +696,9 @@ def build_oi_scene(
     model_role = state.active_model_role or ""
     model_request_id = state.active_model_request_id or ""
     model_request_status = state.model_request_status or "idle"
-    # Build model_request_label: em-dash unless both active_provider and active_model exist.
-    if model_provider and model_name:
-        model_request_label = f"{model_provider}/{model_name}"
-    else:
-        model_request_label = "\u2014"  # em-dash
+    model_request_label = (
+        f"{model_provider}/{model_name}" if model_provider and model_name else "\u2014"
+    )
 
     return OIScene(
         viewport=viewport,
@@ -716,6 +715,7 @@ def build_oi_scene(
         instruments=tuple(state.instruments),
         progress=progress,
         workspace_tree=workspace_tree,
+        search_results=state.search_results,
         runtime_tree=runtime_tree,
         trace=trace,
         model_provider=model_provider,

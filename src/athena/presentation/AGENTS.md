@@ -12,7 +12,9 @@ native and hosted surfaces.
 - `schema.py` owns the versioned Python bridge contract and structured failure
   envelope.
 - `native_bridge.py` serializes projection facts; it does not execute,
-  authorize, infer, or repair runtime state.
+  authorize, infer, or repair runtime state. Its payload helpers
+  (`operation_payload.py`, `code_diff.py`) are serialization seams, not
+  secondary projections.
 - Renderers may choose layout and medium, but they must not create a second
   projection or reinterpret backend truth.
 
@@ -33,6 +35,11 @@ native and hosted surfaces.
 | Path | Purpose |
 |------|---------|
 | `projection.py` | Canonical event-to-view reducer |
+| `projection_helpers.py` | Pure preview/JSON-safety helpers used by `projection.py` |
+| `task_lifecycle.py` | Task/execution lifecycle reducers, subordinate to `ProjectionState` |
+| `capability_decision.py` | Canonical capability-decision payload serialization |
+| `operation_payload.py` | Active-operation payload serialization, including operation-owned output |
+| `code_diff.py` | Typed positional diff hunks and active-line derivation |
 | `execution_projection.py` | Execution/runtime/mutation/verification event reducer; subordinate to `ProjectionState`. |
 | `schema.py` | Versioned native frame and failure contract |
 | `native_bridge.py` | Python serializer for the native projection DTO |

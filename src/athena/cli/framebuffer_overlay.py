@@ -11,6 +11,7 @@ import io
 from typing import Any
 
 from athena.cli.animation import OIVisualState
+from athena.cli.framebuffer import FrameBuffer, Image
 from athena.presentation.scene import OIScene
 
 __all__ = ["BuddyOverlayRenderer"]
@@ -23,20 +24,20 @@ class BuddyOverlayRenderer:
         self._owner = owner
 
     def render(self, scene: OIScene, visual: OIVisualState, width: int, height: int) -> Any:
-        if self._owner.Image is None:
+        if Image is None:
             return None
         width, height = max(int(width), 80), max(int(height), 60)
         key = (width, height, self._owner._scene_key(scene))
         if visual.semantic_state == "hidden":
-            return self._owner.FrameBuffer(b"", width, height, layer="overlay", base_key=key)
+            return FrameBuffer(b"", width, height, layer="overlay", base_key=key)
         position = self._owner._buddy_position(scene, visual, width, height)
         if position is None:
-            return self._owner.FrameBuffer(b"", width, height, layer="overlay", base_key=key)
+            return FrameBuffer(b"", width, height, layer="overlay", base_key=key)
         left, top = position
         world = self._owner._world.render(visual, status=scene.status)
         encoded = io.BytesIO()
         world.save(encoded, format="PNG", optimize=False, compress_level=1)
-        return self._owner.FrameBuffer(
+        return FrameBuffer(
             encoded.getvalue(),
             width,
             height,

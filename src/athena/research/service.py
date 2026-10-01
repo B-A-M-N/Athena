@@ -362,26 +362,41 @@ class ResearchService(RunCommandMixin):
                     ok=False,
                     error=f"related evidence is not visible: {related_id}",
                 )
+        receipt = args.get("receipt")
+        if receipt is not None and not isinstance(receipt, Mapping):
+            return _result(request, ok=False, error="receipt must be an object")
+        evidence = self.build_evidence_candidate_sync(request, args, source)
+        if evidence is None:
+            return _result(request, ok=False, error="evidence candidate construction failed")
+        await self._store.save_evidence(evidence)
+        return _result(request, output=_json({"evidence": evidence.to_record()}))
+
+    def build_evidence_candidate_sync(
+        self, request, args: Mapping[str, Any], source: SourceRecord
+    ) -> EvidenceObject | None:
+        """Build an evidence candidate from request args and a loaded source.
+
+        The model may propose the excerpt, but the immutable source snapshot
+        remains the authority. This method does not persist or verify; it
+        constructs the candidate so callers can run canonical verification
+        before admission.
+        """
+        if not request.task_id:
+            return None
         metadata = dict(args.get("metadata") or {})
         receipt = args.get("receipt")
         if receipt is not None:
-            if not isinstance(receipt, Mapping):
-                return _result(request, ok=False, error="receipt must be an object")
             metadata["receipt"] = dict(receipt)
         excerpt = str(args.get("excerpt") or "")
-        # The model may propose the excerpt, but the immutable source snapshot
-        # remains the authority.  Persist enough provenance to make that
-        # later verification auditable without trusting the proposal itself.
         metadata.setdefault("source_content_hash", source.content_hash)
         metadata.setdefault("excerpt_hash", hashlib.sha256(excerpt.encode("utf-8")).hexdigest())
         metadata.setdefault("normalization_version", "1")
-        evidence = EvidenceObject.for_content(
-            source_id=source_id,
+        return EvidenceObject.for_content(
+            source_id=str(args.get("source_id") or ""),
             extracted_claim=str(args.get("claim") or ""),
             exact_supporting_excerpt=excerpt,
             locator=args.get("locator") or {},
             evidence_type=str(args.get("evidence_type") or "quote"),
-            # Authority is derived from the source, not model input.
             authority_class=source.authority_class,
             extraction_method=str(args.get("extraction_method") or "model"),
             extraction_model=args.get("extraction_model"),
@@ -396,8 +411,12 @@ class ResearchService(RunCommandMixin):
             confidence_calibration=args.get("confidence_calibration") or {},
             metadata=metadata,
         )
-        await self._store.save_evidence(evidence)
-        return _result(request, output=_json({"evidence": evidence.to_record()}))
+
+    async def build_evidence_candidate(
+        self, request, args: Mapping[str, Any], context, source: SourceRecord
+    ) -> EvidenceObject | None:
+        """Async candidate construction for the verify-before-persist boundary."""
+        return self.build_evidence_candidate_sync(request, args, source)
 
     async def _evidence(self, request, args, context) -> CapabilityResult:
         records = await self._store.list_evidence(

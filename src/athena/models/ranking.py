@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from athena.models.inventory import EffectiveModelDescriptor
+from athena.models.reliability import task_class_stats
 from athena.protocol.models import ModelInfo, PrivacyClass
 
 _PRIVACY_RANK: dict[PrivacyClass, int] = {
@@ -27,9 +28,10 @@ class ModelRanking:
         self,
         candidates: Sequence[EffectiveModelDescriptor],
         *,
-        stats: Mapping[tuple[str, str, str], tuple[int, int, float]],
+        stats: Mapping[tuple, tuple[int, int, float]],
         role: str,
         routing_preference: str = "balanced",
+        task_class: str = "",
     ) -> EffectiveModelDescriptor:
         return min(
             candidates,
@@ -38,17 +40,13 @@ class ModelRanking:
                 stats,
                 role,
                 routing_preference,
+                task_class=task_class,
             ),
         )
 
     @staticmethod
-    def selection_key(
-        info: ModelInfo,
-        stats: Mapping[tuple[str, str, str], tuple[int, int, float]],
-        role: str,
-        routing_preference: str = "balanced",
-    ) -> tuple:
-        attempts, successes, total_latency = stats.get((info.provider, info.id, role), (0, 0, 0.0))
+    def selection_key(info, stats, role, routing_preference="balanced", task_class="") -> tuple:
+        attempts, successes, total_latency = task_class_stats(info, stats, role, task_class)
         reliability_penalty = (attempts - successes + 1) / (attempts + 4) if attempts else 0.25
         latency_observed = 0 if attempts else 1
         latency_value = total_latency / attempts if attempts else _declared_latency_rank(info)

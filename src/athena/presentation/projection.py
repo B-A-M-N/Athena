@@ -8,20 +8,29 @@ state.
 
 from __future__ import annotations
 
-import base64
-import binascii
-import difflib
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
-from athena.presentation.code_view import MAX_CODE_PREVIEW, bounded_preview
 from athena.presentation.execution_projection import reduce_execution_stream
 from athena.presentation.semantics import (
     VisualActionKind,
     classify_event,
     classify_visual_action,
     language_for_path,
+)
+from athena.presentation.capability_decision import capability_decision_payload
+from athena.presentation.task_lifecycle import (
+    reduce_execution,
+    reduce_task,
+    reduce_task_lifecycle,
+)
+from athena.presentation.projection_helpers import (
+    _content_from_args,
+    _content_preview,
+    _diff_preview,
+    _json_safe,
+    _progress_label,
 )
 from athena.presentation.text import sanitize_terminal_text
 from athena.protocol.failure import FailureInfo
@@ -54,91 +63,6 @@ def _bounded_event_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
                 args[key] = _content_preview(args[key])[0]
         result["arguments"] = args
     return result
-
-
-def _content_preview(value: object) -> tuple[str, bool]:
-    if value is None:
-        return "", False
-    if isinstance(value, (bytes, bytearray)):
-        try:
-            value = bytes(value).decode("utf-8")
-        except UnicodeDecodeError:
-            return "", False
-    text = str(value)
-    if len(text) > MAX_CODE_PREVIEW * 2:
-        text = text[: MAX_CODE_PREVIEW * 2]
-    return bounded_preview(text)
-
-
-def _content_from_args(args: Mapping[str, Any]) -> tuple[str, bool]:
-    for key in ("content", "new_content"):
-        if args.get(key) is not None:
-            return _content_preview(args[key])
-    for key in ("content_base64", "new_content_base64"):
-        value = args.get(key)
-        if value is None:
-            continue
-        try:
-            raw = base64.b64decode(str(value)[: MAX_CODE_PREVIEW * 2], validate=True)
-            return bounded_preview(raw.decode("utf-8"))
-        except (binascii.Error, UnicodeDecodeError, ValueError):
-            return "", False
-    return "", False
-
-
-def _diff_preview(payload: Mapping[str, Any], args: Mapping[str, Any]) -> tuple[str, ...]:
-    supplied = payload.get("diff") or payload.get("diff_preview") or args.get("diff")
-    if isinstance(supplied, str):
-        text, _ = bounded_preview(supplied)
-        return tuple(text.splitlines())
-    if isinstance(supplied, (list, tuple)):
-        lines: list[str] = []
-        for item in supplied:
-            line, truncated = bounded_preview(item, limit=4096)
-            lines.extend(line.splitlines() or [""])
-            if truncated:
-                break
-        return tuple(lines[:256])
-    before = args.get("before_content") or args.get("old_content")
-    after = args.get("new_content") or args.get("content")
-    if before is None or after is None:
-        return ()
-    before_text, _ = bounded_preview(before)
-    after_text, _ = bounded_preview(after)
-    return tuple(
-        difflib.unified_diff(
-            before_text.splitlines(),
-            after_text.splitlines(),
-            fromfile="before",
-            tofile="after",
-            lineterm="",
-        )
-    )[:256]
-
-
-def _progress_label(payload: Mapping[str, Any]) -> tuple[str, float | None, bool]:
-    # CapabilityDispatcher's canonical determinate-progress contract calls
-    # the numerator ``value``.  ``current`` is retained as a compatibility
-    # alias for older producers and external event replays.
-    current = payload.get("value", payload.get("current"))
-    total = payload.get("total")
-    determinate = bool(payload.get("determinate"))
-    if isinstance(current, (int, float)) and isinstance(total, (int, float)) and total > 0:
-        return f"{current:g}/{total:g}", float(current) / float(total), True
-    message = payload.get("message") or payload.get("progress") or "active"
-    return sanitize_terminal_text(message), None, determinate
-
-
-def _json_safe(value: Any, *, depth: int = 0) -> Any:
-    if depth > 5:
-        return sanitize_terminal_text(value)
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item, depth=depth + 1) for key, item in list(value.items())[:64]}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item, depth=depth + 1) for item in list(value)[:64]]
-    return sanitize_terminal_text(value)
 
 
 @dataclass
@@ -225,6 +149,10 @@ class ProjectionState:
     raw_events: deque[tuple[str, Mapping[str, Any]]] = field(
         default_factory=lambda: deque(maxlen=128)
     )
+    # Latest observed search/inspection result set. A completed zero-match
+    # search is a real answer and must survive later unrelated frames until a
+    # new search replaces it.
+    search_results: dict[str, Any] | None = None
     _task_order: deque[str] = field(default_factory=deque, repr=False)
     _execution_order: deque[str] = field(default_factory=deque, repr=False)
     _approval_order: deque[str] = field(default_factory=deque, repr=False)
@@ -478,97 +406,6 @@ class ProjectionState:
         value = sanitize_terminal_text(value).strip()
         return value.removeprefix("task:") if value.startswith("task:") else value
 
-    def _reduce_task_lifecycle(self, etype: str, payload: Mapping[str, Any]) -> None:
-        """Reset per-turn transient state when a new task lifecycle begins."""
-        if etype not in {"TaskCreated", "TaskQueued", "TaskStarted"}:
-            return
-        # A new task begins with no live operation. Completed operation
-        # history remains available, but must never reappear as live.
-        self.active_operation_id = None
-        self.diagnostics.clear()
-        self.verification_checks.clear()
-        self.verification_status = ""
-        self.stream.clear()
-        self.stream_partial = ""
-        self._stream_partial_truncated = False
-        self.failure_reason = ""
-        self.failure_stage = ""
-        self.failure_info = FailureInfo()
-        self.attention = False
-        self.mark_mutated()
-
-    def _reduce_task(self, event_type: str, payload: Mapping[str, Any]) -> None:
-        """Project task lifecycle facts into one stable runtime namespace."""
-        raw_id = (
-            payload.get("child_task_id") or payload.get("task_id") or payload.get("_event_task_id")
-        )
-        task_id = self._task_key(raw_id)
-        if not task_id:
-            return
-        parent = self._task_key(payload.get("parent_task_id") or payload.get("parent_id"))
-        existing = self.tasks.get(task_id, {})
-        status_by_event = {
-            "TaskCreated": "created",
-            "TaskQueued": "queued",
-            "TaskStarted": "running",
-            "TaskCompleted": "complete",
-            "TaskPartial": "partial",
-            "TaskFailed": "failed",
-            "TaskBlocked": "blocked",
-            "TaskCancelled": "cancelled",
-            "TaskInterrupted": "interrupted",
-            "TaskRecoveryRequired": "recovery_required",
-            "ChildTaskCreated": "created",
-            "ChildTaskCompleted": "complete",
-        }
-        status = status_by_event.get(event_type)
-        if event_type == "TaskStateChanged":
-            status = sanitize_terminal_text(payload.get("status") or payload.get("to") or "changed")
-        if event_type in {"DelegationStarted", "BackgroundTaskStarted"}:
-            status = "running"
-        if event_type in {"BackgroundTaskCompleted"}:
-            status = "complete"
-        if event_type in {"BackgroundTaskFailed"}:
-            status = "failed"
-        self.tasks[task_id] = {
-            "label": sanitize_terminal_text(
-                payload.get("objective") or payload.get("name") or existing.get("label") or task_id
-            ),
-            "status": status or existing.get("status") or "observed",
-            "parent_id": parent or existing.get("parent_id"),
-        }
-        self._touch(self._task_order, task_id)
-        self._prune_tasks()
-
-    def _reduce_execution(self, event_type: str, payload: Mapping[str, Any]) -> None:
-        """Project execution lifecycle into the operation's runtime child."""
-        execution_id = sanitize_terminal_text(payload.get("execution_id") or "").strip()
-        if not execution_id:
-            return
-        existing = self.executions.get(execution_id, {})
-        status = {
-            "ExecutionStarted": "running",
-            "ExecutionExited": "complete" if payload.get("exit_code") in (None, 0) else "failed",
-            "ExecutionTimedOut": "timed out",
-            "ExecutionInterrupted": "interrupted",
-        }.get(event_type)
-        call_id = sanitize_terminal_text(payload.get("call_id") or "").strip()
-        task_id = self._task_key(payload.get("_event_task_id"))
-        self.executions[execution_id] = {
-            "label": sanitize_terminal_text(
-                payload.get("runtime") or existing.get("label") or execution_id
-            ),
-            "status": status or existing.get("status") or "observed",
-            # A call id is the canonical operation identity in the event
-            # stream. Fall back to the task only for externally replayed
-            # execution events that omit it.
-            "parent_id": call_id
-            or existing.get("parent_id")
-            or (f"task:{task_id}" if task_id else None),
-        }
-        self._touch(self._execution_order, execution_id)
-        self._prune_executions()
-
     def _close_active(self, state: str) -> None:
         operation = self.operations.get(self.active_operation_id or "")
         if operation is not None and operation.state in {
@@ -588,35 +425,6 @@ class ProjectionState:
         except ValueError:
             pass
         order.append(key)
-
-    def _prune_tasks(self) -> None:
-        active = {
-            key
-            for key, value in self.tasks.items()
-            if value.get("status") in {"created", "queued", "running", "approval", "approved"}
-        }
-        keep = active | set(list(self._task_order)[-_MAX_TASKS:])
-        for key in tuple(self.tasks):
-            if key not in keep:
-                self.tasks.pop(key, None)
-        self._task_order = deque(key for key in self._task_order if key in self.tasks)
-
-    def _prune_executions(self) -> None:
-        active = {
-            key
-            for key, value in self.executions.items()
-            if value.get("status") in {"running", "observed"}
-        }
-        keep = active | set(list(self._execution_order)[-_MAX_EXECUTIONS:])
-        for key in tuple(self.executions):
-            if key not in keep:
-                self.executions.pop(key, None)
-        self._execution_order = deque(
-            key for key in self._execution_order if key in self.executions
-        )
-        for execution_id in tuple(self.execution_to_operation):
-            if execution_id not in self.executions:
-                self.execution_to_operation.pop(execution_id, None)
 
     def _model_request_identity(self, payload: Mapping[str, Any], *, reset: bool = False) -> None:
         """Record provider facts emitted by the actual request lifecycle."""
@@ -668,8 +476,8 @@ class ProjectionState:
         if phase in _SELF_HOST_PHASES:
             self.self_host_phase = phase
             self.add_recent("·", f"Self-host · {phase}")
-        self._reduce_task(etype, payload)
-        self._reduce_execution(etype, payload)
+        reduce_task(self, etype, payload)
+        reduce_execution(self, etype, payload)
         action = classify_event(etype, payload)
         if action is not VisualActionKind.IDLE:
             if etype in {
@@ -682,7 +490,7 @@ class ProjectionState:
                     action = VisualActionKind(active.action_kind)
             self.semantic_state = action.value
 
-        self._reduce_task_lifecycle(etype, payload)
+        reduce_task_lifecycle(self, etype, payload)
         self._reduce_model_status(etype, payload)
         self._reduce_capability_lifecycle(etype, payload)
         self._reduce_execution_stream(etype, payload)
@@ -744,6 +552,24 @@ class ProjectionState:
         elif etype in {"SearchStarted", "ResearchStarted", "FileRead", "InspectionStarted"}:
             searching = etype in {"SearchStarted", "ResearchStarted"}
             self.status = "SEARCHING" if searching else "READING"
+            if searching:
+                identity = sanitize_terminal_text(
+                    payload.get("search_id") or payload.get("call_id") or payload.get("task_id")
+                    or f"search-{self.event_count}"
+                )
+                self.search_results = {
+                    "identity": identity,
+                    "query": sanitize_terminal_text(
+                        payload.get("query")
+                        or payload.get("path")
+                        or payload.get("resource")
+                        or payload.get("uri")
+                        or ""
+                    ),
+                    "scope": sanitize_terminal_text(payload.get("scope") or ""),
+                    "status": "searching",
+                    "results": [],
+                }
             label = (
                 payload.get("query")
                 or payload.get("path")
@@ -910,6 +736,35 @@ class ProjectionState:
                         self.feed_stream(output)
                     if self.active_operation_id == operation.id:
                         self.active_operation_id = None
+                    if self.search_results is not None and self._search_operation_matches(
+                        operation.id
+                    ):
+                        supplied = payload.get("results")
+                        raw_results = (
+                            supplied
+                            if isinstance(supplied, list)
+                            else self.search_results.get("results") or ()
+                        )
+                        self.search_results = {
+                            **self.search_results,
+                            "status": "complete",
+                            "results": [
+                                {
+                                    "id": str(item.get("id") or f"result-{index + 1}"),
+                                    "path": sanitize_terminal_text(
+                                        item.get("path")
+                                        or item.get("resource")
+                                        or item.get("uri")
+                                        or ""
+                                    ),
+                                    "snippet": sanitize_terminal_text(
+                                        item.get("snippet") or item.get("text") or ""
+                                    ),
+                                    "active": bool(item.get("active")),
+                                }
+                                for index, item in enumerate(raw_results)
+                            ],
+                        }
                 else:
                     operation.state = "failed"
                     if operation.content_preview or operation.diff_preview:
@@ -924,6 +779,18 @@ class ProjectionState:
                     self.add_recent("!", f"{operation.label} failed")
                     if self.active_operation_id == operation.id:
                         self.active_operation_id = None
+                    if self.search_results is not None and self._search_operation_matches(
+                        operation.id
+                    ):
+                        self.search_results = {
+                            **self.search_results,
+                            "status": "failed",
+                        }
+
+    @staticmethod
+    def _search_operation_matches(operation_id: str) -> bool:
+        """Whether this operation is the search whose result set is live."""
+        return operation_id == "search-1" or operation_id.endswith("search")
 
     def _reduce_capability_decision(self, etype: str, payload: Mapping[str, Any]) -> None:
         """Project canonical activation/milestone facts into bounded diagnostics."""
@@ -932,22 +799,7 @@ class ProjectionState:
                 if not isinstance(record, Mapping):
                     continue
                 self.capability_decisions.append(
-                    {
-                        "capability_id": sanitize_terminal_text(
-                            record.get("capability_id") or "?"
-                        ),
-                        "disposition": sanitize_terminal_text(
-                            record.get("disposition") or "unknown"
-                        ),
-                        "reason": sanitize_terminal_text(record.get("reason") or ""),
-                        "evidence": [sanitize_terminal_text(item) for item in record.get("evidence") or ()][:16],
-                        "readiness": _json_safe(record.get("readiness") or {}),
-                        "policy_reason": sanitize_terminal_text(
-                            record.get("policy_reason") or ""
-                        ),
-                        "generated_tool_proof": _json_safe(record.get("generated_tool_proof") or {}),
-                        "outcome": sanitize_terminal_text(record.get("outcome") or ""),
-                    }
+                    capability_decision_payload(record, _json_safe)
                 )
             self.diagnostics.append(
                 {

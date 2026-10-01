@@ -15,6 +15,7 @@ from typing import Any
 
 from athena.protocol.capabilities import CapabilityResult, CapabilityResultStatus
 from athena.research.policy import canonicalize_uri, SourcePolicyError
+from athena.research.span_verification import record_extraction_proposals
 from athena.research.result_codec import (
     decode_object as _decode_object,
     json_text as _json,
@@ -312,17 +313,16 @@ async def run_bounded_research(service: Any, request, args, context) -> Capabili
             evidence_args.update({"source_id": source_id, "operation": "record_evidence"})
             evidence_result = await service._record_evidence(request, evidence_args, context)
             if evidence_result.status is not CapabilityResultStatus.OK:
-                evidence_errors.append(
-                    {
-                        "index": index,
-                        "source_id": source_id,
-                        "error": evidence_result.error or "evidence recording failed",
-                    }
-                )
+                evidence_errors.append({"index": index, "source_id": source_id,
+                                        "error": evidence_result.error or "evidence recording failed"})
                 continue
             evidence = _decode_object(evidence_result.output).get("evidence")
             if isinstance(evidence, Mapping):
                 evidence_records.append(dict(evidence))
+
+    await record_extraction_proposals(
+        service, request, context, args, captures, sources_by_uri, evidence_records, evidence_errors
+    )
 
     assessed_result = await service._assess(
         request,

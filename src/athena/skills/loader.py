@@ -23,7 +23,7 @@ from athena.skills.models import Skill
 from athena.skills.validator import SkillValidator
 
 try:  # pyyaml is optional; degrade to a minimal front-matter parser.
-    import yaml as _yaml  # type: ignore
+    import yaml as _yaml
 
     def _safe_load_frontmatter(text: str) -> dict | None:
         try:

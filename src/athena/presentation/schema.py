@@ -10,9 +10,8 @@ from athena.protocol.failure import FailureInfo
 # Keep this value aligned with the Rust read-only decoder in
 # ``native/src/main.rs``.  The bridge is a transport seam, not a second event
 # schema: unsupported versions must fail visibly at that seam.
-NATIVE_BRIDGE_SCHEMA_VERSION = 5
+NATIVE_BRIDGE_SCHEMA_VERSION = 6
 LEGACY_NATIVE_BRIDGE_SCHEMA_VERSION = 2
-
 
 @dataclass(frozen=True)
 class ProjectionFailure:
@@ -72,6 +71,7 @@ class ProjectionFrame(TypedDict, total=False):
     progress: dict[str, Any]
     model_request: dict[str, Any]
     workspace_tree: list[dict[str, Any]]
+    search_results: dict[str, Any] | None
     runtime_tree: list[dict[str, Any]]
     trace: list[str]
     stream_tail: list[str]

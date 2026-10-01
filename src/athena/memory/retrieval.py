@@ -527,6 +527,7 @@ def _with_retrieval_score(record: MemoryRecord, score: float) -> MemoryRecord:
             **dict(record.metadata or {}),
             "_athena:retrieval_score": float(score),
             "_athena:vector_score": float(score),
+            "_athena:scoring_mode": "semantic",
         },
     )
 

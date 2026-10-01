@@ -24,10 +24,10 @@ from athena.context.instructions import (
     source_for_context,
 )
 from athena.context.provenance import prov
+from athena.context.fallback import fallback_bundle_ids as _fallback_bundle_ids
 from athena.context.scoring import (
     DEFAULT_FALLBACK_BUNDLE as _DEFAULT_FALLBACK_BUNDLE,
     MEMORY_SCOPE_WEIGHTS as _MEMORY_SCOPE_WEIGHTS,
-    fallback_bundle_ids as _fallback_bundle_ids,
     strong_matches as _strong_matches,
 )
 from athena.context.selection import estimate_tokens
@@ -38,7 +38,8 @@ from athena.protocol.messages import Message, Role, SourceType, TrustClass
 from athena.protocol.tasks import capability_id_permitted
 from athena.protocol.tasks import TaskSpec
 from athena.skills.selector import SkillSelector
-from athena.strategy import StrategyAffordance, is_explicit_response_turn
+from athena.strategy import is_explicit_response_turn
+from athena.strategy import StrategyAffordance
 
 from athena.context.contracts import (
     ContextEntry as _Entry,
@@ -349,11 +350,14 @@ class ContextRetrieval:
             return SkillRetrieval()
         if not available:
             return SkillRetrieval()
+        plan = getattr(task, "execution_plan", None)
+        mutation_mode = getattr(plan, "isolation_floor", None) if plan else None
         records, selected = await SkillSelector(min_score=0.01).select_with_evidence(
             task_objective=task.objective,
             available=available,
             limit=self._c.skill_limit,
             task_context={
+
                 "objective": task.objective,
                 "project_id": task.workspace.id if task.workspace else None,
                 "principal_id": self._c._principal_id,
@@ -365,6 +369,15 @@ class ContextRetrieval:
                 if task.workspace
                 else None,
                 "dependencies": (task.metadata or {}).get("dependencies", ()),
+                "resource_classes": tuple(
+                    str(item) for item in getattr(inventory, "resource_classes", ()) or ()
+                ),
+                "task_properties": {
+                    "work_class": str(getattr(plan, "work_class", "") or ""),
+                    "speculation_depth": str(getattr(plan, "speculation_depth", "") or ""),
+                    "mutation_mode": str(getattr(mutation_mode, "value", mutation_mode) or ""),
+                },
+                "incompatible_intents": (),
             },
         )
         return SkillRetrieval(skills=tuple(selected), records=tuple(records))
@@ -537,7 +550,7 @@ class ContextRetrieval:
         registry: Any,
         descriptors: list[CapabilityDescriptor],
         task: TaskSpec | None,
-    ) -> tuple[list[CapabilityDescriptor], dict[str, Mapping[str, Any]], str]:
+    ) -> tuple[list[CapabilityDescriptor], dict[str, dict[str, Any]], str]:
         """Progressively disclose relevant affordances when the fabric supports search.
 
         A search miss on an action-shaped request keeps a *minimal foundational
@@ -569,7 +582,7 @@ class ContextRetrieval:
             if inspect.isawaitable(result):
                 result = await result
             records = {
-                str(item.get("id")): item
+                str(item.get("id")): {**item, "discovery_pass": "primary"}
                 for item in (result or ())
                 if isinstance(item, Mapping)
                 and item.get("id")
@@ -586,6 +599,41 @@ class ContextRetrieval:
             return [], {}, "degraded"
         ids = set(records)
         if not ids:
+            # Bounded broader second pass before the foundational fallback
+            # (audit item 13): lower the description threshold once rather
+            # than jumping straight to a minimal bundle.
+            try:
+                broad_result = search(
+                    task.objective,
+                    task_id=task.id,
+                    project_id=task.workspace.id if task.workspace else None,
+                    user_id=self._c._principal_id,
+                    limit=self._c.capability_limit,
+                    workspace=task.workspace,
+                    mode="explicit_reflection_search",
+                )
+                if inspect.isawaitable(broad_result):
+                    broad_result = await broad_result
+                broad_records = {
+                    str(item.get("id")): {**item, "discovery_pass": "broad"}
+                    for item in (broad_result or ())
+                    if isinstance(item, Mapping)
+                    and item.get("id")
+                    and capability_id_permitted(str(item.get("id")), policy)
+                }
+            except Exception:
+                broad_records = {}
+            if broad_records:
+                broad_selected = [
+                    descriptor
+                    for descriptor in descriptors
+                    if descriptor.id in broad_records
+                ]
+                if broad_selected:
+                    broad_selected = self._c._ensure_reflection_visible(
+                        broad_selected, descriptors
+                    )
+                    return broad_selected, broad_records, "resolved_broad"
             if not is_explicit_response_turn(task.objective):
                 # Keep the bounded fallback bundle visible when lexical search
                 # misses a tool-eligible request: the reflection affordance

@@ -29,6 +29,12 @@ class BuddyPlacement:
             int(width * fx),
             int(height * fy) + (0 if progress >= 1 else int((1 - progress) * 10)),
         )
+        # Search a stable ring of candidates and return the first that is
+        # genuinely clear. A candidate that is merely on-screen but overlaps
+        # real content is not a placement: the previous version fell through to
+        # the last examined slot, which put Buddy over content the operator
+        # needs. Returning None lets the caller render without Buddy rather
+        # than draw it somewhere that hides information.
         for center_x, center_y in cls._candidates(desired):
             left = center_x - cls.WORLD_WIDTH // 2
             top = center_y - cls.WORLD_HEIGHT // 2
@@ -88,25 +94,41 @@ class BuddyPlacement:
     def content_regions(
         scene: OIScene, width: int, height: int
     ) -> tuple[tuple[int, int, int, int], ...]:
-        """Approximate occupied regions used for collision-safe placement."""
+        """Reserved regions, measured from content that actually exists.
+
+        Regions are derived from real projection content rather than reserved
+        unconditionally. Reserving a band for content that is not present
+        leaves Buddy with nowhere legal to stand, which is how a fixed layout
+        ends up overlapping the very content it was trying to protect.
+        """
         margin = max(18, width // 24)
         top = max(14, height // 22)
-        regions: list[tuple[int, int, int, int]] = [
-            (margin, top - 2, width - margin, top + 63),
-            (margin, height - 103, width - margin, height - 34),
-        ]
+        regions: list[tuple[int, int, int, int]] = []
+
+        # The header is always present.
+        regions.append((margin, top - 2, width - margin, top + 63))
+
+        # A transcript or status band only reserves space when there is
+        # something to show in it.
+        rows = max(len(list(tree_rows(scene.workspace_tree))), len(list(tree_rows(scene.runtime_tree))))
+        if rows:
+            regions.append((margin, height - 103, width - margin, height - 34))
+
+        # In idle the two trees flank a centre column; that column is only
+        # reserved when the trees are populated.
         body_top = top + 78
         if scene.mode is VisualActionKind.IDLE:
+            workspace = list(tree_rows(scene.workspace_tree))[:8]
+            runtime = list(tree_rows(scene.runtime_tree))[:8]
             middle = width // 2
-            regions.append((middle - 2, body_top - 4, middle + 3, height - 52))
-            regions.extend(
-                (margin, body_top - 2 + index * 20, middle - 8, body_top + 16 + index * 20)
-                for index, _ in enumerate(tree_rows(scene.workspace_tree)[:8])
-            )
-            regions.extend(
-                (middle + 8, body_top - 2 + index * 20, width - margin, body_top + 16 + index * 20)
-                for index, _ in enumerate(tree_rows(scene.runtime_tree)[:8])
-            )
-        else:
+            for group, (start, end) in (
+                (workspace, (margin, middle - 8)),
+                (runtime, (middle + 8, width - margin)),
+            ):
+                for index, _ in enumerate(group):
+                    regions.append(
+                        (start, body_top - 2 + index * 20, end, body_top + 16 + index * 20)
+                    )
+        elif scene.entities:
             regions.append((margin, body_top - 2, width - margin, height - 106))
         return tuple(regions)

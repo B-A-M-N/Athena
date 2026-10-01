@@ -59,3 +59,8 @@ Cross-cutting modules at this package level (`evidence.py` and `schema.py`) and
 the `concurrency/` package provide neutral contracts or utilities shared by
 multiple authorities; they are not alternate owners of reasoning, policy, or
 execution.
+
+Durable schema ownership: all `CREATE TABLE`/`ALTER TABLE` statements live in
+`state/migrations/`. Subsystem stores consume the migrated schema and never
+bootstrap their own tables (enforced by the `ddl-outside-state`
+architecture-lint rule).
