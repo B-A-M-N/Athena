@@ -275,11 +275,15 @@ class ModelRouter:
                 )
             except (TypeError, ValueError):
                 measured = 0.0
-            # Aggregate every observation into the exact task-class bucket,
-            # the role-level aggregate, and the provider/model global
-            # aggregate (audit item 12). Under-eight-sample class buckets
-            # then fall back to the role aggregate rather than no history.
+            # Aggregate every observation into the exact task-class bucket
+            # and the provider/model role aggregate. Under-eight-sample
+            # class buckets fall back to the role aggregate.
             exact_key = stats_key(row, metadata, row_role)
+            role_key = stats_key(row, {**metadata, "task_class": ""}, row_role)
+            # role_key is the provider/model global aggregate: it drops the
+            # task-class dimension while preserving provider, model, and
+            # role. task_class_stats falls back to this bucket when the
+            # exact class bucket is below the sample floor.
             role_key = stats_key(row, {**metadata, "task_class": ""}, row_role)
             for key in {exact_key, role_key}:
                 attempts, successes, latency = stats.get(key, (0, 0, 0.0))

@@ -68,6 +68,17 @@ class EffectiveCapabilityInventory:
         )
 
     @property
+    def resource_classes(self) -> tuple[str, ...]:
+        """Canonical resource-class values from available descriptors."""
+        from athena.protocol.capabilities import ResourceClass
+        seen: set[ResourceClass] = set()
+        for item in self.capabilities:
+            if not item.available:
+                continue
+            seen.update(item.descriptor.resolve_resources())
+        return tuple(sorted(item.value for item in seen))
+
+    @property
     def denied_capabilities(self) -> tuple[str, ...]:
         return tuple(
             item.id

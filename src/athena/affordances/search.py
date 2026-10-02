@@ -85,38 +85,65 @@ class CapabilitySearch:
                 [resource.value for resource in descriptor.resolve_resources()]
             )
             effect_tokens = capability_search_tokens([effect.value for effect in descriptor.effects])
-            # Generated-capability proven inputs and prerequisite names are
-            # searchable vocabulary (audit item 13).
+            # Generated-capability prerequisites and bounded representative
+            # input keys are searchable vocabulary (audit item 13).
             required_cap_tokens = capability_search_tokens(
                 tuple(getattr(record, "required_capabilities", ()) or ())
             )
+            required_dep_tokens = capability_search_tokens(
+                tuple(getattr(record, "required_dependencies", ()) or ())
+            )
+            # DependencyRequirement-like records expose a name field.
+            if not required_dep_tokens:
+                required_dep_tokens = capability_search_tokens(
+                    tuple(
+                        getattr(dep, "name", "")
+                        for dep in (getattr(record, "required_dependencies", ()) or ())
+                        if isinstance(dep, object) and getattr(dep, "name", None)
+                    )
+                )
             representative_tokens = capability_search_tokens(
                 tuple(
-                    str(value)
-                    for value in (getattr(record, "proof_record", None) or {})
-                    .get("representative_inputs", ())
+                    str(key)
+                    for key in (getattr(record, "proof_record", None) or {})
+                    .get("representative_inputs", {})
+                    .keys()
                 ) if record is not None else ()
             )
-            structural_index = (
+            # High-signal structural evidence can stand alone in automatic
+            # disclosure.  Generic resource/effect vocabulary is low-signal:
+            # it supplements a strong hit but must not fill the disclosure
+            # budget on its own.
+            high_signal_index = (
                 property_names | output_property_names | operation_names
-                | resource_tokens | effect_tokens | required_cap_tokens
-                | representative_tokens
+                | required_cap_tokens | required_dep_tokens | representative_tokens
             )
+            low_signal_index = resource_tokens | effect_tokens
 
             identity_hits = terms & (capability_id | record_name)
             tag_hits = terms & descriptor_tags
             alias_hits = terms & aliases
             description_hits = terms & (description | record_terms)
-            structural_hits = terms & structural_index
+            high_hits = terms & high_signal_index
+            low_hits = terms & low_signal_index
+            structural_hits = high_hits | low_hits
             # Descriptor prose is a weak signal under automatic disclosure:
             # it can supplement a strong identity/tag/synonym hit, or stand
             # alone only when two meaningful words agree.
-            strong_hits = identity_hits | tag_hits | alias_hits | structural_hits
+            strong_hits = identity_hits | tag_hits | alias_hits | high_hits
             if explicit:
+                # Explicit search may treat any structural evidence,
+                # including generic resource/effect tokens, as strong.
+                strong_hits = strong_hits | low_hits
                 if not (strong_hits or description_hits):
                     continue
-            elif not strong_hits and len(description_hits) < 2:
-                continue
+            else:
+                # Automatic disclosure: high-signal structural evidence or a
+                # double prose match is required.  Low-signal resource/effect
+                # tokens only supplement an already-strong hit; they cannot
+                # stand alone and consume the disclosure budget.
+                if not strong_hits and len(description_hits) < 2:
+                    continue
             partial_hits = {
                 term
                 for term in terms

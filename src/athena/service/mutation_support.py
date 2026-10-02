@@ -6,6 +6,8 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from athena.worldstate.dependencies import DependencyChange, DependencyKind
+
 _logger = logging.getLogger("athena.service.mutation_support")
 
 __all__ = ["MutationSupport"]
@@ -39,23 +41,15 @@ class MutationSupport:
         coordinator = self._project_index()
         if coordinator is not None:
             coordinator.mark_stale_for_paths([resource])
+        changes = [DependencyChange(DependencyKind.WORKSPACE_PATH, str(resource))]
         for world_state in list(self._world_states().values()):
             if task_id is None or world_state.task_id == task_id:
-                world_state.claims.invalidate_for_paths(
-                    [resource],
-                    mutation_id=mutation_id,
-                    mutation_sequence=mutation_sequence,
-                    mutation_event_sequence=mutation_event_sequence,
-                )
-        store = self._world_state_store()
-        if store is not None and task_id is not None:
-            try:
-                await store.invalidate_for_paths(
-                    task_id,
-                    [resource],
-                    mutation_id=mutation_id,
-                    mutation_sequence=mutation_sequence,
-                    mutation_event_sequence=mutation_event_sequence,
-                )
-            except Exception as exc:
-                _logger.warning("durable claim invalidation failed: %s", exc)
+                try:
+                    await world_state.claims.invalidate_dependencies_durable(
+                        changes,
+                        mutation_id=mutation_id,
+                        mutation_sequence=mutation_sequence,
+                        mutation_event_sequence=mutation_event_sequence,
+                    )
+                except Exception as exc:
+                    _logger.warning("durable claim invalidation failed: %s", exc)

@@ -699,10 +699,15 @@ class AgentKernel:
             state.work_graph = None
             return
         raw = (task.metadata or {}).get("_task_work_graph")
+        checkpoint_manager = getattr(self, "_checkpoint_manager", None)
+        evidence_resolver = None
+        if checkpoint_manager is not None:
+            from athena.causal.checkpoint import CheckpointEvidenceResolution
+            evidence_resolver = CheckpointEvidenceResolution(checkpoint_manager)
         if isinstance(raw, Mapping):
-            graph = TaskWorkGraph.from_record(dict(raw))
+            graph = TaskWorkGraph.from_record(dict(raw), evidence_resolver=evidence_resolver)
         else:
-            graph = TaskWorkGraph(task.id)
+            graph = TaskWorkGraph(task.id, evidence_resolver=evidence_resolver)
             graph.initialize(
                 objective=task.objective,
                 acceptance_criteria=tuple(
@@ -1655,6 +1660,7 @@ class AgentKernel:
         if status == "VERIFIED" and not node.activated:
             return
         checkpoint_id = None
+        checkpoint = None
         if status == "VERIFIED":
             if node.checkpoint_id:
                 checkpoint_id = node.checkpoint_id
@@ -1695,15 +1701,33 @@ class AgentKernel:
         # graph can prove why a milestone became VERIFIED.
         from athena.tasks.work_graph import EvidenceRef
 
-        evidence_refs = tuple(
-            EvidenceRef(
-                source_kind="verification_receipt",
-                source_id=str(item),
-                task_id=task.id,
-                verification_status="VERIFIED",
+        # Resolver-backed graphs must cite the actual service-issued
+        # checkpoint manifest, not the diagnostic evidence label. The
+        # manifest id is the receipt identity; the workspace fingerprint is
+        # its immutable digest and the checkpoint timestamp is its revision.
+        if checkpoint_id:
+            evidence_refs = (
+                EvidenceRef(
+                    source_kind="verification_receipt",
+                    source_id=str(checkpoint_id),
+                    task_id=task.id,
+                    digest=str(
+                        (checkpoint or {}).get("workspace_fingerprint") or ""
+                    ) or None,
+                    revision=str((checkpoint or {}).get("timestamp") or "") or None,
+                    verification_status="VERIFIED",
+                ),
             )
-            for item in evidence
-        )
+        else:
+            evidence_refs = tuple(
+                EvidenceRef(
+                    source_kind="verification_receipt",
+                    source_id=str(item),
+                    task_id=task.id,
+                    verification_status="VERIFIED",
+                )
+                for item in evidence
+            )
         try:
             graph.update(
                 node_id,

@@ -25,58 +25,33 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Callable
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from athena.concurrency import run_blocking
 from athena.protocol.ids import new_id
-from athena.worldstate.dependencies import DependencyKind, DependencyRef
+from athena.worldstate.durable_claims import DurableClaimMixin
+from athena.worldstate.invariants import InvariantSet
+from athena.worldstate.dependencies import (
+    Claim,
+    ClaimStatus,
+    DependencyChange,
+    DependencyKind,
+    DependencyRef,
+    dependency_matches,
+)
 
-
-@dataclass(frozen=True)
-class DependencyChange:
-    """One observed dependency change; typed invalidation authority (item 5)."""
-
-    kind: DependencyKind
-    reference: str
-    revision: str | None = None
-    digest: str | None = None
 
 if TYPE_CHECKING:  # pragma: no cover
     from athena.worldstate.store import WorldStateStore
 
-__all__ = ["ClaimRegistry", "InvariantSet", "TaskWorldState"]
+__all__ = ["ClaimRegistry", "DependencyChange", "DurableClaimRegistry", "InvariantSet", "TaskWorldState"]
 
 _logger = logging.getLogger("athena.worldstate")
 
 
-class ClaimStatus:
-    VERIFIED = "VERIFIED"
-    STALE = "STALE"
-    CONTRADICTED = "CONTRADICTED"
 
 
-@dataclass
-class Claim:
-    id: str
-    task_id: str | None
-    text: str
-    status: str
-    evidence: dict
-    invalidated_by: list[dict] = field(default_factory=list)
-    depends_on: tuple[DependencyRef, ...] = ()
-
-    @property
-    def depends_on_paths(self) -> tuple[str, ...]:
-        """Compatibility view of workspace-path dependencies."""
-        return tuple(
-            ref.reference for ref in self.depends_on
-            if ref.kind == DependencyKind.WORKSPACE_PATH
-        )
-
-
-class ClaimRegistry:
+class ClaimRegistry(DurableClaimMixin):
     """Claims bound to evidence, invalidated by later mutations.
 
     With ``store=None`` (default) the registry is purely in-memory exactly as
@@ -216,7 +191,7 @@ class ClaimRegistry:
                 matched = True
             else:
                 matched = any(
-                    _dependency_matches(ref, change)
+                    dependency_matches(ref, change)
                     for ref in claim.depends_on
                     for change in changes
                 )
@@ -286,183 +261,6 @@ class ClaimRegistry:
         return claim
 
 
-def _dependency_matches(ref: DependencyRef, change: DependencyChange) -> bool:
-    """Whether one typed ref matches one observed dependency change.
-
-    Workspace-path refs use prefix semantics (unchanged from _paths_overlap);
-    other kinds match by exact reference.
-    """
-    if ref.kind != change.kind:
-        return False
-    if ref.kind == DependencyKind.WORKSPACE_PATH:
-        # Prefix matching: a change under a watched directory ref makes it stale.
-        pat = ref.reference
-        if not pat or pat == "*":
-            return True
-        return change.reference == pat or change.reference.startswith(pat.rstrip("/") + "/")
-    if ref.reference != change.reference:
-        return False
-    # A revision/digest change marks it stale; same revision means current.
-    if change.revision is not None and ref.revision is not None:
-        return ref.revision != change.revision
-    if change.digest is not None and ref.digest is not None:
-        return ref.digest != change.digest
-    # No revision/digest on either side: the reference itself changed.
-    return True
-
-
-def _paths_overlap(patterns: tuple[str, ...], path: str) -> bool:
-    if not patterns:
-        return True  # a claim with no scoping depends on the whole workspace
-    for pat in patterns:
-        if not pat or pat == "*":
-            return True
-        if path == pat or path.startswith(pat.rstrip("/") + "/"):
-            return True
-    return False
-
-
-# ---------------------------------------------------------------------------
-# Continuous invariants
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class Invariant:
-    id: str
-    description: str
-    probe: Callable[..., Any] | None  # async callable -> bool
-    required: bool = True
-
-
-class InvariantSet:
-    """Pre-commit safety envelope: probes run once per speculative
-    experiment, after shadow execution and before commit touches
-    reality (P1-22).
-
-    The docstring previously claimed "probes run after each mutation
-    batch" — no mutation boundary consumes this class. It is evaluated
-    once, by the fusion orchestrator, on the shadow copy before a
-    verified branch may commit.
-    """
-
-    def __init__(self, *, task_id: str | None = None, store: WorldStateStore | None = None) -> None:
-        self.task_id = task_id
-        self._store = store
-        self.invariants: dict[str, Invariant] = {}
-        self.violations: list[dict] = []
-        self._pending: set[asyncio.Task] = set()
-
-    def add(
-        self,
-        description: str,
-        probe: Callable[..., Any] | None = None,
-        *,
-        invariant_id: str | None = None,
-        required: bool = True,
-        definition: dict[str, Any] | None = None,
-    ) -> str:
-        iid = invariant_id or new_id("inv")
-        self.invariants[iid] = Invariant(
-            id=iid, description=description, probe=probe, required=required
-        )
-        if self._store is not None:
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
-            if loop is not None:
-                task = loop.create_task(
-                    self._store.save_invariant(
-                        {
-                            "id": iid,
-                            "task_id": self.task_id,
-                            "description": description,
-                            "definition": definition or {"type": "callable"},
-                            "required": required,
-                        }
-                    )
-                )
-                self._pending.add(task)
-                task.add_done_callback(self._pending.discard)
-        return iid
-
-    async def flush(self) -> None:
-        if self._pending:
-            await asyncio.gather(*list(self._pending))
-
-    async def check_all(self) -> dict:
-        """Run every probe; return a summary and record violations."""
-        results: list[dict] = []
-        ok_all = True
-        for inv in list(self.invariants.values()):
-            if inv.probe is None:
-                passed = False
-                detail = {
-                    "invariant": inv.id,
-                    "description": inv.description,
-                    "passed": False,
-                    "error": "invariant has no executable probe",
-                    "required": inv.required,
-                }
-                results.append(detail)
-                if inv.required:
-                    ok_all = False
-                    self.violations.append(
-                        {
-                            "invariant": inv.id,
-                            "description": inv.description,
-                        }
-                    )
-                continue
-            try:
-                passed = bool(await inv.probe())
-            except Exception as exc:  # noqa: BLE001 - invariant probes are user-defined
-                passed = False
-                _logger.warning("invariant %s probe failed: %s", inv.id, exc)
-                results.append(
-                    {
-                        "invariant": inv.id,
-                        "description": inv.description,
-                        "passed": False,
-                        "error": str(exc),
-                        "required": inv.required,
-                    }
-                )
-                if inv.required:
-                    ok_all = False
-                continue
-            results.append(
-                {
-                    "invariant": inv.id,
-                    "description": inv.description,
-                    "passed": passed,
-                    "required": inv.required,
-                }
-            )
-            if not passed:
-                if inv.required:
-                    ok_all = False
-                self.violations.append(
-                    {
-                        "invariant": inv.id,
-                        "description": inv.description,
-                    }
-                )
-        if self._store is not None and self.task_id is not None:
-            for result in results:
-                await self._store.record_invariant_result(
-                    {
-                        "id": new_id("inv-result"),
-                        "invariant_id": result["invariant"],
-                        "task_id": self.task_id,
-                        "passed": result["passed"],
-                        "error": result.get("error"),
-                        "details": result,
-                    }
-                )
-            await self.flush()
-        return {"ok": ok_all, "results": results, "violations": list(self.violations)}
 
 
 # ---------------------------------------------------------------------------
@@ -633,3 +431,6 @@ class TaskWorldState:
         # Do not initialize the process-wide default executor for this small
         # observation; embedded hosts may hang during its shutdown.
         return await run_blocking(_git)
+
+
+DurableClaimRegistry = ClaimRegistry

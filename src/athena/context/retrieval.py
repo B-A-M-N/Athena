@@ -373,8 +373,14 @@ class ContextRetrieval:
                     str(item) for item in getattr(inventory, "resource_classes", ()) or ()
                 ),
                 "task_properties": {
-                    "work_class": str(getattr(plan, "work_class", "") or ""),
-                    "speculation_depth": str(getattr(plan, "speculation_depth", "") or ""),
+                    "work_class": str(
+                        getattr(getattr(plan, "work_class", None), "value", "")
+                        or ""
+                    ),
+                    "speculation_depth": str(
+                        getattr(getattr(plan, "speculation_depth", None), "value", "")
+                        or ""
+                    ),
                     "mutation_mode": str(getattr(mutation_mode, "value", mutation_mode) or ""),
                 },
                 "incompatible_intents": (),

@@ -47,14 +47,14 @@ class _SearchHarness:
         return (True, True)
 
 
-def _search(descriptors, query):
+def _search(descriptors, query, mode="automatic_disclosure"):
     harness = _SearchHarness(descriptors)
     return CapabilitySearch(
         records=harness.records,
         list_descriptors=harness.list_descriptors,
         prerequisite_status=harness.prerequisite_status,
         optimizer=AffordanceOptimizer(),
-    ).search(query)
+    ).search(query, mode=mode)
 
 
 def test_operation_and_property_names_are_searchable():
@@ -68,9 +68,16 @@ def test_input_property_name_is_searchable():
     assert any(item["id"] == "mcp_deploy_pipeline" for item in results)
 
 
-def test_resource_class_is_searchable():
-    results = _search([_descriptor()], "network")
+def test_resource_class_is_searchable_in_explicit_mode():
+    """Generic resource tokens may stand alone during explicit search."""
+    results = _search([_descriptor()], "network", mode="explicit_reflection_search")
     assert any(item["id"] == "mcp_deploy_pipeline" for item in results)
+
+
+def test_resource_class_alone_does_not_fill_automatic_disclosure():
+    """Generic resource tokens supplement but do not drive automatic mode."""
+    results = _search([_descriptor()], "network")
+    assert not any(item["id"] == "mcp_deploy_pipeline" for item in results)
 
 
 def test_unrelated_query_still_excluded():

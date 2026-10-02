@@ -130,6 +130,46 @@ class ComputationalCheckpointManifest:
         }
 
 
+class CheckpointEvidenceResolution:
+    """Resolve WorkGraph evidence refs against actual checkpoint manifests.
+
+    A serialized ``verification_status`` is diagnostic material only.  This
+    port re-reads the immutable checkpoint manifest and requires the
+    service-issued ``verification_receipt`` metadata, checkpoint id, and task
+    ownership to agree before returning VERIFIED.
+    """
+
+    def __init__(self, manager: "CheckpointManager") -> None:
+        self._manager = manager
+
+    def resolve(self, ref: Any) -> str:
+        if str(getattr(ref, "source_kind", "") or "") != "verification_receipt":
+            return "UNKNOWN"
+        checkpoint_id = str(getattr(ref, "source_id", "") or "")
+        task_id = str(getattr(ref, "task_id", "") or "")
+        digest = str(getattr(ref, "digest", "") or "")
+        if not checkpoint_id or not task_id:
+            return "UNRESOLVED"
+        try:
+            manifest = self._manager._inspect_sync(checkpoint_id)
+        except (FileNotFoundError, OSError, ValueError):
+            return "UNRESOLVED"
+        if not isinstance(manifest, dict):
+            return "UNRESOLVED"
+        if str(manifest.get("task_id") or "") != task_id:
+            return "UNRESOLVED"
+        if digest and str(manifest.get("digest") or "") != digest:
+            return "STALE"
+        metadata = manifest.get("metadata")
+        if not isinstance(metadata, dict):
+            return "UNRESOLVED"
+        if str(metadata.get("kind") or "") != "verified_work_milestone":
+            return "UNRESOLVED"
+        if str(metadata.get("task_id") or "") != task_id:
+            return "UNRESOLVED"
+        return "VERIFIED"
+
+
 class CheckpointManager:
     def __init__(self, root: str, ref_store: Any | None = None) -> None:
         """Create a checkpoint manager with a mandatory durable root.

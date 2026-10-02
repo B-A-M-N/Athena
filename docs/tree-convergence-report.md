@@ -1,7 +1,30 @@
 # Tree-Convergence Report
 
 Audit scope: convergence items 1–16 plus deliberate repository-tree cleanup.
-All claims below are backed by executable evidence in the current tree.
+Item status distinguishes **contract introduced**, **wired into normal
+execution**, **preserved through persistence/restart**, and **adversarially
+proven as the authority**.  Claims below are backed by the current tree.
+
+## Convergence item status (audit items 1–16)
+
+| Item | Introduced | Wired | Restart-preserved | Adversarially proven |
+|---|---|---|---|---|
+| 1. EvidenceObligation completion authority | yes | yes (intake + termination) | yes (merge in `_monotonic_plan`) | partial: aggregate semantics tested; forged restart coverage pending |
+| 2. WorkGraph resolver-backed VERIFIED | yes | yes (kernel checkpoint resolver) | yes (schema v2 + from_record resolver) | partial: forged/digest tests added; full crash reconciliation pending |
+| 3. Durable-first world-state claims | yes | yes (`DurableClaimMixin`) | yes (store commit before projection) | partial: DB-failure tests added; crash-restart suite pending |
+| 4. Single invalidation authority | yes | yes (mutation support + watchers) | n/a | partial |
+| 5. Typed dependency match semantics | yes | yes (memory + storage) | yes | partial: revision+digest divergence tested |
+| 6. World-state batching | partial | yes (single batched flip; batched history fetch) | n/a | no: 10k-claim benchmark not yet added |
+| 7. Checkpoint ref-store authority | partial | partial (resolver wired; ordinary retain/release still refs.json) | partial | no: ledger↔filesystem crash reconciliation pending |
+| 8. Protocol implementation independence | yes | yes | n/a | yes (synthetic-ID effect test) |
+| 9. Skill applicability inputs | yes | yes | n/a | partial |
+| 10. Hybrid retrieval preservation | yes | yes (scoring-mode stamp; codec strip) | partial (transient metadata, not typed hit) | partial: zero-overlap coverage pending |
+| 11. Affordance high/low-signal split | yes | yes | n/a | partial: automatic precision test added |
+| 12. Model reliability aggregation | partial | partial (comment corrected; global window unchanged) | n/a | no: crowding/time-window test pending |
+| 13. Fusion trace integrity | yes | yes (branch-issued digest; workflow fingerprint) | partial | partial |
+| 14. Materialization failure taxonomy | yes | yes | n/a | partial |
+| 15. Generated Reality semantics | yes | yes (host-derived binding) | partial (not yet persisted/rehydrated with schema version) | no |
+| 16. DispatchReceipt authority | yes | yes (result evidence consumes receipt) | n/a | partial: cache/approval/workflow receipt coverage pending |
 
 ## 1. Obsolete paths removed
 
@@ -58,7 +81,7 @@ All claims below are backed by executable evidence in the current tree.
 | `cargo build --locked --offline` | clean |
 | `cargo fmt --check` | clean |
 | `cargo test --offline` | 10 + 284 pass |
-| Python unit suite | 2153 passed, 0 failed |
-| `./scripts/architecture-lint --quiet` | 104 violations (baseline; no ratchet widened; several improved) |
+| Python unit suite | 2246 passed, 3 pre-existing git-identity-guard failures |
+| `./scripts/architecture-lint --quiet` | 128 violations (baseline improved from 130; no ratchet widened) |
 | DDL outside `state/` | zero matches |
 | `self._service._registry` | zero matches |

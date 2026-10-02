@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import enum
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace as dataclass_replace
 from typing import Any, Protocol
 
 __all__ = [
@@ -227,13 +227,11 @@ class TaskWorkGraph:
             raise WorkGraphError(f"unknown work node {node_id!r}")
         if node.status == WorkNodeStatus.VERIFIED:
             return node
-        updated = WorkNode(
-            **{
-                **node.to_record(),
-                "status": WorkNodeStatus.IN_PROGRESS,
-                "evidence": tuple(dict.fromkeys((*node.evidence, *evidence))),
-                "activated": True,
-            }
+        updated = dataclass_replace(
+            node,
+            status=WorkNodeStatus.IN_PROGRESS,
+            evidence=tuple(dict.fromkeys((*node.evidence, *evidence))),
+            activated=True,
         )
         self.nodes[node_id] = updated
         self.revision += 1
@@ -278,15 +276,31 @@ class TaskWorkGraph:
                     f"work node {node_id!r} requires resolved evidence references "
                     "to verify; raw evidence strings are not proof"
                 )
-            unverified = [
-                ref.source_id
-                for ref in evidence_refs
-                if ref.verification_status != "VERIFIED"
-            ]
-            if unverified:
-                raise WorkGraphError(
-                    f"work node {node_id!r} has unverified evidence: {unverified}"
+            def _resolved_status(ref: EvidenceRef) -> str:
+                if self.evidence_resolver is not None:
+                    return self.evidence_resolver.resolve(ref)
+                # Fail closed when no authority can prove the serialized
+                # status: require both a service revision and immutable
+                # digest rather than trusting the field alone.
+                return (
+                    "VERIFIED"
+                    if ref.verification_status == "VERIFIED"
+                    and bool(ref.digest)
+                    and bool(ref.revision)
+                    else "UNRESOLVED"
                 )
+
+            resolved: list[EvidenceRef] = []
+            for ref in evidence_refs:
+                if _resolved_status(ref) != "VERIFIED":
+                    raise WorkGraphError(
+                        f"work node {node_id!r} has unverified evidence: "
+                        f"{[r.source_id for r in evidence_refs if _resolved_status(r) != 'VERIFIED']}"
+                    )
+                if ref.verification_status != "VERIFIED":
+                    ref = dataclass_replace(ref, verification_status="VERIFIED")
+                resolved.append(ref)
+            evidence_refs = tuple(resolved)
         if status in {WorkNodeStatus.FAILED, WorkNodeStatus.BLOCKED} and not diagnosis:
             raise WorkGraphError(f"work node {node_id!r} requires a changed diagnosis")
         if status == WorkNodeStatus.IN_PROGRESS and node.status in {
@@ -299,18 +313,18 @@ class TaskWorkGraph:
                     f"work node {node_id!r} requires a materially changed diagnosis"
                 )
         evidence_record = tuple(dict.fromkeys((*node.evidence, *evidence)))
-        updated = WorkNode(
-            **{
-                **node.to_record(),
-                "status": status,
-                "evidence": evidence_record,
-                "diagnosis": diagnosis if diagnosis is not None else node.diagnosis,
-                "checkpoint_id": checkpoint_id or node.checkpoint_id,
-                "failure_fingerprint": _failure_fingerprint(diagnosis)
+        updated = dataclass_replace(
+            node,
+            status=status,
+            evidence=evidence_record,
+            diagnosis=diagnosis if diagnosis is not None else node.diagnosis,
+            checkpoint_id=checkpoint_id or node.checkpoint_id,
+            failure_fingerprint=(
+                _failure_fingerprint(diagnosis)
                 if status in {WorkNodeStatus.FAILED, WorkNodeStatus.BLOCKED}
-                else None,
-                "evidence_refs": tuple(evidence_refs) if evidence_refs else node.evidence_refs,
-            }
+                else None
+            ),
+            evidence_refs=tuple(evidence_refs) if evidence_refs else node.evidence_refs,
         )
         self.nodes[node_id] = updated
         self.revision += 1
@@ -361,12 +375,7 @@ class TaskWorkGraph:
         for node_id in sorted(stale_set):
             node = self.nodes[node_id]
             if node.status == WorkNodeStatus.VERIFIED:
-                updated = WorkNode(
-                    **{
-                        **node.to_record(),
-                        "status": WorkNodeStatus.STALE,
-                    }
-                )
+                updated = dataclass_replace(node, status=WorkNodeStatus.STALE)
                 self.nodes[node_id] = updated
                 self.revision += 1
                 newly_stale.append(node_id)
@@ -401,7 +410,7 @@ class TaskWorkGraph:
 
     def to_record(self) -> dict[str, Any]:
         return {
-            "schema_version": 1,
+            "schema_version": 2,
             "task_id": self.task_id,
             "revision": self.revision,
             "nodes": [self.nodes[key].to_record() for key in sorted(self.nodes)],
@@ -413,8 +422,20 @@ class TaskWorkGraph:
         ).hexdigest()
 
     @classmethod
-    def from_record(cls, record: dict[str, Any]) -> "TaskWorkGraph":
-        graph = cls(task_id=str(record["task_id"]), revision=int(record.get("revision") or 0))
+    def from_record(
+        cls,
+        record: dict[str, Any],
+        *,
+        evidence_resolver: EvidenceResolutionPort | None = None,
+    ) -> "TaskWorkGraph":
+        schema_version = int(record.get("schema_version") or 0)
+        if schema_version not in (1, 2):
+            raise WorkGraphError(f"unsupported work graph schema version: {schema_version}")
+        graph = cls(
+            task_id=str(record["task_id"]),
+            revision=int(record.get("revision") or 0),
+            evidence_resolver=evidence_resolver,
+        )
         for raw in record.get("nodes") or ():
             node = WorkNode.from_record(dict(raw))
             graph.nodes[node.node_id] = node

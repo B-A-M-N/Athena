@@ -36,6 +36,7 @@ from athena.protocol.capabilities import (
     DispatchProvenance,
     EffectClass,
 )
+from athena.capabilities.runtime_escalation import RuntimeEscalation
 from athena.protocol.errors import CapabilityUnavailable, PersistenceError
 from athena.protocol.ids import new_id
 from athena.protocol.events import EV
@@ -442,7 +443,7 @@ class DispatchRepair(_Mechanism):
         directives: DispatchDirectives | None = None,
     ) -> PreparedCapabilityCall:
         """Repair, validate, and resolve one call into one invocation snapshot."""
-        return (
+        prepared = (
             await self._prepare_each(
                 [request],
                 workspace=workspace,
@@ -452,6 +453,12 @@ class DispatchRepair(_Mechanism):
                 else None,
             )
         )[0]
+        # Runtime complexity observation is not admission authority: it
+        # records actual resolved effects so a lexical admission miss cannot
+        # downgrade a genuinely mutation-heavy operation (audit item 17).
+        if prepared.executor is not None:
+            RuntimeEscalation(self._d)._ledger.record_prepared(prepared)
+        return prepared
 
     async def _preflight_batch(
         self,

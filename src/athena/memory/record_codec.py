@@ -45,6 +45,8 @@ _NS_KEYS = frozenset(
         SUPERSEDES_KEY,
         CONTRADICTED_BY_KEY,
         RETRIEVAL_SCORE_KEY,
+        "_athena:vector_score",
+        "_athena:scoring_mode",
     }
 )
 

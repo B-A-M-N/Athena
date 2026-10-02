@@ -57,7 +57,9 @@ def _request():
 
 
 async def test_tier1_reuses_equivalent_workflow(tmp_path):
-    existing = _FakeWorkflow("wf_1", "fusion_branch_fs")
+    from athena.fusion.branch_synthesis import _workflow_fingerprint
+    fingerprint = _workflow_fingerprint([{"capability_id": "fs", "arguments": {}}])
+    existing = _FakeWorkflow("wf_1", "fusion_branch_" + fingerprint[:16])
     store = _FakeWorkflowStore([existing])
     branch = _FakeBranch(proposal=[{"capability_id": "fs", "arguments": {}}], verification=[{"status": "verified"}], tmp_dir=tmp_path)
     branch.verification_certificate = {"certificate_hash": "abc", "task_id": "task_1", "branch_id": "branch_1"}

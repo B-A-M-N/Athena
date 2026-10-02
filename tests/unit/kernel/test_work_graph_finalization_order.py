@@ -75,7 +75,11 @@ async def test_completion_walks_dependent_milestones_with_canonical_proof(tmp_pa
     class Checkpoints:
         async def capture(self, **kwargs):
             captured.append(kwargs["label"])
-            return {"id": f"checkpoint-{len(captured)}"}
+            return {
+                "id": f"checkpoint-{len(captured)}",
+                "workspace_fingerprint": f"digest-{len(captured)}",
+                "timestamp": f"rev-{len(captured)}",
+            }
 
     class Tasks:
         async def update_metadata(self, task_id, values):

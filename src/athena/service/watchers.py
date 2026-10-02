@@ -1,14 +1,13 @@
 """Watcher polling and claim invalidation boundary."""
-
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-import os
 from collections.abc import Mapping
 from typing import Any
 
+from athena.service.watch_dependencies import invalidate_watch_claims
 from athena.protocol.capabilities import (
     CapabilityRequest,
     CapabilityRequestOrigin,
@@ -103,47 +102,11 @@ class ServiceWatchAPI:
                     registry.record_poll_success()
 
     async def _invalidate_watch_claims(self, payload: Mapping[str, Any]) -> None:
-        raw_changes = payload.get("changes")
-        if isinstance(raw_changes, list):
-            changes = [str(item).removesuffix(" (removed)") for item in raw_changes if str(item)]
-        else:
-            changes = []
-        if payload.get("kind") == "process":
-            changes = ["*"]
-        if not changes:
-            return
-        root = os.path.realpath(str(payload.get("root") or ""))
-        default_workspace = self._watch_ports.default_workspace
-        workspace_root = os.path.realpath(str(getattr(default_workspace, "root", "")))
-        if root and workspace_root and root != workspace_root:
-            if root.startswith(workspace_root + os.sep):
-                prefix = os.path.relpath(root, workspace_root)
-                changes = [os.path.join(prefix, path) for path in changes]
-            else:
-                return
-        cache = self._watch_ports.world_states or {}
-        for world_state in list(cache.values()):
-            world_state.claims.invalidate_for_paths(changes)
-        index_coordinator = self._watch_ports.project_index_coordinator
-        if index_coordinator is not None:
-            absolute_changes = [
-                os.path.join(root or workspace_root, path)
-                if path != "*"
-                else (root or workspace_root)
-                for path in changes
-            ]
-            index_coordinator.mark_stale_for_paths(absolute_changes)
-        store = self._watch_ports.world_state_store
-        if store is not None:
-            try:
-                await store.invalidate_for_paths(None, changes)
-            except Exception as exc:
-                _logger.warning("durable watch claim invalidation failed: %s", exc)
+        await invalidate_watch_claims(self._watch_ports, payload, logger=_logger)
 
     async def _cleanup_task_watches(self, task, result) -> None:
         registry = self._watch_ports.watch_registry
         if registry is not None:
             registry.remove_task(getattr(task, "id", None))
-
 
 __all__ = ["ServiceWatchAPI"]

@@ -659,9 +659,37 @@ class SynthesisEngine:
             cap,
             child=child,
             runtime_effects=runtime_effects,
+            workspace_binding=self._derive_workspace_binding(cap, runtime_effects),
             proof_sink=proof_sink,
             candidate_sink=candidate_sink,
         )
+
+    def _derive_workspace_binding(
+        self,
+        cap: SyntheticCapability,
+        runtime_effects: frozenset[str],
+    ) -> str:
+        """Derive Reality workspace binding from execution authority.
+
+        A generated capability is project-bound only when the host actually
+        grants the governed effects that require a project workspace
+        (filesystem writes or capability-mediated nested effects).  Read-
+        only sandboxed execution without nested authority stays process-
+        bound regardless of the task ID that observed it.  The derived
+        contract is persisted in the proof record and revalidated on
+        hydration.
+        """
+        sandbox_write = bool(
+            runtime_effects & {"WRITE_LOCAL", "DELETE", "SPAWN_PROCESS"}
+        )
+        nested_authority = bool(
+            set(cap.required_capabilities)
+            and getattr(getattr(self, "_dispatcher", None), "registry", None)
+            is not None
+        )
+        if sandbox_write or nested_authority:
+            return "project"
+        return "process"
 
     def _runtime_effective_effects(
         self,

@@ -9,10 +9,35 @@ routes through the synthesis authority.
 
 from __future__ import annotations
 
+import enum
 import os
+from dataclasses import dataclass
 from typing import Any
 
 from athena.workflows.models import Workflow, WorkflowStep
+
+
+class MaterializationOutcomeKind(str, enum.Enum):
+    """Typed synthesis materialization boundary (audit item 14)."""
+
+    NOT_MATERIALIZABLE = "not_materializable"
+    PERSISTENCE_FAILURE = "persistence_failure"
+    VERIFICATION_FAILURE = "verification_failure"
+    SYNTHESIS_BUG = "synthesis_bug"
+
+
+@dataclass(frozen=True)
+class MaterializationOutcome:
+    """Typed distinction between unavailable and failed materialization.
+
+    NOT_MATERIALIZABLE legitimately advances to the unavailable tier.
+    Persistence/verification/synthesis failures are failures with
+    diagnostics; callers must not silently rebrand them as unavailable.
+    """
+
+    kind: MaterializationOutcomeKind
+    detail: str = ""
+
 
 
 __all__ = ["BranchSynthesisMechanism"]
@@ -140,7 +165,7 @@ class BranchSynthesisMechanism:
         # trace to construct/validate a generated capability.
         if self._synthesis is not None:
             generated = await self._materialize_via_synthesis(request, provenance)
-            if generated is not None:
+            if isinstance(generated, dict):
                 return {
                     **generated,
                     "materialization_tier": "generated_capability",
@@ -148,6 +173,18 @@ class BranchSynthesisMechanism:
                     "workspace_fingerprint": workspace_fingerprint,
                     "verification_environment": environment_record,
                     "provenance": provenance,
+                }
+            if isinstance(generated, MaterializationOutcome) and generated.kind is not MaterializationOutcomeKind.NOT_MATERIALIZABLE:
+                return {
+                    "admitted": False,
+                    "materialization_tier": "failed",
+                    "failure_kind": generated.kind.value,
+                    "detail": generated.detail,
+                    "branch_id": branch.id if branch is not None else None,
+                    "workspace_fingerprint": workspace_fingerprint,
+                    "verification_environment": environment_record,
+                    "provenance": provenance,
+                    "reason": "synthesis materialization failed",
                 }
 
         # No tier succeeded: return a typed unavailable result rather than
@@ -183,10 +220,22 @@ class BranchSynthesisMechanism:
         )
         if trace.verification_certificate_digest and trace.verification_certificate_digest != certificate_digest:
             raise ValueError("trace bundle certificate does not match the current branch")
-        # The bundle must be self-consistent.
-        record = trace.to_record()
-        if record.get("bundle_digest") != trace.digest():
-            raise ValueError("trace bundle digest does not match its content")
+        # Independently issued proof: the branch/certificate side must carry
+        # the trace bundle digest it observed.  Comparing the request's own
+        # record against its own digest is tautological and proves nothing.
+        issued_digest = ""
+        branch_record = getattr(branch, "to_record", None)
+        branch_payload = branch_record() if callable(branch_record) else {}
+        if isinstance(branch_payload, dict):
+            issued_digest = str(branch_payload.get("trace_bundle_digest") or "")
+        if not issued_digest and hasattr(branch, "trace_bundle_digest"):
+            issued_digest = str(getattr(branch, "trace_bundle_digest") or "")
+        if not issued_digest:
+            raise ValueError(
+                "trace bundle requires an independently issued digest from the branch side"
+            )
+        if issued_digest != trace.digest():
+            raise ValueError("trace bundle digest does not match the branch-issued digest")
 
     async def _find_equivalent_workflow(
         self, branch: Any, branch_record: dict[str, Any] | None
@@ -195,16 +244,15 @@ class BranchSynthesisMechanism:
         store = self._workflow_store
         if store is None or branch is None:
             return None
-        cap_ids = sorted({
-            step["capability_id"]
+        steps = [
+            step
             for step in (getattr(branch, "proposal", None) or ())
             if isinstance(step, dict) and step.get("capability_id")
-        })
-        if not cap_ids:
+        ]
+        if not steps:
             return None
-        expected_name = "fusion_branch_" + "_".join(
-            cid.replace("-", "_").replace(".", "_") for cid in cap_ids
-        )[:64]
+        fingerprint = _workflow_fingerprint(steps)
+        expected_name = "fusion_branch_" + fingerprint[:16]
         try:
             list_method = getattr(store, "list", None)
             if list_method is None:
@@ -227,7 +275,10 @@ class BranchSynthesisMechanism:
         """Tier 3: ask the canonical synthesis authority to materialize."""
         synthesis = self._synthesis
         if synthesis is None:
-            return None
+            return MaterializationOutcome(
+                kind=MaterializationOutcomeKind.NOT_MATERIALIZABLE,
+                detail="synthesis authority is not configured",
+            )
         trace = getattr(request, "trace", None)
         trace_record = trace.to_record() if trace is not None else {}
         try:
@@ -246,14 +297,30 @@ class BranchSynthesisMechanism:
 
             if _inspect.isawaitable(result):
                 result = await result
-            if isinstance(result, dict) and result.get("capability_id"):
-                return {
-                    "capability_id": result["capability_id"],
-                    "admitted": True,
-                }
-        except (OSError, RuntimeError, TypeError, ValueError):
-            return None
-        return None
+        except (OSError, RuntimeError) as exc:
+            return MaterializationOutcome(
+                kind=MaterializationOutcomeKind.PERSISTENCE_FAILURE,
+                detail=str(exc),
+            )
+        except (TypeError, ValueError) as exc:
+            return MaterializationOutcome(
+                kind=MaterializationOutcomeKind.VERIFICATION_FAILURE,
+                detail=str(exc),
+            )
+        except Exception as exc:  # noqa: BLE001 - synthesis boundary diagnostics
+            return MaterializationOutcome(
+                kind=MaterializationOutcomeKind.SYNTHESIS_BUG,
+                detail=str(exc),
+            )
+        if isinstance(result, dict) and result.get("capability_id"):
+            return {
+                "capability_id": result["capability_id"],
+                "admitted": True,
+            }
+        return MaterializationOutcome(
+            kind=MaterializationOutcomeKind.NOT_MATERIALIZABLE,
+            detail="synthesis returned no capability id",
+        )
 
     @staticmethod
     def _derive_workflow_from_evidence(
@@ -341,3 +408,19 @@ class BranchSynthesisMechanism:
             if fingerprint != branch_record["candidate_fingerprint"]:
                 raise ValueError("synthesis branch workspace fingerprint changed before validation")
         return fingerprint
+
+
+def _workflow_fingerprint(steps: list[dict]) -> str:
+    """Canonical fingerprint over ordered capability steps and arguments."""
+    import hashlib
+    import json as _json
+
+    payload = [
+        {
+            "capability_id": str(step.get("capability_id") or ""),
+            "arguments": step.get("arguments") or {},
+        }
+        for step in steps
+    ]
+    encoded = _json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

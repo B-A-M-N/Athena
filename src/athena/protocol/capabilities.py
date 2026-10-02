@@ -375,10 +375,6 @@ class CapabilityDescriptor:
         if op not in self.operation_effects:
             raise ValueError(f"operation {op!r} has no declared effect classification")
         effects = set(self.operation_effects[op])
-        if self.id == "network" and op == "http":
-            method = str(arguments.get("method") or "GET").upper()
-            if method not in {"GET", "HEAD", "OPTIONS"}:
-                effects.add(EffectClass.NETWORK_WRITE)
         outside = effects - set(self.effects)
         if outside:
             raise ValueError(

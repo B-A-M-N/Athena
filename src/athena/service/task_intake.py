@@ -6,10 +6,13 @@ from dataclasses import replace
 from typing import Any, Mapping
 
 from athena.protocol.ids import new_id
+from athena.service.evidence_obligation import (
+    derive_evidence_obligation,
+    merge_evidence_obligations,
+)
 from athena.protocol.tasks import (
     AgentRequest,
     AutonomyLevel,
-    ContextRef,
     MutationMode,
     NetworkPolicy,
     ResourceBudget,
@@ -24,11 +27,10 @@ from athena.service.work_classification import SpeculationDepth, WorkClass, deci
 from athena.protocol.task_codec import decode_criteria
 from athena.protocol.tasks import CapabilityPolicy
 from athena.service.records import default_model_policy
+from athena.service.task_context_refs import context_refs_from_attachments
 from athena.service.task_intake_ports import TaskIntakePorts
 
-# Privacy values ModelRouter treats as a hard LOCAL-only gate. Network-DENY
-# workspaces narrow task model policy into this
-# set; "local-preferred" deliberately is not in it because the
+# ModelRouter LOCAL-only privacy gate (network-DENY narrowing).
 OFFLINE_MODEL_PRIVACY = frozenset({"offline", "local"})
 
 
@@ -55,12 +57,7 @@ _PLAN_VERIFICATION_RANK = {
 
 
 def _monotonic_plan(persisted: TaskExecutionPlan, derived: TaskExecutionPlan) -> TaskExecutionPlan:
-    """Merge a persisted plan and current deterministic floor without downgrade.
-
-    Isolation and proof floors are independently monotonic; the persisted
-    work class or speculation depth may be strengthened only when the current
-    deterministic classifier proves a higher requirement.
-    """
+    """Merge persisted plan and deterministic floor without downgrade."""
     return TaskExecutionPlan(
         work_class=max(
             (persisted.work_class, derived.work_class),
@@ -78,6 +75,9 @@ def _monotonic_plan(persisted: TaskExecutionPlan, derived: TaskExecutionPlan) ->
         verification_floor=max(
             (persisted.verification_floor, derived.verification_floor),
             key=lambda value: _PLAN_VERIFICATION_RANK[value],
+        ),
+        evidence_obligation=merge_evidence_obligations(
+            persisted.evidence_obligation, derived.evidence_obligation
         ),
     )
 
@@ -112,6 +112,31 @@ class TaskIntake:
                 if decision.work_class is WorkClass.COMPLEX_CODING
                 else VerificationStrength.NONE
             ),
+        )
+        derived_floor = TaskExecutionPlan(
+            work_class=ProtocolWorkClass(decision.work_class.value),
+            speculation_depth=ProtocolSpeculationDepth(decision.depth.value),
+            isolation_floor=(
+                workspace.mutation_mode if workspace is not None else MutationMode.DIRECT
+            ),
+            verification_floor=(
+                VerificationStrength.STRONG
+                if decision.work_class is WorkClass.COMPLEX_CODING
+                else VerificationStrength.NONE
+            ),
+            evidence_obligation=derive_evidence_obligation(
+                work_class=decision.work_class,
+                acceptance_criteria=spec.acceptance_criteria,
+                capability_policy=spec.capability_policy,
+                mutation_mode=workspace.mutation_mode if workspace is not None else None,
+            ),
+        )
+        current_plan = TaskExecutionPlan(
+            work_class=derived_floor.work_class,
+            speculation_depth=derived_floor.speculation_depth,
+            isolation_floor=derived_floor.isolation_floor,
+            verification_floor=derived_floor.verification_floor,
+            evidence_obligation=derived_floor.evidence_obligation,
         )
         if trusted and spec.execution_plan is not None:
             # A trusted internal schedule snapshot is admission authority, not
@@ -268,11 +293,31 @@ class TaskIntake:
             if work_class is WorkClass.COMPLEX_CODING
             else VerificationStrength.NONE
         )
+        # Typed acceptance criteria are authoritative over legacy metadata.
+        raw_criteria = meta.pop("acceptance_criteria", None)
+        legacy_criteria = decode_criteria(raw_criteria) if raw_criteria is not None else ()
+        if self_host:
+            criteria = legacy_criteria
+        else:
+            criteria = self._ports.normalize_acceptance(request)
+        # Normalize requested_capabilities into the capability policy.
+        cap_policy = request.capability_policy
+        if request.requested_capabilities:
+            requested = tuple(sorted(request.requested_capabilities))
+            if cap_policy is not None and set(requested) != set(cap_policy.allow):
+                raise ValueError("requested_capabilities conflicts with capability_policy.allow")
+            cap_policy = cap_policy or CapabilityPolicy(allow=requested)
         execution_plan = TaskExecutionPlan(
             work_class=protocol_work_class,
             speculation_depth=protocol_depth,
             isolation_floor=ws.mutation_mode if ws is not None else MutationMode.DIRECT,
             verification_floor=verification_floor,
+            evidence_obligation=derive_evidence_obligation(
+                work_class=work_class,
+                acceptance_criteria=criteria,
+                capability_policy=cap_policy,
+                mutation_mode=ws.mutation_mode if ws is not None else None,
+            ),
         )
         if work_class is not WorkClass.NON_CODING:
             meta["_athena_work_class"] = work_class.value
@@ -281,60 +326,14 @@ class TaskIntake:
                 if work_class is WorkClass.COMPLEX_CODING
                 else SpeculationDepth.NONE.value
             )
-        # Typed acceptance criteria are authoritative. The legacy metadata
-        # spelling remains a compatibility input, but a request carrying both
-        # forms must agree canonically instead of silently choosing one.
-        raw_criteria = meta.pop("acceptance_criteria", None)
-        legacy_criteria = decode_criteria(raw_criteria) if raw_criteria is not None else ()
-        if self_host:
-            criteria = legacy_criteria
-        else:
-            criteria = self._ports.normalize_acceptance(request)
-        # Normalize requested_capabilities into the task's capability policy
-        cap_policy = request.capability_policy
-        if request.requested_capabilities:
-            requested = tuple(sorted(request.requested_capabilities))
-            if cap_policy is not None and set(requested) != set(cap_policy.allow):
-                raise ValueError("requested_capabilities conflicts with capability_policy.allow")
-            cap_policy = cap_policy or CapabilityPolicy(allow=requested)
-        # Persist attachments as context refs so they survive beyond the request
-        context_refs: list[ContextRef] = []
-        for att in request.attachments or []:
-            if isinstance(att, ContextRef):
-                context_refs.append(att)
-            elif hasattr(att, "uri") and hasattr(att, "mime_type"):
-                # ArtifactRef attachments need to survive the request boundary
-                # as canonical context refs, including their media type.
-                context_refs.append(
-                    ContextRef(
-                        kind="artifact",
-                        ref=str(att.uri),
-                        source_id=getattr(att, "id", None),
-                        summary=getattr(att, "producer", None),
-                        mime_type=getattr(att, "mime_type", None),
-                    )
-                )
-            elif isinstance(att, dict):
-                context_refs.append(
-                    ContextRef(
-                        kind=att.get("kind", "artifact"),
-                        ref=str(att.get("ref", att.get("uri", "")) or ""),
-                        source_id=att.get("source_id"),
-                        summary=att.get("summary"),
-                        mime_type=att.get("mime_type"),
-                    )
-                )
+        # Persist attachments as context refs.
+        context_refs = context_refs_from_attachments(request.attachments)
         spec_kwargs: dict = dict(
-            id=request.task_id or new_id("task"),
-            objective=request.prompt,
-            session_id=session_id,
-            workspace=ws,
-            model_policy=model_policy,
+            id=request.task_id or new_id("task"), objective=request.prompt,
+            session_id=session_id, workspace=ws, model_policy=model_policy,
             resource_budget=request.resource_budget or ResourceBudget(),
-            deadline=request.deadline,
-            context_refs=tuple(context_refs),
-            metadata=meta,
-            execution_plan=execution_plan,
+            deadline=request.deadline, context_refs=tuple(context_refs),
+            metadata=meta, execution_plan=execution_plan,
         )
         if criteria:
             spec_kwargs["acceptance_criteria"] = tuple(criteria)

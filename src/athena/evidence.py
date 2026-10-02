@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from athena.protocol.evidence import DispatchReceipt
 from athena.strategy import EXTERNAL_ACTION, EXECUTION, MUTATION, OBSERVATION
 
 __all__ = ["WorkEvidence", "result_qualifies_as_work_evidence"]
@@ -19,6 +20,9 @@ class WorkEvidence:
     operation: str = ""
     call_id: str = ""
     mutation_ref: str | None = None
+    # Neutral causal receipt for executed work that was not itself a
+    # workspace mutation (for example, an executed process or command).
+    causal_ref: str | None = None
     artifact_ref: str | None = None
     external_receipt: str | None = None
     research_ready: bool = False
@@ -84,6 +88,36 @@ def result_qualifies_as_work_evidence(
             return None
     capability_id = str(getattr(result, "capability_id", "") or "")
     base_capability = capability_id.split(".", 1)[0]
+    # Canonical dispatch receipt: authoritative proof path first.
+    receipt = DispatchReceipt.from_result_metadata(
+        call_id=str(getattr(result, "call_id", "") or ""),
+        capability_id=capability_id,
+        metadata=dict(getattr(result, "metadata", None) or {}),
+    )
+    if receipt is not None and receipt.qualifies_as_work_evidence():
+        resolved = {effect.casefold() for effect in receipt.resolved_effects}
+        if resolved & {"write_local", "delete"} or receipt.mutation_ref:
+            kind = MUTATION
+        elif resolved & {"network_write", "external_message", "external_publish"} or receipt.external_receipt:
+            kind = EXTERNAL_ACTION
+        elif resolved & {"execute", "spawn_process"}:
+            kind = EXECUTION
+        else:
+            kind = OBSERVATION
+        return WorkEvidence(
+            kind=kind,
+            capability_id=capability_id,
+            operation=str(
+                (getattr(call, "arguments", None) or {}).get("operation")
+                or (getattr(result, "metadata", None) or {}).get("operation")
+                or ""
+            ).casefold(),
+            call_id=receipt.call_id,
+            mutation_ref=receipt.mutation_ref,
+            artifact_ref=str(getattr(result, "ref_uri", "") or "") or None,
+            external_receipt=receipt.external_receipt,
+            resources=receipt.resolved_resource_ids,
+        )
     if not capability_id or capability_id in _CONTROL_CAPABILITIES:
         return None
     metadata = dict(getattr(result, "metadata", None) or {})

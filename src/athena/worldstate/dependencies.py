@@ -9,9 +9,9 @@ and environment fingerprints are all legitimate dependency domains.
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-__all__ = ["DependencyKind", "DependencyRef"]
+__all__ = ["Claim", "ClaimStatus", "DependencyKind", "DependencyRef", "DependencyChange", "dependency_matches"]
 
 
 class DependencyKind(str, enum.Enum):
@@ -78,3 +78,74 @@ class DependencyRef:
     @classmethod
     def environment(cls, fingerprint: str) -> "DependencyRef":
         return cls(kind=DependencyKind.ENVIRONMENT, reference=fingerprint)
+
+
+@dataclass(frozen=True)
+class DependencyChange:
+    """One observed dependency change (neutral invalidation input)."""
+
+    kind: DependencyKind
+    reference: str
+    revision: str | None = None
+    digest: str | None = None
+
+
+def dependency_matches(ref: DependencyRef, change: DependencyChange) -> bool:
+    """Whether one typed ref matches one observed dependency change.
+
+    Kind/reference mismatch means unrelated. Workspace-path refs use prefix
+    semantics. All version dimensions present on both records are compared;
+    any known mismatch makes the dependency stale. When no version
+    information is available on either side, the reported change itself is
+    sufficient evidence of staleness (conservative).
+    """
+    if ref.kind != change.kind:
+        return False
+    if ref.kind == DependencyKind.WORKSPACE_PATH:
+        pat = ref.reference
+        if not pat or pat == "*":
+            return True
+        reference = change.reference
+        if reference != pat and not reference.startswith(pat.rstrip("/") + "/"):
+            return False
+    elif ref.reference != change.reference:
+        return False
+    changed = False
+    if change.revision is not None and ref.revision is not None:
+        if ref.revision != change.revision:
+            return True
+        changed = True
+    if change.digest is not None and ref.digest is not None:
+        if ref.digest != change.digest:
+            return True
+        changed = True
+    if changed:
+        return False
+    # Same or absent version dimensions: a reported change to the cited
+    # reference invalidates conservatively.
+    return True
+
+
+class ClaimStatus:
+    VERIFIED = "VERIFIED"
+    STALE = "STALE"
+    CONTRADICTED = "CONTRADICTED"
+
+
+@dataclass
+class Claim:
+    id: str
+    task_id: str | None
+    text: str
+    status: str
+    evidence: dict
+    invalidated_by: list[dict] = field(default_factory=list)
+    depends_on: tuple[DependencyRef, ...] = ()
+
+    @property
+    def depends_on_paths(self) -> tuple[str, ...]:
+        """Compatibility view of workspace-path dependencies."""
+        return tuple(
+            ref.reference for ref in self.depends_on
+            if ref.kind == DependencyKind.WORKSPACE_PATH
+        )

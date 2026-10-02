@@ -1,14 +1,4 @@
-"""Durable storage for world-state claims.
-
-Thin async wrapper over the canonical ``state`` migration schema (056). The
-store consumes migrated tables and never bootstraps its own schema. Typed
-``DependencyRef`` records are persisted in the claim row's ``depends_on``
-JSON column when present; legacy ``depends_on_paths`` remain supported for
-existing deployments.
-
-Path-prefix semantics intentionally match ``core._paths_overlap`` so a
-persisted flip agrees with what the in-memory registry would decide.
-"""
+"""Durable SQLite world-state claims/invariants over the state-owned schema (056)."""
 
 from __future__ import annotations
 
@@ -16,6 +6,14 @@ import json
 from datetime import UTC, datetime
 
 from athena.state.database import Database
+from athena.worldstate.invalidation import (
+    _decode_invariant,
+    _decode_invariant_result,
+    claim_matches_changes,
+    decode_claim_row,
+    invalidation_reason,
+    paths_overlap,
+)
 
 __all__ = ["WorldStateStore"]
 
@@ -32,11 +30,7 @@ class WorldStateStore:
         self._migrated = False
 
     async def _ensure_schema(self) -> None:
-        """Schema is owned by the canonical state migration system (item 7).
-
-        The world-state store consumes the migrated schema; it does not
-        create or evolve tables itself.
-        """
+        """Schema is owned by the canonical state migration system (item 7)."""
         self._migrated = True
 
     # -- writes -------------------------------------------------------------
@@ -48,33 +42,21 @@ class WorldStateStore:
         depends_on = record.get("depends_on") or ()
         if depends_on:
             encoded_refs = json.dumps(
-                [
-                    ref if isinstance(ref, dict) else ref.to_record()
-                    for ref in depends_on
-                ]
+                [ref if isinstance(ref, dict) else ref.to_record() for ref in depends_on]
             )
-        else:
-            # Legacy record with only paths: keep path strings for backward
-            # compatibility with existing durable rows.
-            encoded_refs = json.dumps(
-                [str(p) for p in (record.get("depends_on_paths") or ())]
-            )
+        else:  # legacy path strings
+            encoded_refs = json.dumps([str(p) for p in record.get("depends_on_paths") or ()])
+        values = (
+            claim_id, record.get("task_id"), record.get("text"),
+            record.get("status", "VERIFIED"), json.dumps(dict(record.get("evidence") or {})),
+            encoded_refs, _now(),
+        )
         await self._db.execute(
-            "INSERT INTO claims(id, task_id, text, status, evidence,"
-            " depends_on_paths, created_at)"
+            "INSERT INTO claims(id, task_id, text, status, evidence, depends_on_paths, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(id) DO UPDATE SET"
-            " text=excluded.text, status=excluded.status,"
+            " ON CONFLICT(id) DO UPDATE SET text=excluded.text, status=excluded.status,"
             " evidence=excluded.evidence, depends_on_paths=excluded.depends_on_paths",
-            (
-                claim_id,
-                record.get("task_id"),
-                record.get("text"),
-                record.get("status", "VERIFIED"),
-                json.dumps(dict(record.get("evidence") or {})),
-                encoded_refs,
-                _now(),
-            ),
+            values,
         )
         return claim_id
 
@@ -101,53 +83,14 @@ class WorldStateStore:
                 decoded = json.loads(raw) if isinstance(raw, str) else list(raw)
             except (TypeError, ValueError):
                 decoded = []
-            changed = False
-            for change in changes:
-                kind_value = getattr(getattr(change, "kind", None), "value", None) or str(getattr(change, "kind", ""))
-                reference = str(getattr(change, "reference", ""))
-                for item in decoded:
-                    if isinstance(item, dict):
-                        item_kind = str(item.get("kind") or "")
-                        item_ref = str(item.get("reference") or "")
-                        if item_kind != kind_value:
-                            continue
-                        if item_kind == "workspace_path":
-                            # Prefix matching matches core._dependency_matches.
-                            if item_ref and item_ref != "*":
-                                match = reference == item_ref or reference.startswith(item_ref.rstrip("/") + "/")
-                            else:
-                                match = True
-                        else:
-                            match = item_ref == reference
-                        if match:
-                            changed = True
-                            break
-                    elif str(item) == reference:
-                        changed = True
-                        break
-                if changed:
-                    break
-            if not changed:
+            if not claim_matches_changes(decoded, changes):
                 continue
-            path_refs = sorted({
-                str(getattr(c, "reference", ""))
-                for c in changes
-                if str(getattr(getattr(c, "kind", None), "value", getattr(c, "kind", ""))) == "workspace_path"
-            })
-            reason: dict[str, object] = {
-                "dependencies": [
-                    {"kind": str(getattr(getattr(c, "kind", None), "value", getattr(c, "kind", ""))), "reference": str(getattr(c, "reference", ""))}
-                    for c in changes
-                ],
-            }
-            if path_refs:
-                reason["paths"] = path_refs
-            if mutation_id is not None:
-                reason["mutation_id"] = mutation_id
-            if mutation_sequence is not None:
-                reason["mutation_sequence"] = mutation_sequence
-            if mutation_event_sequence is not None:
-                reason["mutation_event_sequence"] = mutation_event_sequence
+            reason = invalidation_reason(
+                changes,
+                mutation_id=mutation_id,
+                mutation_sequence=mutation_sequence,
+                mutation_event_sequence=mutation_event_sequence,
+            )
             await self._db.execute("UPDATE claims SET status = 'STALE' WHERE id = ?", (row["id"],))
             await self._db.execute(
                 "INSERT INTO claim_invalidations(claim_id, reason, ts) VALUES (?, ?, ?)",
@@ -178,15 +121,13 @@ class WorldStateStore:
                 patterns = tuple(json.loads(row.get("depends_on_paths") or "[]"))
             except (TypeError, ValueError):
                 patterns = ()
-            if not any(_paths_overlap(patterns, p) for p in paths):
+            if not any(paths_overlap(patterns, p) for p in paths):
                 continue
-            reason: dict[str, object] = {"paths": sorted(paths)}
-            if mutation_id is not None:
-                reason["mutation_id"] = mutation_id
-            if mutation_sequence is not None:
-                reason["mutation_sequence"] = mutation_sequence
-            if mutation_event_sequence is not None:
-                reason["mutation_event_sequence"] = mutation_event_sequence
+            reason = invalidation_reason(
+                [], mutation_id=mutation_id, mutation_sequence=mutation_sequence,
+                mutation_event_sequence=mutation_event_sequence,
+            )
+            reason["paths"] = sorted(paths)
             await self._db.execute("UPDATE claims SET status = 'STALE' WHERE id = ?", (row["id"],))
             await self._db.execute(
                 "INSERT INTO claim_invalidations(claim_id, reason, ts) VALUES (?, ?, ?)",
@@ -199,10 +140,8 @@ class WorldStateStore:
         """Mark one claim CONTRADICTED; returns False if unknown/not verified."""
         await self._ensure_schema()
         row = await self._db.fetch_one("SELECT status FROM claims WHERE id = ?", (claim_id,))
-        if row is None:
-            return False
-        if row["status"] == "CONTRADICTED":
-            return True
+        if row is None or row["status"] == "CONTRADICTED":
+            return row is not None
         await self._db.execute(
             "UPDATE claims SET status = 'CONTRADICTED' WHERE id = ?", (claim_id,)
         )
@@ -222,12 +161,9 @@ class WorldStateStore:
             " ON CONFLICT(id) DO UPDATE SET description=excluded.description,"
             " definition=excluded.definition, required=excluded.required",
             (
-                invariant_id,
-                record.get("task_id"),
-                str(record.get("description") or ""),
+                invariant_id, record.get("task_id"), str(record.get("description") or ""),
                 json.dumps(dict(record.get("definition") or {})),
-                1 if record.get("required", True) else 0,
-                _now(),
+                1 if record.get("required", True) else 0, _now(),
             ),
         )
         return invariant_id
@@ -242,11 +178,8 @@ class WorldStateStore:
             "INSERT INTO invariant_results(id, invariant_id, task_id, passed, error,"
             " details, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
-                result_id,
-                str(record["invariant_id"]),
-                record.get("task_id"),
-                1 if record.get("passed", False) else 0,
-                record.get("error"),
+                result_id, str(record["invariant_id"]), record.get("task_id"),
+                1 if record.get("passed", False) else 0, record.get("error"),
                 json.dumps(dict(record.get("details") or {})),
                 str(record.get("checked_at") or _now()),
             ),
@@ -259,13 +192,7 @@ class WorldStateStore:
             "SELECT * FROM invariants WHERE task_id = ? ORDER BY created_at ASC, id ASC",
             (task_id,),
         )
-        for row in rows:
-            row["required"] = bool(row.get("required", 0))
-            try:
-                row["definition"] = json.loads(row.get("definition") or "{}")
-            except (TypeError, ValueError):
-                row["definition"] = {}
-        return rows
+        return [_decode_invariant(row) for row in rows]
 
     async def invariant_results_for_task(self, task_id: str) -> list[dict]:
         await self._ensure_schema()
@@ -273,13 +200,7 @@ class WorldStateStore:
             "SELECT * FROM invariant_results WHERE task_id = ? ORDER BY checked_at ASC, id ASC",
             (task_id,),
         )
-        for row in rows:
-            row["passed"] = bool(row.get("passed", 0))
-            try:
-                row["details"] = json.loads(row.get("details") or "{}")
-            except (TypeError, ValueError):
-                row["details"] = {}
-        return rows
+        return [_decode_invariant_result(row) for row in rows]
 
     # -- reads ----------------------------------------------------------------
 
@@ -291,41 +212,22 @@ class WorldStateStore:
             + " ORDER BY created_at ASC, id ASC",
             () if task_id is None else (task_id,),
         )
-        out = []
-        for r in rows:
-            rec = dict(r)
-            rec["evidence"] = json.loads(rec.get("evidence") or "{}")
-            raw_deps = rec.get("depends_on_paths") or "[]"
-            decoded = json.loads(raw_deps) if isinstance(raw_deps, str) else list(raw_deps)
-            # Typed refs are dicts; legacy paths are plain strings.
-            typed = [item for item in decoded if isinstance(item, dict)]
-            paths = [str(item) for item in decoded if not isinstance(item, dict)]
-            rec["depends_on_paths"] = tuple(paths)
-            rec["depends_on"] = tuple(typed)
-            invalidations = await self._db.fetch_all(
-                "SELECT reason, ts FROM claim_invalidations WHERE claim_id = ? ORDER BY ts ASC",
-                (rec["id"],),
+        claim_ids = [row["id"] for row in rows]
+        histories = (
+            await self._db.fetch_all(
+                "SELECT claim_id, reason, ts FROM claim_invalidations"
+                + " WHERE claim_id IN (" + ",".join("?" * len(claim_ids)) + ")"
+                + " ORDER BY ts ASC",
+                claim_ids,
             )
-            rec["invalidated_by"] = [
-                {**json.loads(i["reason"]), "ts": i["ts"]} for i in invalidations
-            ]
-            out.append(rec)
-        return out
+            if claim_ids else []
+        )
+        grouped: dict[str, list[dict]] = {}
+        for item in histories:
+            grouped.setdefault(str(item["claim_id"]), []).append(
+                {**json.loads(item["reason"]), "ts": item["ts"]}
+            )
+        return [decode_claim_row(row, grouped.get(row["id"], ())) for row in rows]
 
 
-def _paths_overlap(patterns: tuple, path: str) -> bool:
-    """Local re-implementation of core._paths_overlap semantics."""
-    if not patterns:
-        return True  # unscoped claim depends on the whole workspace
-    for pat in patterns:
-        if isinstance(pat, dict):
-            # Typed DependencyRef: only workspace-path kinds participate in
-            # path-prefix invalidation.
-            if str(pat.get("kind") or "") != "workspace_path":
-                continue
-            pat = str(pat.get("reference") or "")
-        if not pat or pat == "*":
-            return True
-        if path == pat or path.startswith(pat.rstrip("/") + "/"):
-            return True
-    return False
+

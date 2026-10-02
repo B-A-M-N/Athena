@@ -257,7 +257,11 @@ class TerminationEvaluator:
         if obligation is not None:
             # A causal-proof obligation means this is not a state-only
             # objective, regardless of the English wording.
-            state_only_objective = not obligation.causal_proof_required
+            state_only_objective = not (
+                obligation.causal_proof_required
+                or obligation.external_receipt_required
+                or bool(obligation.required_resource_ids)
+            )
         else:
             expected = resolve_turn_intent(task.objective).kind
             state_only_objective = expected in {OBSERVATION, RESPONSE}

@@ -21,6 +21,7 @@ def _graph_with_verified_milestone() -> TaskWorkGraph:
         source_kind="verification_receipt",
         source_id="receipt_1",
         revision="rev_1",
+        digest="digest_1",
         task_id="task_1",
         verification_status="VERIFIED",
     )
@@ -50,6 +51,7 @@ def test_round_trip_preserves_typed_refs():
 
 def test_invalid_status_in_record_is_rejected():
     raw = {
+        "schema_version": 2,
         "task_id": "task_1",
         "nodes": [{
             "node_id": "m1", "kind": "milestone", "title": "x",
@@ -62,6 +64,7 @@ def test_invalid_status_in_record_is_rejected():
 
 def test_malformed_evidence_ref_is_rejected():
     raw = {
+        "schema_version": 2,
         "task_id": "task_1",
         "nodes": [{
             "node_id": "m1", "kind": "milestone", "title": "x",
@@ -97,6 +100,8 @@ def test_stale_is_transitive_over_dependents():
     ref2 = EvidenceRef(
         source_kind="verification_receipt",
         source_id="receipt_2",
+        revision="rev_2",
+        digest="digest_2",
         task_id="task_1",
         verification_status="VERIFIED",
     )

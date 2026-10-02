@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 
 _TOKEN_RE = re.compile(r"[a-z0-9_']+")
 
-
 def _tokens(text: str) -> set[str]:
     return set(_TOKEN_RE.findall(text.lower()))
 
@@ -508,11 +507,10 @@ def _fuse(
             record,
             metadata={
                 **dict(record.metadata or {}),
-                # Keep both signals: callers doing a later weighted
-                # multi-scope fusion must consume the actual hybrid score,
-                # while diagnostics can still inspect raw vector cosine.
+                # Hybrid score + raw cosine for later diagnostics.
                 "_athena:retrieval_score": scores[record_id],
                 "_athena:vector_score": vector_scores.get(record_id),
+                "_athena:scoring_mode": "hybrid",
             },
         )
         for record_id, record in ranked

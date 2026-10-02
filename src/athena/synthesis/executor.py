@@ -41,6 +41,7 @@ class GeneratedExecutor:
         *,
         child: str,
         runtime_effects: frozenset[str],
+        workspace_binding: str | None = None,
         proof_sink: Any = None,
         candidate_sink: Any = None,
     ) -> None:
@@ -69,7 +70,7 @@ class GeneratedExecutor:
                 EffectClass(effect) for effect in runtime_effects
             ),
             reality_semantics=RealitySemantics(
-                workspace_binding="project" if cap.task_id else "process",
+                workspace_binding=workspace_binding or "process",
                 opaque_execution=True,
                 reversible=False,
                 environment_mutation=bool(
