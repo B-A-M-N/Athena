@@ -49,9 +49,7 @@ class BranchApprovalMechanism:
             "approval_id": result.approval_id,
             "operation_index": operation_index,
             "request": self.request_record(result),
-            "remaining_operations": [
-                dict(item) for item in branch.proposal[operation_index + 1 :]
-            ],
+            "remaining_operations": [dict(item) for item in branch.proposal[operation_index + 1 :]],
             "base_fingerprint": manifest_fingerprint(branch.base_manifest),
             "candidate_fingerprint": manifest_fingerprint(
                 await engine._manifest_async(branch.shadow_workspace.root)
@@ -61,9 +59,7 @@ class BranchApprovalMechanism:
                 getattr(getattr(engine._dispatcher, "policy", None), "_policy_revision", "1")
             ),
             "environment_fingerprint": (
-                branch.environment_passport.fingerprint
-                if branch.environment_passport
-                else ""
+                branch.environment_passport.fingerprint if branch.environment_passport else ""
             ),
         }
 
@@ -110,9 +106,7 @@ class BranchApprovalMechanism:
             workspace=branch.shadow_workspace,
             profile=branch.policy_profile,
             directives=DispatchDirectives(approval_id=approval_id),
-            verification_environment=getattr(
-                self._engine, "_verification_environment", None
-            ),
+            verification_environment=getattr(self._engine, "_verification_environment", None),
         )
         if isinstance(result, SuspendedCall):
             branch.approval_continuation = {
@@ -137,9 +131,7 @@ class BranchApprovalMechanism:
         branch.error = None
         branch.status = BranchStatus.EXECUTING
         self._engine._persist_branches()
-        return await self._execute_remaining(
-            branch, int(pending["operation_index"]) + 1
-        )
+        return await self._execute_remaining(branch, int(pending["operation_index"]) + 1)
 
     async def _is_current(self, branch: "ShadowBranch", pending: dict[str, Any]) -> bool:
         current_base = manifest_fingerprint(
@@ -153,8 +145,7 @@ class BranchApprovalMechanism:
             and current_candidate == pending.get("candidate_fingerprint")
             and branch.environment_passport is not None
             and branch.environment_passport.available
-            and branch.environment_passport.fingerprint
-            == pending.get("environment_fingerprint")
+            and branch.environment_passport.fingerprint == pending.get("environment_fingerprint")
             and branch.policy_profile == pending.get("policy_profile")
             and str(
                 getattr(
@@ -166,9 +157,7 @@ class BranchApprovalMechanism:
             == str(pending.get("policy_revision"))
         )
 
-    async def _execute_remaining(
-        self, branch: "ShadowBranch", start: int
-    ) -> dict[str, Any]:
+    async def _execute_remaining(self, branch: "ShadowBranch", start: int) -> dict[str, Any]:
         from athena.shadow.engine import BranchStatus
 
         for index in range(start, len(branch.proposal)):
@@ -191,9 +180,7 @@ class BranchApprovalMechanism:
             )
             if isinstance(result, SuspendedCall):
                 branch.rejected_requests.append(result.request)
-                branch.approval_continuation = await self.continuation(
-                    branch, result, index
-                )
+                branch.approval_continuation = await self.continuation(branch, result, index)
                 branch.error = f"WAITING_APPROVAL: op {index} ({op['capability_id']})"
                 branch.status = BranchStatus.WAITING_APPROVAL
                 self._engine._persist_branches()

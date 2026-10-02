@@ -554,7 +554,9 @@ class ProjectionState:
             self.status = "SEARCHING" if searching else "READING"
             if searching:
                 identity = sanitize_terminal_text(
-                    payload.get("search_id") or payload.get("call_id") or payload.get("task_id")
+                    payload.get("search_id")
+                    or payload.get("call_id")
+                    or payload.get("task_id")
                     or f"search-{self.event_count}"
                 )
                 self.search_results = {
@@ -798,9 +800,7 @@ class ProjectionState:
             for record in payload.get("decisions") or ():
                 if not isinstance(record, Mapping):
                     continue
-                self.capability_decisions.append(
-                    capability_decision_payload(record, _json_safe)
-                )
+                self.capability_decisions.append(capability_decision_payload(record, _json_safe))
             self.diagnostics.append(
                 {
                     "kind": "capability_decisions",

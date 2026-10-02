@@ -244,30 +244,14 @@ async def test_router_cache_keeps_role_histories_separate():
     )
 
     class Usage:
-        async def list_recent(self, limit=500):
-            del limit
-            return [
-                {
-                    "provider": "primary-model",
-                    "model": "primary-model",
-                    "metadata": {"role": "primary", "state": "failed", "duration_ms": 1},
-                },
-                {
-                    "provider": "judge-model",
-                    "model": "judge-model",
-                    "metadata": {"role": "primary", "state": "success", "duration_ms": 1},
-                },
-                {
-                    "provider": "primary-model",
-                    "model": "primary-model",
-                    "metadata": {"role": "judge", "state": "success", "duration_ms": 1},
-                },
-                {
-                    "provider": "judge-model",
-                    "model": "judge-model",
-                    "metadata": {"role": "judge", "state": "failed", "duration_ms": 1},
-                },
-            ]
+        async def aggregate_reliability(self, *, candidates, roles):
+            del roles
+            return {
+                ("primary-model", "primary-model", "primary", ""): (1, 0, 1.0),
+                ("judge-model", "judge-model", "primary", ""): (1, 1, 1.0),
+                ("primary-model", "primary-model", "judge", ""): (1, 1, 1.0),
+                ("judge-model", "judge-model", "judge", ""): (1, 0, 1.0),
+            }
 
     router = ModelRouter(reg, usage_provider=Usage())
     primary = await router.select(
@@ -477,8 +461,10 @@ async def test_task_class_reliability_requires_minimum_samples():
     def descriptor(provider, model_id):
         return EffectiveModelDescriptor(
             info=ModelInfo(
-                id=model_id, provider=provider,
-                context_limit=100000, privacy_class=PrivacyClass.LOCAL,
+                id=model_id,
+                provider=provider,
+                context_limit=100000,
+                privacy_class=PrivacyClass.LOCAL,
             ),
         )
 
@@ -510,8 +496,10 @@ async def test_task_class_bucket_with_enough_samples_is_authoritative():
     def descriptor(provider, model_id):
         return EffectiveModelDescriptor(
             info=ModelInfo(
-                id=model_id, provider=provider,
-                context_limit=100000, privacy_class=PrivacyClass.LOCAL,
+                id=model_id,
+                provider=provider,
+                context_limit=100000,
+                privacy_class=PrivacyClass.LOCAL,
             ),
         )
 

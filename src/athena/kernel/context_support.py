@@ -153,9 +153,7 @@ class ContextSupport:
                     "route": strategy.route,
                     "needs": [item.to_record() for item in strategy.capability_needs],
                     "gaps": [item.to_record() for item in strategy.discovery_gaps],
-                    "decisions": [
-                        item.to_record() for item in strategy.activation_decisions
-                    ],
+                    "decisions": [item.to_record() for item in strategy.activation_decisions],
                     "opportunities": [
                         item.to_record() for item in strategy.capability_opportunities
                     ],

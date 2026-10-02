@@ -341,6 +341,24 @@ class ServiceLifecycle:
         }
         if result.completion_recovered:
             _logger.info("recovered proven reality completions: %d", result.completion_recovered)
+        # Checkpoint-ledger reconciliation runs before worker startup.
+        # Missing active-owned state must block startup, not silently continue.
+        checkpoints = getattr(self.ports, "checkpoints", None)
+        if checkpoints is not None and hasattr(checkpoints, "reconcile"):
+            checkpoint_report = await checkpoints.reconcile()
+            missing = checkpoint_report.get("missing") or []
+            self.ports.startup_health["checks"]["checkpoints"] = {
+                "status": "failed" if missing else "ok",
+                "blocking": bool(missing),
+                "missing": missing,
+                "orphaned": checkpoint_report.get("orphaned") or [],
+                "matched": checkpoint_report.get("matched") or [],
+            }
+            if missing:
+                raise RuntimeError(
+                    "checkpoint startup reconciliation found missing active state: "
+                    + ", ".join(sorted(missing))
+                )
         self.ports.recovery_status = result.recovery_status
         self.ports.recovery_summary = result.recovery_summary
         self.ports.recovery_error = result.recovery_error

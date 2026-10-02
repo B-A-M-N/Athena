@@ -20,7 +20,6 @@ class AffordanceScope(str, Enum):
     SYSTEM = "system"
 
 
-
 __all__ = [
     "AffordanceScope",
     "DependencyRequirement",

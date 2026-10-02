@@ -342,10 +342,7 @@ class EventStore:
                     next_sequences: dict[str | None, int] = {}
                     durable: list[Event] = []
                     for item in pending:
-                        if (
-                            item.session_id
-                            and item.session_message_watermark == 0
-                        ):
+                        if item.session_id and item.session_message_watermark == 0:
                             boundary = await db.fetch_one_raw(
                                 "SELECT COALESCE(MAX(session_ordinal), 0) AS ordinal "
                                 "FROM messages WHERE session_id = ?",
@@ -353,9 +350,7 @@ class EventStore:
                             )
                             item = replace(
                                 item,
-                                session_message_watermark=int(
-                                    (boundary or {}).get("ordinal") or 0
-                                ),
+                                session_message_watermark=int((boundary or {}).get("ordinal") or 0),
                             )
                         if item.task_id not in next_sequences:
                             row = await db.fetch_one_raw(

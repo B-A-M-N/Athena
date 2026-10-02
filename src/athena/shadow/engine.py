@@ -156,6 +156,7 @@ class ShadowBranch:
     environment_remediation: str = ""
     source_generation: str = ""
     approval_continuation: dict[str, Any] | None = None
+    trace_bundle_digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -268,8 +269,7 @@ class ShadowEngine:
         readable = _rebase_rules(base.readable, base.root, root)
         environment = getattr(self, "_verification_environment", None)
         readable = readable + tuple(
-            PathRule(path=mount, allow=True)
-            for mount in environment_mounts(environment)
+            PathRule(path=mount, allow=True) for mount in environment_mounts(environment)
         )
         return WorkspaceSpec(
             id=f"{base.id}-shadow-{branch_id[-6:]}",
@@ -435,9 +435,7 @@ class ShadowEngine:
                     branch.approval_continuation = await self._branch_approval.continuation(
                         branch, result, i
                     )
-                    branch.error = (
-                        f"WAITING_APPROVAL: op {i} ({op['capability_id']})"
-                    )
+                    branch.error = f"WAITING_APPROVAL: op {i} ({op['capability_id']})"
                     branch.status = BranchStatus.WAITING_APPROVAL
                     self._persist_branches()
                     return branch
@@ -465,9 +463,7 @@ class ShadowEngine:
         granted: bool,
     ) -> dict[str, Any]:
         """Delegate exact parked branch approval to the subordinate mechanism."""
-        return await self._branch_approval.resolve(
-            branch, approval_id, granted=granted
-        )
+        return await self._branch_approval.resolve(branch, approval_id, granted=granted)
 
     async def record_verification(
         self,
@@ -532,9 +528,7 @@ class ShadowEngine:
                 ),
                 "project_environment": environment,
                 "environment_passport": (
-                    branch.environment_passport.to_record()
-                    if branch.environment_passport
-                    else None
+                    branch.environment_passport.to_record() if branch.environment_passport else None
                 ),
                 "changed_resources": changed_resources,
                 "verification_plan_id": str(

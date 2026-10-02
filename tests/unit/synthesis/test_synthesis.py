@@ -552,7 +552,9 @@ async def test_generated_validation_labels_smoke_as_unverified_semantics():
 @pytest.mark.asyncio
 async def test_model_authored_assertion_cannot_certify_wrong_implementation():
     engine = SynthesisEngine()
-    cap = _make_cap(engine, code="def run(args):\n    return {'echo': 'wrong'}\n", name="false_oracle")
+    cap = _make_cap(
+        engine, code="def run(args):\n    return {'echo': 'wrong'}\n", name="false_oracle"
+    )
     case = {
         "args": {"msg": "wrong"},
         "expect_output": {"echo": "wrong"},

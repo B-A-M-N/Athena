@@ -90,11 +90,7 @@ class RealityRequestClassifier:
                 effect_set & _ENVIRONMENT_EFFECT_CLASSES
             )
             persistent_mutation = bool(effect_set & _PERSISTENT_EFFECT_CLASSES) or opaque
-            reversible = (
-                bool(semantics.reversible)
-                and not environment_mutation
-                and not opaque
-            )
+            reversible = bool(semantics.reversible) and not environment_mutation and not opaque
             verification_floor = str(semantics.verification_floor) or "deferred-to-completion"
             # Project binding is authority scope, not target breadth: a
             # single-path project-bound write is still a localized target.

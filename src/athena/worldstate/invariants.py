@@ -43,6 +43,32 @@ class InvariantSet:
         self.violations: list[dict] = []
         self._pending: set[asyncio.Task] = set()
 
+    async def add_durable(
+        self,
+        description: str,
+        probe: Callable[..., Any] | None = None,
+        *,
+        invariant_id: str | None = None,
+        required: bool = True,
+        definition: dict[str, Any] | None = None,
+    ) -> str:
+        """Persist an invariant definition before exposing it as active."""
+        iid = invariant_id or new_id("inv")
+        if self._store is not None:
+            await self._store.save_invariant(
+                {
+                    "id": iid,
+                    "task_id": self.task_id,
+                    "description": description,
+                    "definition": definition or {"type": "callable"},
+                    "required": required,
+                }
+            )
+        self.invariants[iid] = Invariant(
+            id=iid, description=description, probe=probe, required=required
+        )
+        return iid
+
     def add(
         self,
         description: str,
@@ -52,29 +78,13 @@ class InvariantSet:
         required: bool = True,
         definition: dict[str, Any] | None = None,
     ) -> str:
+        """Ephemeral/test compatibility; production must use ``add_durable``."""
+        if self._store is not None:
+            raise RuntimeError("durable InvariantSet requires add_durable()")
         iid = invariant_id or new_id("inv")
         self.invariants[iid] = Invariant(
             id=iid, description=description, probe=probe, required=required
         )
-        if self._store is not None:
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
-            if loop is not None:
-                task = loop.create_task(
-                    self._store.save_invariant(
-                        {
-                            "id": iid,
-                            "task_id": self.task_id,
-                            "description": description,
-                            "definition": definition or {"type": "callable"},
-                            "required": required,
-                        }
-                    )
-                )
-                self._pending.add(task)
-                task.add_done_callback(self._pending.discard)
         return iid
 
     async def flush(self) -> None:
@@ -82,7 +92,8 @@ class InvariantSet:
             await asyncio.gather(*list(self._pending))
 
     async def check_all(self) -> dict:
-        """Run every probe; return a summary and record violations."""
+        """Run every probe; ensure definitions are durable first."""
+        await self.flush()
         results: list[dict] = []
         ok_all = True
         for inv in list(self.invariants.values()):
@@ -153,4 +164,3 @@ class InvariantSet:
                 )
             await self.flush()
         return {"ok": ok_all, "results": results, "violations": list(self.violations)}
-

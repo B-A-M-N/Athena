@@ -69,6 +69,33 @@ _MUTATION_OPERATIONS = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class _ResearchProof:
+    ready: bool = False
+    bundle_id: str | None = None
+    requirement_ids: tuple[str, ...] = ()
+    evidence_ids: tuple[str, ...] = ()
+    gap_ids: tuple[str, ...] = ()
+
+
+def _research_evidence_from_metadata(metadata: dict[str, Any]) -> _ResearchProof:
+    """Extract capability-owned research completion proof without losing it."""
+    research_completion = metadata.get("research_completion")
+    if not isinstance(research_completion, dict):
+        return _ResearchProof()
+    return _ResearchProof(
+        ready=research_completion.get("ready") is True,
+        bundle_id=str(research_completion.get("bundle_id"))
+        if research_completion.get("bundle_id")
+        else None,
+        requirement_ids=tuple(
+            str(item) for item in research_completion.get("requirement_ids") or ()
+        ),
+        evidence_ids=tuple(str(item) for item in research_completion.get("evidence_ids") or ()),
+        gap_ids=tuple(str(item) for item in research_completion.get("closed_gap_ids") or ()),
+    )
+
+
 def result_qualifies_as_work_evidence(
     result: Any,
     *,
@@ -94,33 +121,54 @@ def result_qualifies_as_work_evidence(
         capability_id=capability_id,
         metadata=dict(getattr(result, "metadata", None) or {}),
     )
+    # Parse capability-owned research proof once so both canonical receipt
+    # and legacy paths retain research completion evidence.
+    metadata = dict(getattr(result, "metadata", None) or {})
+    research = _research_evidence_from_metadata(metadata)
     if receipt is not None and receipt.qualifies_as_work_evidence():
         resolved = {effect.casefold() for effect in receipt.resolved_effects}
         if resolved & {"write_local", "delete"} or receipt.mutation_ref:
             kind = MUTATION
-        elif resolved & {"network_write", "external_message", "external_publish"} or receipt.external_receipt:
+        elif (
+            resolved & {"network_write", "external_message", "external_publish"}
+            or receipt.external_receipt
+        ):
             kind = EXTERNAL_ACTION
         elif resolved & {"execute", "spawn_process"}:
             kind = EXECUTION
-        else:
+        elif receipt.resolved_resource_ids:
             kind = OBSERVATION
-        return WorkEvidence(
+        else:
+            kind = "artifact" if str(getattr(result, "ref_uri", "") or "") else OBSERVATION
+        operation = str(
+            (getattr(call, "arguments", None) or {}).get("operation")
+            or metadata.get("operation")
+            or ""
+        ).casefold()
+        evidence = WorkEvidence(
             kind=kind,
             capability_id=capability_id,
-            operation=str(
-                (getattr(call, "arguments", None) or {}).get("operation")
-                or (getattr(result, "metadata", None) or {}).get("operation")
-                or ""
-            ).casefold(),
+            operation=operation,
             call_id=receipt.call_id,
             mutation_ref=receipt.mutation_ref,
+            causal_ref=receipt.causal_ref,
             artifact_ref=str(getattr(result, "ref_uri", "") or "") or None,
             external_receipt=receipt.external_receipt,
+            research_ready=research.ready,
+            research_bundle_id=research.bundle_id,
+            research_requirement_ids=research.requirement_ids,
+            research_evidence_ids=research.evidence_ids,
+            research_gap_ids=research.gap_ids,
             resources=receipt.resolved_resource_ids,
         )
+        if required_kind is not None and required_kind not in {
+            kind,
+            "artifact" if evidence.artifact_ref else kind,
+        }:
+            return None
+        return evidence
     if not capability_id or capability_id in _CONTROL_CAPABILITIES:
         return None
-    metadata = dict(getattr(result, "metadata", None) or {})
     arguments = dict(getattr(call, "arguments", None) or {})
     operation = str(
         arguments.get("operation") or arguments.get("action") or metadata.get("operation") or ""
@@ -163,48 +211,13 @@ def result_qualifies_as_work_evidence(
     )
     receipt = metadata.get("external_receipt") or metadata.get("receipt_id")
     external_receipt = str(receipt) if receipt else None
-    research_completion = metadata.get("research_completion")
-    research_ready = bool(
-        isinstance(research_completion, dict) and research_completion.get("ready") is True
-    )
-    research_bundle_id = (
-        str(research_completion.get("bundle_id"))
-        if isinstance(research_completion, dict) and research_completion.get("bundle_id")
-        else None
-    )
-    completion_record = research_completion if isinstance(research_completion, dict) else {}
-    research_requirement_ids = tuple(
-        str(item) for item in completion_record.get("requirement_ids") or ()
-    )
-    research_evidence_ids = tuple(str(item) for item in completion_record.get("evidence_ids") or ())
-    research_gap_ids = tuple(str(item) for item in completion_record.get("closed_gap_ids") or ())
-    resources = tuple(
-        str(item) for item in metadata.get("resolved_resource_ids") or ()
-        if isinstance(item, str) and item
-    )
-
+    # Loose resolved-resource metadata is no longer trusted on the legacy
+    # path; only the dispatcher receipt can carry resource proof.
     capability_leaf = capability_id.rsplit(".", 1)[-1]
-    # Canonical receipt path: the dispatcher has already resolved the exact
-    # effects.  Prefer this over operation-name heuristics — it is the
-    # authority for what the capability was allowed to cause. Match
-    # case-insensitively: the dispatcher stamps EffectClass enum values
-    # (uppercase), while policy metadata may carry lowercase effect names.
-    resolved = metadata.get("resolved_effects")
-    if resolved:
-        resolved_set = {str(item).casefold() for item in resolved}
-        if resolved_set & {"write_local", "delete"}:
-            kind = MUTATION
-        elif resolved_set & {"network_write", "external_message", "external_publish"}:
-            kind = EXTERNAL_ACTION
-        elif resolved_set & {"execute", "spawn_process"}:
-            kind = EXECUTION
-        elif resolved_set & {"read_local", "network_read"}:
-            kind = OBSERVATION
-        elif artifact_ref is not None and required_kind in {None, "artifact"}:
-            kind = "artifact"
-        else:
-            kind = OBSERVATION
-    elif (
+    # This is the legacy compatibility path.  Once current dispatch always
+    # emits the nested receipt, capability/operation-name inference remains
+    # only for adapters that predate the receipt schema.
+    if (
         capability_id in {"execute", "shell", "process"}
         or capability_leaf in {"execute", "shell", "process"}
         or operation in {"run", "exec", "execute", "pytest"}
@@ -227,14 +240,15 @@ def result_qualifies_as_work_evidence(
         operation=operation,
         call_id=str(getattr(result, "call_id", "") or ""),
         mutation_ref=mutation_ref,
+        causal_ref=receipt.causal_ref if receipt is not None else None,
         artifact_ref=artifact_ref,
         external_receipt=external_receipt,
-        research_ready=research_ready,
-        research_bundle_id=research_bundle_id,
-        research_requirement_ids=research_requirement_ids,
-        research_evidence_ids=research_evidence_ids,
-        research_gap_ids=research_gap_ids,
-        resources=resources,
+        research_ready=research.ready,
+        research_bundle_id=research.bundle_id,
+        research_requirement_ids=research.requirement_ids,
+        research_evidence_ids=research.evidence_ids,
+        research_gap_ids=research.gap_ids,
+        resources=(),
     )
     if required_kind is not None and required_kind not in {
         kind,

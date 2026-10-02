@@ -101,6 +101,7 @@ async def test_waiting_approval_continuation_survives_engine_restart(tmp_path):
     roots = state / "shadows"
     base.mkdir()
     workspace = WorkspaceSpec(id="base", root=str(base))
+
     class _SuspendingDispatcher:
         async def dispatch(self, *_args, **_kwargs):
             request = CapabilityRequest(

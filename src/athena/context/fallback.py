@@ -5,6 +5,7 @@ from __future__ import annotations
 from athena.context.scoring import DEFAULT_FALLBACK_BUNDLE as _DEFAULT_FALLBACK_BUNDLE
 from athena.context.scoring import objective_tokens
 
+
 def fallback_bundle_ids(objective: str) -> tuple[str, ...]:
     """Map an action-shaped miss to the smallest foundational capability set."""
     tokens = objective_tokens(objective)

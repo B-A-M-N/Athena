@@ -357,7 +357,11 @@ class GeneratedCapabilityStore:
             )
             if canary_row is None or predecessor_row is None:
                 raise KeyError("canary or predecessor is not durably recorded")
-            if canary_row["scope"] != predecessor_row["scope"] or canary_row["owner"] != predecessor_row["owner"] or canary_row["owner"] != owner:
+            if (
+                canary_row["scope"] != predecessor_row["scope"]
+                or canary_row["owner"] != predecessor_row["owner"]
+                or canary_row["owner"] != owner
+            ):
                 raise ValueError("canary rollback is outside the durable owner boundary")
             canary = json.loads(canary_row["definition"])
             predecessor = json.loads(predecessor_row["definition"])

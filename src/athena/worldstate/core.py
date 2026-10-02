@@ -44,11 +44,15 @@ from athena.worldstate.dependencies import (
 if TYPE_CHECKING:  # pragma: no cover
     from athena.worldstate.store import WorldStateStore
 
-__all__ = ["ClaimRegistry", "DependencyChange", "DurableClaimRegistry", "InvariantSet", "TaskWorldState"]
+__all__ = [
+    "ClaimRegistry",
+    "DependencyChange",
+    "DurableClaimRegistry",
+    "InvariantSet",
+    "TaskWorldState",
+]
 
 _logger = logging.getLogger("athena.worldstate")
-
-
 
 
 class ClaimRegistry(DurableClaimMixin):
@@ -59,9 +63,15 @@ class ClaimRegistry(DurableClaimMixin):
     (best-effort background writes; call :meth:`flush` to await them).
     """
 
-    def __init__(self, *, store: WorldStateStore | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        store: WorldStateStore | None = None,
+        scope_task_id: str | None = None,
+    ) -> None:
         self._claims: dict[str, Claim] = {}
         self._store = store
+        self._scope_task_id = scope_task_id
         self._pending: set[asyncio.Task] = set()
 
     # -- persistence helpers -------------------------------------------------
@@ -98,8 +108,10 @@ class ClaimRegistry(DurableClaimMixin):
         into typed workspace-path refs; new callers should use ``depends_on``.
         """
         refs = tuple(depends_on or ())
-        for path in (depends_on_paths or ()):
+        for path in depends_on_paths or ():
             refs = (*refs, DependencyRef.workspace_path(str(path)))
+        if self._store is not None:
+            raise RuntimeError("durable ClaimRegistry requires record_durable()")
         claim = Claim(
             id=new_id("claim"),
             task_id=task_id,
@@ -109,20 +121,6 @@ class ClaimRegistry(DurableClaimMixin):
             depends_on=refs,
         )
         self._claims[claim.id] = claim
-        if self._store is not None and claim.task_id is not None:
-            self._persist(
-                self._store.save_claim(
-                    {
-                        "id": claim.id,
-                        "task_id": claim.task_id,
-                        "text": claim.text,
-                        "status": claim.status,
-                        "evidence": claim.evidence,
-                        "depends_on_paths": list(claim.depends_on_paths),
-                        "depends_on": [ref.to_record() for ref in claim.depends_on],
-                    }
-                )
-            )
         return claim
 
     def get(self, claim_id: str) -> Claim | None:
@@ -142,7 +140,9 @@ class ClaimRegistry(DurableClaimMixin):
         for rec in records:
             raw_refs = rec.get("depends_on") or ()
             refs = tuple(
-                DependencyRef.from_record(dict(ref)) if isinstance(ref, dict) else DependencyRef.workspace_path(str(ref))
+                DependencyRef.from_record(dict(ref))
+                if isinstance(ref, dict)
+                else DependencyRef.workspace_path(str(ref))
                 for ref in raw_refs
                 if ref
             )
@@ -179,6 +179,8 @@ class ClaimRegistry(DurableClaimMixin):
         environment-fingerprint, and database-resource changes all use the
         same boundary.
         """
+        if self._store is not None:
+            raise RuntimeError("durable ClaimRegistry requires invalidate_dependencies_durable()")
         flipped: list[Claim] = []
         for claim in self._claims.values():
             if claim.status != ClaimStatus.VERIFIED:
@@ -198,15 +200,15 @@ class ClaimRegistry(DurableClaimMixin):
             if not matched:
                 continue
             claim.status = ClaimStatus.STALE
-            path_refs = sorted({
-                c.reference
-                for c in changes
-                if c.kind == DependencyKind.WORKSPACE_PATH
-            })
+            path_refs = sorted(
+                {c.reference for c in changes if c.kind == DependencyKind.WORKSPACE_PATH}
+            )
             reason: dict[str, Any] = {
                 "dependencies": [
-                    {"kind": c.kind.value if hasattr(c.kind, "value") else str(c.kind),
-                     "reference": c.reference}
+                    {
+                        "kind": c.kind.value if hasattr(c.kind, "value") else str(c.kind),
+                        "reference": c.reference,
+                    }
                     for c in changes
                 ],
             }
@@ -220,16 +222,6 @@ class ClaimRegistry(DurableClaimMixin):
                 reason["mutation_event_sequence"] = mutation_event_sequence
             claim.invalidated_by.append(reason)
             flipped.append(claim)
-            if self._store is not None and claim.task_id is not None:
-                self._persist(
-                    self._store.invalidate_dependencies(
-                        claim.task_id,
-                        [c for c in changes],
-                        mutation_id=mutation_id,
-                        mutation_sequence=mutation_sequence,
-                        mutation_event_sequence=mutation_event_sequence,
-                    )
-                )
             _logger.info("claim %s STALE (%s)", claim.id, claim.text[:60])
         return flipped
 
@@ -254,13 +246,11 @@ class ClaimRegistry(DurableClaimMixin):
         claim = self._claims.get(claim_id)
         if claim is None:
             return None
+        if self._store is not None:
+            raise RuntimeError("durable ClaimRegistry requires contradict_durable()")
         claim.status = ClaimStatus.CONTRADICTED
         claim.invalidated_by.append({"because": because})
-        if self._store is not None:
-            self._persist(self._store.mark_contradicted(claim.id, because))
         return claim
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -274,7 +264,10 @@ class TaskWorldState:
     def __init__(self, *, service=None, task_id: str | None = None) -> None:
         self.service = service
         self.task_id = task_id
-        self.claims = ClaimRegistry(store=getattr(service, "_world_state_store", None))
+        self.claims = ClaimRegistry(
+            store=getattr(service, "_world_state_store", None),
+            scope_task_id=task_id,
+        )
         self._claims_loaded = False
 
     async def snapshot(self, *, workspace_root: str | None = None) -> dict:

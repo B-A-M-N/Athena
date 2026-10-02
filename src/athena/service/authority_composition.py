@@ -137,6 +137,7 @@ class AuthorityComposer:
             event_sink=self._ports.forward_events(events),
             artifact_store=artifacts,
             mutation_observer=self._ports.mutation_observer,
+            durable_invalidation=self._ports.mutation_observer,
             fabric=fabric,
             health=self._ports.capability_health,
             failure_memory=store_components.failure_memory,

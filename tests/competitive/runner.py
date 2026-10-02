@@ -5,6 +5,7 @@ adapter per system/configuration; the runner records every returned outcome,
 including blocked and partial runs, and refuses to label a run release
 qualified without explicit oracle evidence.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -80,11 +81,13 @@ def run_matrix(
                     continue
                 spec = RunSpec(case, system, config, matched_conditions)
                 try:
-                    record = adapter({
-                        "case": dict(case),
-                        "configuration": dict(config),
-                        "matched_conditions": dict(matched_conditions),
-                    })
+                    record = adapter(
+                        {
+                            "case": dict(case),
+                            "configuration": dict(config),
+                            "matched_conditions": dict(matched_conditions),
+                        }
+                    )
                     oracle = oracles.get(system) if oracles else None
                     oracle_record = (
                         oracle({"case": dict(case), "record": dict(record)})
@@ -122,10 +125,7 @@ def run_matrix(
         and matched.get("total_spend_limit_usd") not in {None, ""}
         and all(runs)
         and all(run.get("eligible_as_complete") for run in runs)
-        and all(
-            run.get("independent_oracle_evidence")
-            for run in runs
-        )
+        and all(run.get("independent_oracle_evidence") for run in runs)
     )
     return {
         "schema": "athena.competitive-run.v1",

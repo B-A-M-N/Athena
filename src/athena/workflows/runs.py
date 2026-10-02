@@ -123,13 +123,22 @@ class WorkflowRunStore:
         return self._locks.lock(run_id)
 
     async def prepare_step(
-        self, run_id: str, step_id: str, *, item_index: int,
-        capability_id: str, arguments: Mapping[str, Any],
+        self,
+        run_id: str,
+        step_id: str,
+        *,
+        item_index: int,
+        capability_id: str,
+        arguments: Mapping[str, Any],
         transaction_id: str | None = None,
     ) -> dict[str, Any]:
         return await self._preparation.prepare_step(
-            run_id, step_id, item_index=item_index, capability_id=capability_id,
-            arguments=arguments, transaction_id=transaction_id,
+            run_id,
+            step_id,
+            item_index=item_index,
+            capability_id=capability_id,
+            arguments=arguments,
+            transaction_id=transaction_id,
         )
 
     async def bind_nested_run(

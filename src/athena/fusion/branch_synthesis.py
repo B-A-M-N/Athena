@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import enum
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,7 +38,6 @@ class MaterializationOutcome:
 
     kind: MaterializationOutcomeKind
     detail: str = ""
-
 
 
 __all__ = ["BranchSynthesisMechanism"]
@@ -131,6 +131,7 @@ class BranchSynthesisMechanism:
         # declaratively representable.
         spec = self._derive_workflow_from_evidence(branch, branch_record)
         if spec is not None:
+            provenance["materialization_fingerprint"] = spec["materialization_fingerprint"]
             workflow = Workflow.create(
                 name=spec["name"],
                 description=spec["description"],
@@ -174,7 +175,10 @@ class BranchSynthesisMechanism:
                     "verification_environment": environment_record,
                     "provenance": provenance,
                 }
-            if isinstance(generated, MaterializationOutcome) and generated.kind is not MaterializationOutcomeKind.NOT_MATERIALIZABLE:
+            if (
+                isinstance(generated, MaterializationOutcome)
+                and generated.kind is not MaterializationOutcomeKind.NOT_MATERIALIZABLE
+            ):
                 return {
                     "admitted": False,
                     "materialization_tier": "failed",
@@ -215,10 +219,14 @@ class BranchSynthesisMechanism:
         if trace.branch_id != request.branch_id or trace.task_id != request.task_id:
             raise ValueError("trace bundle identity does not match the synthesis request")
         certificate_digest = str(
-            (getattr(branch, "verification_certificate", None) or {})
-            .get("certificate_hash") if hasattr(branch.verification_certificate, "get") else ""
+            (getattr(branch, "verification_certificate", None) or {}).get("certificate_hash")
+            if hasattr(branch.verification_certificate, "get")
+            else ""
         )
-        if trace.verification_certificate_digest and trace.verification_certificate_digest != certificate_digest:
+        if (
+            trace.verification_certificate_digest
+            and trace.verification_certificate_digest != certificate_digest
+        ):
             raise ValueError("trace bundle certificate does not match the current branch")
         # Independently issued proof: the branch/certificate side must carry
         # the trace bundle digest it observed.  Comparing the request's own
@@ -263,7 +271,11 @@ class BranchSynthesisMechanism:
             if _inspect.isawaitable(result):
                 result = await result
             for workflow in result or ():
-                if getattr(workflow, "name", None) == expected_name:
+                provenance = getattr(workflow, "provenance", None) or {}
+                workflow_fingerprint = str(provenance.get("materialization_fingerprint") or "")
+                if workflow_fingerprint == fingerprint:
+                    return workflow
+                if not workflow_fingerprint and getattr(workflow, "name", None) == expected_name:
                     return workflow
         except (OSError, RuntimeError, TypeError, ValueError):
             return None
@@ -271,7 +283,7 @@ class BranchSynthesisMechanism:
 
     async def _materialize_via_synthesis(
         self, request: Any, provenance: dict[str, Any]
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any] | MaterializationOutcome:
         """Tier 3: ask the canonical synthesis authority to materialize."""
         synthesis = self._synthesis
         if synthesis is None:
@@ -312,15 +324,47 @@ class BranchSynthesisMechanism:
                 kind=MaterializationOutcomeKind.SYNTHESIS_BUG,
                 detail=str(exc),
             )
-        if isinstance(result, dict) and result.get("capability_id"):
-            return {
-                "capability_id": result["capability_id"],
-                "admitted": True,
-            }
-        return MaterializationOutcome(
-            kind=MaterializationOutcomeKind.NOT_MATERIALIZABLE,
-            detail="synthesis returned no capability id",
-        )
+        if not isinstance(result, dict):
+            return MaterializationOutcome(
+                kind=MaterializationOutcomeKind.SYNTHESIS_BUG,
+                detail="synthesis returned a non-object result",
+            )
+        # The synthesis authority's own lifecycle/admission state is truth.
+        # A capability id alone is not successful admission.
+        lifecycle_state = str(result.get("lifecycle_state") or "").upper()
+        validation_state = str(result.get("validation_state") or "").upper()
+        admitted = bool(result.get("admitted"))
+        failed = isinstance(result.get("failure"), Mapping) or bool(result.get("failed"))
+        if failed or (
+            lifecycle_state in {"FAILED", "REJECTED", "NOT_MATERIALIZABLE", "DEPRECATED"}
+            or validation_state in {"FAILED", "REJECTED"}
+        ):
+            raw_failure = result.get("failure")
+            failure = raw_failure if isinstance(raw_failure, Mapping) else {}
+            detail = str(
+                failure.get("detail")
+                or failure.get("error")
+                or result.get("error")
+                or "synthesis explicitly rejected materialization"
+            )
+            kind = MaterializationOutcomeKind.NOT_MATERIALIZABLE
+            if lifecycle_state in {"FAILED", "REJECTED"} or validation_state == "FAILED":
+                kind = MaterializationOutcomeKind.VERIFICATION_FAILURE
+            return MaterializationOutcome(kind=kind, detail=detail)
+        if not admitted and lifecycle_state not in {"ACTIVE", "CANDIDATE", "DRAFT"}:
+            return MaterializationOutcome(
+                kind=MaterializationOutcomeKind.SYNTHESIS_BUG,
+                detail=(
+                    f"synthesis returned capability without admitted/lifecycle state: "
+                    f"lifecycle={lifecycle_state!r}, validation={validation_state!r}"
+                ),
+            )
+        return {
+            "capability_id": str(result.get("capability_id") or ""),
+            "admitted": admitted,
+            "lifecycle_state": lifecycle_state or None,
+            "validation_state": validation_state or None,
+        }
 
     @staticmethod
     def _derive_workflow_from_evidence(
@@ -341,16 +385,13 @@ class BranchSynthesisMechanism:
             return None
 
         steps = [
-            dict(step)
-            for step in proposal
-            if isinstance(step, dict) and step.get("capability_id")
+            dict(step) for step in proposal if isinstance(step, dict) and step.get("capability_id")
         ]
         if not steps:
             return None
         cap_ids = sorted({step["capability_id"] for step in steps})
-        name = "fusion_branch_" + "_".join(
-            cid.replace("-", "_").replace(".", "_") for cid in cap_ids
-        )[:64]
+        fingerprint = _workflow_fingerprint(steps)
+        name = "fusion_branch_" + fingerprint[:16]
         description = (
             "Deterministic workflow materialized from a verified shadow "
             "branch. Composes: " + ", ".join(cap_ids)
@@ -359,7 +400,18 @@ class BranchSynthesisMechanism:
             WorkflowStep(
                 id=f"step_{i + 1}",
                 capability_id=step["capability_id"],
-                arguments=dict(step.get("arguments") or {}),
+                arguments={
+                    **dict(step.get("arguments") or {}),
+                    "__athena:materialization": {
+                        "capability_revision": str(
+                            step.get("capability_revision")
+                            or step.get("revision")
+                            or step.get("version")
+                            or ""
+                        ),
+                        "contract_digest": str(step.get("contract_digest") or ""),
+                    },
+                },
             )
             for i, step in enumerate(steps)
         )
@@ -367,6 +419,7 @@ class BranchSynthesisMechanism:
             "name": name,
             "description": description,
             "steps": workflow_steps,
+            "materialization_fingerprint": fingerprint,
         }
 
     @staticmethod
@@ -411,16 +464,33 @@ class BranchSynthesisMechanism:
 
 
 def _workflow_fingerprint(steps: list[dict]) -> str:
-    """Canonical fingerprint over ordered capability steps and arguments."""
+    """Canonical fingerprint over ordered mechanism identity components.
+
+    Capability revision/version and relevant contract/schema digests are part
+    of the mechanism: ``foo@v1`` and ``foo@v2`` are not equivalent even when
+    their arguments are identical.
+    """
     import hashlib
     import json as _json
 
-    payload = [
-        {
-            "capability_id": str(step.get("capability_id") or ""),
-            "arguments": step.get("arguments") or {},
-        }
-        for step in steps
-    ]
+    payload = []
+    for step in steps:
+        descriptor = step.get("descriptor")
+        contract_digest = str(step.get("contract_digest") or "") or str(
+            (descriptor or {}).get("contract_digest") or ""
+        )
+        payload.append(
+            {
+                "capability_id": str(step.get("capability_id") or ""),
+                "capability_revision": str(
+                    step.get("capability_revision")
+                    or step.get("revision")
+                    or step.get("version")
+                    or ""
+                ),
+                "contract_digest": contract_digest,
+                "arguments": step.get("arguments") or {},
+            }
+        )
     encoded = _json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

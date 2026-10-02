@@ -182,8 +182,7 @@ async def test_observed_gap_becomes_existing_primitive_without_prompt_keywords(t
     missing = await compiler.compile(task)
     assert missing.strategy.missing_affordance == "parser.ast.compare"
     assert any(
-        item.capability_id == "parser.ast.compare"
-        and item.disposition == "missing"
+        item.capability_id == "parser.ast.compare" and item.disposition == "missing"
         for item in missing.strategy.activation_decisions
     )
 
@@ -719,7 +718,14 @@ async def test_activation_preflight_ablation_excludes_observed_facts_from_strate
     registry = CapabilityRegistry()
     registry.register(_InventoryExecutor("execute"))
     fabric = CapabilityFabric(registry)
-    task = _task("repair parser", metadata={"_capability_needs": ({"need_id": "n", "kind": "repeated_failure", "description": "repair"},)})
+    task = _task(
+        "repair parser",
+        metadata={
+            "_capability_needs": (
+                {"need_id": "n", "kind": "repeated_failure", "description": "repair"},
+            )
+        },
+    )
     full = ContextCompiler(
         capability_registry=fabric,
         activation_preflight_enabled=True,

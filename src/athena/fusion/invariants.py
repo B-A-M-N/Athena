@@ -51,7 +51,7 @@ class InvariantProbeMechanism:
         detail = (getattr(result, "output", None) or "") + (getattr(result, "error", None) or "")
         return ok, detail
 
-    def build(
+    async def build(
         self,
         specs: list[dict] | None,
         *,
@@ -116,9 +116,7 @@ class InvariantProbeMechanism:
                 and criterion.verification.type is VerificationType.COMMAND
                 and branch is not None
             ):
-                code = self.rewrite_to_shadow(
-                    str(criterion.verification.command or ""), branch
-                )
+                code = self.rewrite_to_shadow(str(criterion.verification.command or ""), branch)
 
                 async def command_probe(command=code):
                     ok, _ = await self.dispatch_probe(
@@ -133,7 +131,7 @@ class InvariantProbeMechanism:
                 )
             if probe is None:
                 raise ValueError(f"invariant spec cannot be executed: {spec!r}")
-            invariant_set.add(
+            await invariant_set.add_durable(
                 criterion.description,
                 probe,
                 definition=self._definition_for(criterion),

@@ -205,9 +205,7 @@ def branch_record(branch: ShadowBranch) -> dict:
         "base_preimages": branch.base_preimages,
         "source_generation": branch.source_generation,
         "approval_continuation": (
-            dict(branch.approval_continuation)
-            if branch.approval_continuation
-            else None
+            dict(branch.approval_continuation) if branch.approval_continuation else None
         ),
         "environment_passport": (
             branch.environment_passport.to_record() if branch.environment_passport else None

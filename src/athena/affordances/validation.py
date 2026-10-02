@@ -36,7 +36,6 @@ class ValidationTier(str, Enum):
     USER = "user"
 
 
-
 @dataclass(frozen=True)
 class SourceValidation:
     """Static source result, including any formatter-normalized source."""

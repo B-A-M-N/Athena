@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run a declared repository fixture through one system adapter."""
+
 from __future__ import annotations
 
 import argparse
@@ -26,7 +27,9 @@ def main() -> int:
     parser.add_argument("--case", required=True)
     parser.add_argument("--configuration", required=True)
     args = parser.parse_args()
-    corpus = json.loads((ROOT / "tests" / "competitive" / "corpus-v1.json").read_text(encoding="utf-8"))
+    corpus = json.loads(
+        (ROOT / "tests" / "competitive" / "corpus-v1.json").read_text(encoding="utf-8")
+    )
     case = next((item for item in corpus["cases"] if item["id"] == args.case), None)
     if case is None:
         print(json.dumps({"status": "failed", "metadata": {"reason": "unknown case"}}))
@@ -36,7 +39,11 @@ def main() -> int:
     # whichever system ran first leave the task already solved for the other,
     # which is not an equivalent-task comparison. The system name comes from
     # the adapter path so both sides get their own pristine fixture copy.
-    system = Path(args.adapter).name.replace("-competitive-adapter", "").replace("competitive-adapter", "")
+    system = (
+        Path(args.adapter)
+        .name.replace("-competitive-adapter", "")
+        .replace("competitive-adapter", "")
+    )
     system = system or "system"
     workspace = _module.materialize(
         case["setup"]["fixture"],
@@ -70,19 +77,27 @@ def main() -> int:
             check=False,
             cwd=workspace,
             env={**os.environ, "ATHENA_COMPETITIVE_WORKSPACE": str(workspace)},
-            timeout=min(float(case["timeout_s"]), float(os.environ.get("ATHENA_COMPETITIVE_TIMEOUT", "1800"))),
+            timeout=min(
+                float(case["timeout_s"]),
+                float(os.environ.get("ATHENA_COMPETITIVE_TIMEOUT", "1800")),
+            ),
         )
     except subprocess.TimeoutExpired:
-        print(json.dumps({
-            "case_id": case["id"],
-            "status": "blocked",
-            "metrics": {},
-            "metadata": {
-                "reason": "fixture adapter exceeded bounded timeout",
-                "timeout_s": float(os.environ.get("ATHENA_COMPETITIVE_TIMEOUT", "1800")),
-                "workspace": str(workspace),
-            },
-        }, sort_keys=True))
+        print(
+            json.dumps(
+                {
+                    "case_id": case["id"],
+                    "status": "blocked",
+                    "metrics": {},
+                    "metadata": {
+                        "reason": "fixture adapter exceeded bounded timeout",
+                        "timeout_s": float(os.environ.get("ATHENA_COMPETITIVE_TIMEOUT", "1800")),
+                        "workspace": str(workspace),
+                    },
+                },
+                sort_keys=True,
+            )
+        )
         return 0
     record = {}
     try:

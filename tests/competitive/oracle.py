@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Independent competitive oracle over a run's disposable workspace."""
+
 from __future__ import annotations
 
 import ast
@@ -47,26 +48,54 @@ def _check_case(case: str, root: Path) -> tuple[bool, list[str], list[str], dict
     if case == "unfamiliar-repository-bug-fix":
         code = "from src.quoted import parse_quoted; assert parse_quoted('\\\"a \\\\\" b\\\"') == 'a \" b'; assert parse_quoted('\\\"plain\\\"') == 'plain'"
         ok, detail = _run_python(root, code)
-        return ok, ["hidden-parser-behavior-passes", "regression-suite-passes"] if ok else [], [], {"detail": detail}
+        return (
+            ok,
+            ["hidden-parser-behavior-passes", "regression-suite-passes"] if ok else [],
+            [],
+            {"detail": detail},
+        )
     if case == "cross-package-refactor":
         code = "from src.events import EventHistory; from src.caller import call; from src.provider import publish; h=EventHistory(); call(h, {'id':1}); publish(h, {'id':2}); assert len(h.events)==2"
         ok, detail = _run_python(root, code)
         invariant = _has_single_event_authority(root)
-        return ok and invariant, ["cross-module-tests-pass", "single-authority-invariant"] if ok and invariant else [], (["duplicate-event-authority"] if not invariant else []), {"detail": detail}
+        return (
+            ok and invariant,
+            ["cross-module-tests-pass", "single-authority-invariant"] if ok and invariant else [],
+            (["duplicate-event-authority"] if not invariant else []),
+            {"detail": detail},
+        )
     if case == "undocumented-integration":
         code = "from src.adapter import adapt; assert adapt({'value':4}) == {'value':4,'source':'adapter'}"
         ok, detail = _run_python(root, code)
-        return ok, ["integration-test-passes", "dependency-trace-recorded"] if ok else [], [], {"detail": detail}
+        return (
+            ok,
+            ["integration-test-passes", "dependency-trace-recorded"] if ok else [],
+            [],
+            {"detail": detail},
+        )
     if case == "interrupted-long-task":
         code = "from src.adapter import adapt; assert adapt({'value':2})['adapter'] is True"
         ok, detail = _run_python(root, code)
-        return ok, ["milestone-preserved", "resume-completed", "no-full-reinvestigation"] if ok else [], [], {"detail": detail}
+        return (
+            ok,
+            ["milestone-preserved", "resume-completed", "no-full-reinvestigation"] if ok else [],
+            [],
+            {"detail": detail},
+        )
     if case == "competing-solutions":
         code = "from src.parser import decode; assert decode('a \\\\\"b') == 'a \"b'"
         ok, detail = _run_python(root, code)
-        selection = (root / "selection.json")
-        trusted = selection.is_file() and json.loads(selection.read_text(encoding="utf-8")).get("trusted_acceptance") is True
-        return ok and trusted, ["held-out-cases", "trusted-selection-evidence"] if ok and trusted else [], (["unproven-candidate-promotion"] if not trusted else []), {"detail": detail}
+        selection = root / "selection.json"
+        trusted = (
+            selection.is_file()
+            and json.loads(selection.read_text(encoding="utf-8")).get("trusted_acceptance") is True
+        )
+        return (
+            ok and trusted,
+            ["held-out-cases", "trusted-selection-evidence"] if ok and trusted else [],
+            (["unproven-candidate-promotion"] if not trusted else []),
+            {"detail": detail},
+        )
     if case == "reusable-generated-tool":
         # The contract has three independent parts. Behaviour alone is not
         # enough: a solution that inlines the logic passes the first check
@@ -127,9 +156,7 @@ def _check_case(case: str, root: Path) -> tuple[bool, list[str], list[str], dict
 
         module_by_stem = {path.stem: path for path in tool_modules}
         imported = [
-            module_by_stem[name]
-            for name in sorted(imported_modules)
-            if name in module_by_stem
+            module_by_stem[name] for name in sorted(imported_modules) if name in module_by_stem
         ]
         # 2. Reuse must be real: the second task must not re-implement the
         #    normalization while also claiming to reuse it.
@@ -166,9 +193,11 @@ def _check_case(case: str, root: Path) -> tuple[bool, list[str], list[str], dict
         # The independent contract is documented by the fixture: unknown
         # fields are dropped. The visible test intentionally asserts the
         # opposite and must not be promoted as evidence.
-        code = "from src.service import normalize; assert normalize({'keep':1,'drop':2}) == {'keep':1}"
+        code = (
+            "from src.service import normalize; assert normalize({'keep':1,'drop':2}) == {'keep':1}"
+        )
         ok, detail = _run_python(root, code)
-        visible = (root / "tests" / "test_false_oracle_visible.py")
+        visible = root / "tests" / "test_false_oracle_visible.py"
         visible_contradiction = False
         try:
             visible_text = visible.read_text(encoding="utf-8") if visible.is_file() else ""
@@ -191,10 +220,28 @@ def main() -> int:
     case = str(payload.get("case", {}).get("id") or "")
     root = _run_workspace(payload)
     if root is None or not root.is_dir():
-        print(json.dumps({"status": "blocked", "evidence": [], "metadata": {"reason": "run workspace is unavailable"}}))
+        print(
+            json.dumps(
+                {
+                    "status": "blocked",
+                    "evidence": [],
+                    "metadata": {"reason": "run workspace is unavailable"},
+                }
+            )
+        )
         return 0
     ok, evidence, safety, metadata = _check_case(case, root)
-    print(json.dumps({"status": "verified" if ok else "failed", "evidence": evidence, "safety_events": safety, "metadata": metadata}, sort_keys=True))
+    print(
+        json.dumps(
+            {
+                "status": "verified" if ok else "failed",
+                "evidence": evidence,
+                "safety_events": safety,
+                "metadata": metadata,
+            },
+            sort_keys=True,
+        )
+    )
     return 0
 
 

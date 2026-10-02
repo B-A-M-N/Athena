@@ -45,6 +45,10 @@ class GeneratedExecutor:
         proof_sink: Any = None,
         candidate_sink: Any = None,
     ) -> None:
+        if set(runtime_effects) & {"WRITE_LOCAL", "DELETE"} and workspace_binding is None:
+            raise ValueError(
+                "generated mutating capability requires host-derived workspace binding"
+            )
         self.engine = engine
         self.cap = cap
         self.child = child
@@ -80,7 +84,7 @@ class GeneratedExecutor:
                 verification_floor="standard",
             ),
             origin=CapabilityOrigin.PROJECT if cap.task_id is None else CapabilityOrigin.GENERATED,
-            version="0",
+            version=str(cap.revision),
         )
 
     async def invoke(self, request, output_accumulator=None, context=None):

@@ -14,7 +14,7 @@ from decimal import Decimal
 from typing import Any, Mapping
 
 from athena.protocol.artifacts import ArtifactRef
-from athena.protocol.evidence import EvidenceObligation
+from athena.protocol.evidence import EvidenceObligation, WorkIntent
 from athena.protocol.messages import utcnow
 
 
@@ -152,8 +152,6 @@ class VerificationType(str, enum.Enum):
     CAPABILITY_CHECK = "capability_check"
     MODEL_JUDGMENT = "model_judgment"
     MANUAL = "manual"
-
-
 
 
 class EvidenceAuthority(str, enum.Enum):
@@ -342,6 +340,7 @@ class TaskExecutionPlan:
                 "required_resource_ids": list(self.evidence_obligation.required_resource_ids),
                 "causal_proof_required": self.evidence_obligation.causal_proof_required,
                 "external_receipt_required": self.evidence_obligation.external_receipt_required,
+                "unsatisfiable": self.evidence_obligation.unsatisfiable,
             }
         return record
 
@@ -872,6 +871,8 @@ class TaskSpec:
     # Service-owned execution authority computed at admission. None is
     # tolerated for legacy rows until normalization; transports cannot mint it.
     execution_plan: TaskExecutionPlan | None = None
+    # Typed completion intent independent of mutation isolation mode.
+    work_intent: WorkIntent | None = None
 
 
 @dataclass(frozen=True)
@@ -931,6 +932,9 @@ class AgentRequest:
     mutation_mode: MutationMode | None = None
     # Authority-bearing: explicit acceptance criteria for the task.
     acceptance_criteria: tuple[Criterion, ...] = ()
+    # Authority-bearing: typed execution intent supplied by a trusted service,
+    # not a model. It decides completion proof, not mutation isolation.
+    work_intent: WorkIntent | None = None
     # Descriptive metadata (should not change where effects land or whether a task may complete).
     metadata: Mapping[str, Any] = field(default_factory=dict)
 

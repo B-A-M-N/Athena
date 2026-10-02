@@ -41,9 +41,7 @@ async def verify_extraction_proposals(
         source_id = str(proposal.get("source_id") or "")
         if not source_id and proposal.get("uri"):
             try:
-                source_id = str(
-                    sources_by_uri[canonicalize_uri(str(proposal["uri"]))]["id"]
-                )
+                source_id = str(sources_by_uri[canonicalize_uri(str(proposal["uri"]))]["id"])
             except (KeyError, SourcePolicyError):
                 source_id = ""
         if not source_id:
@@ -61,17 +59,22 @@ async def verify_extraction_proposals(
         # Verify-before-persist boundary: the excerpt must exist in the
         # hash-verified immutable snapshot. The model may not assign
         # authority_class, verification status, or proof hashes.
-        outcome = await _verify_and_record(service, request, context, {
-            "source_id": source_id,
-            "claim": claim,
-            "excerpt": excerpt,
-            "locator": locator,
-            "extraction_method": "proposed_span_verified",
-            "metadata": {
-                "span_digest": hashlib.sha256(excerpt.encode("utf-8")).hexdigest(),
-                "proposal_source": "auxiliary_model",
+        outcome = await _verify_and_record(
+            service,
+            request,
+            context,
+            {
+                "source_id": source_id,
+                "claim": claim,
+                "excerpt": excerpt,
+                "locator": locator,
+                "extraction_method": "proposed_span_verified",
+                "metadata": {
+                    "span_digest": hashlib.sha256(excerpt.encode("utf-8")).hexdigest(),
+                    "proposal_source": "auxiliary_model",
+                },
             },
-        })
+        )
         if outcome.get("error"):
             errors.append({"index": index, "source_id": source_id, "error": outcome["error"]})
             continue
@@ -103,9 +106,7 @@ async def _verify_and_record(
         return {"error": f"source snapshot load failed: {exc}"}
     content_hash = hashlib.sha256(content).hexdigest()
     if source.content_hash and content_hash != source.content_hash:
-        return {
-            "error": f"source snapshot hash mismatch: expected {source.content_hash}"
-        }
+        return {"error": f"source snapshot hash mismatch: expected {source.content_hash}"}
     excerpt = str(args.get("excerpt") or "")
     excerpt_bytes = excerpt.encode("utf-8")
     if excerpt_bytes not in content:
@@ -138,8 +139,14 @@ async def _verify_and_record(
 
 
 async def record_extraction_proposals(
-    service, request, context, args, captures, sources_by_uri,
-    evidence_records, evidence_errors,
+    service,
+    request,
+    context,
+    args,
+    captures,
+    sources_by_uri,
+    evidence_records,
+    evidence_errors,
 ) -> None:
     """Bounded extraction-proposal stage (audit item 15); Athena verifies spans."""
     extraction_proposals = args.get("extraction_proposals")

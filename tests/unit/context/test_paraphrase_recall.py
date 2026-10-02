@@ -13,7 +13,9 @@ class _Record:
 
 def test_paraphrase_with_semantic_score_survives_lexical_veto():
     """A semantic hit whose wording differs survives the WORK-mode filter."""
-    records = [_Record("we agreed to lock package versions for reproducibility", scoring_mode="semantic")]
+    records = [
+        _Record("we agreed to lock package versions for reproducibility", scoring_mode="semantic")
+    ]
     kept = strong_matches("dependency pinning decision", records)
     assert kept, "semantic hit erased by lexical overlap floor"
 

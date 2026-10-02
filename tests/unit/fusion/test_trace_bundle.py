@@ -16,7 +16,8 @@ def test_trace_bundle_deterministic_digest():
 
 def test_trace_bundle_round_trip():
     trace = TraceBundle(
-        branch_id="b1", task_id="t1",
+        branch_id="b1",
+        task_id="t1",
         capability_calls=({"capability_id": "fs", "arguments": {"path": "/x"}},),
         mutations=({"path": "/x"},),
         affected_resources=("/x",),
@@ -32,7 +33,9 @@ def test_trace_bundle_round_trip():
 def test_synthesis_request_carries_trace():
     trace = TraceBundle(branch_id="b1", task_id="t1")
     request = SynthesisFromBranchRequest(
-        branch_id="b1", task_id="t1", trace=trace,
+        branch_id="b1",
+        task_id="t1",
+        trace=trace,
     )
     assert request.trace is trace
 
@@ -40,7 +43,8 @@ def test_synthesis_request_carries_trace():
 def test_bundle_rejects_stale_certificate():
     """A bundle with a stale certificate digest fails verification."""
     bundle = TraceBundle(
-        branch_id="b1", task_id="t1",
+        branch_id="b1",
+        task_id="t1",
         verification_certificate_digest="stale_digest",
     )
     record = bundle.to_record()

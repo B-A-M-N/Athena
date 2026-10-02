@@ -35,10 +35,10 @@ def test_cli_normalizes_required_metrics_without_inventing_completion():
 
 def test_cli_has_explicit_independent_oracle_boundary():
     module = _load()
-    assert module._metrics({"status": "complete", "evidence": ["adapter-claim"]})["completion"] is None
-    oracle = module._independent_oracle(
-        "/bin/true", {"case": {"timeout_s": 1}}
+    assert (
+        module._metrics({"status": "complete", "evidence": ["adapter-claim"]})["completion"] is None
     )
+    oracle = module._independent_oracle("/bin/true", {"case": {"timeout_s": 1}})
     assert oracle["status"] == "failed"
 
 
@@ -65,7 +65,12 @@ def test_cli_adapter_budget_environment_can_narrow_but_stay_bounded(monkeypatch)
 def test_cli_adapter_budget_stays_positive_for_malformed_declaration(monkeypatch):
     module = _load()
     monkeypatch.setenv("ATHENA_COMPETITIVE_ADAPTER_TIMEOUT", "0")
-    assert module._declared_budget({"id": "x", "timeout_s": 900}, "ATHENA_COMPETITIVE_ADAPTER_TIMEOUT", 1800.0) >= 1.0
+    assert (
+        module._declared_budget(
+            {"id": "x", "timeout_s": 900}, "ATHENA_COMPETITIVE_ADAPTER_TIMEOUT", 1800.0
+        )
+        >= 1.0
+    )
 
 
 def test_cli_oracle_budget_is_separate_from_the_task_budget(monkeypatch):
@@ -148,19 +153,24 @@ def test_cli_replicate_bounds_are_enforced(monkeypatch):
     module = _load()
     for value, expect_ok in (("1", True), ("3", True), ("0", False), ("11", False)):
         monkeypatch.setattr(
-            sys, "argv",
+            sys,
+            "argv",
             [
-                "competitive-benchmark", "--athena-adapter", "a",
-                "--hermes-adapter", "h", "--replicates", value,
+                "competitive-benchmark",
+                "--athena-adapter",
+                "a",
+                "--hermes-adapter",
+                "h",
+                "--replicates",
+                value,
             ],
         )
+
         def _run_noop(_coro):
             _coro.close()
             return 0
 
-        monkeypatch.setattr(
-            module, "asyncio", type("A", (), {"run": staticmethod(_run_noop)})
-        )
+        monkeypatch.setattr(module, "asyncio", type("A", (), {"run": staticmethod(_run_noop)}))
         stream = io.StringIO()
         with contextlib.redirect_stderr(stream):
             try:

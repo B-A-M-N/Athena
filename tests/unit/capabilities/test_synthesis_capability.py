@@ -842,7 +842,9 @@ async def test_promoted_capability_usage_proof_survives_restart(tmp_path):
         [f"proof-seed-{index}" for index in range(3)],
     )
     cap = engine.synthetic_for(generated_id)
-    _trusted_receipt(engine, cap, {"args": {"ok": True}, "expect_output": {"ok": True}}, {"ok": True})
+    _trusted_receipt(
+        engine, cap, {"args": {"ok": True}, "expect_output": {"ok": True}}, {"ok": True}
+    )
     promoted = await capability.invoke(
         CapabilityRequest(
             capability_id="synthesis",
@@ -943,7 +945,9 @@ async def test_promotion_persistence_failure_keeps_task_overlay_live(tmp_path, m
         [f"promotion-failure-use-{index}" for index in range(3)],
     )
     cap = engine.synthetic_for(capability_id)
-    _trusted_receipt(engine, cap, {"args": {"ok": True}, "expect_output": {"ok": True}}, {"ok": True})
+    _trusted_receipt(
+        engine, cap, {"args": {"ok": True}, "expect_output": {"ok": True}}, {"ok": True}
+    )
 
     async def fail_save(*args, **kwargs):
         del args, kwargs
@@ -1013,7 +1017,9 @@ async def test_candidate_can_be_rehydrated_and_promoted_after_restart(tmp_path):
     )
     capability_id = json.loads(created.output)["capability_id"]
     cap = engine.synthetic_for(capability_id)
-    _trusted_receipt(engine, cap, {"args": {"value": 1}, "expect_output": {"value": 1}}, {"value": 1})
+    _trusted_receipt(
+        engine, cap, {"args": {"value": 1}, "expect_output": {"value": 1}}, {"value": 1}
+    )
     executor = fabric.executor_for(capability_id, task_id="task-candidate")
     for value in (10, 11, 12):
         result = await executor.invoke(

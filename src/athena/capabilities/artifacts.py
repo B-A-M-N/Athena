@@ -517,7 +517,4 @@ def _result(
     )
 
 
-
-
-
 __all__ = ["ArtifactCapability", "ExtractionResult", "MimeExtractorRegistry"]

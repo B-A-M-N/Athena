@@ -21,12 +21,16 @@ def test_git_resource_keys():
 
 
 def test_memory_resource_keys():
-    assert _memory_resource_keys({"scope": "project", "scope_id": "p1"}, _workspace()) == ("memory:project:p1",)
+    assert _memory_resource_keys({"scope": "project", "scope_id": "p1"}, _workspace()) == (
+        "memory:project:p1",
+    )
     assert _memory_resource_keys({}, _workspace()) == ("memory:workspace",)
 
 
 def test_research_resource_keys():
-    assert _research_resource_keys({"source_id": "src_1"}, _workspace()) == ("research:source:src_1",)
+    assert _research_resource_keys({"source_id": "src_1"}, _workspace()) == (
+        "research:source:src_1",
+    )
     keys = _research_resource_keys({"uri": "https://example.com"}, _workspace())
     assert keys and keys[0].startswith("research:uri:")
 
@@ -37,7 +41,9 @@ def test_workflow_resource_keys():
 
 
 def test_artifact_resource_keys():
-    assert _artifact_resource_keys({"ref": "artifact://x"}, _workspace()) == ("artifact:artifact://x",)
+    assert _artifact_resource_keys({"ref": "artifact://x"}, _workspace()) == (
+        "artifact:artifact://x",
+    )
 
 
 def test_execute_resource_keys():

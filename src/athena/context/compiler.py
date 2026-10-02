@@ -252,6 +252,7 @@ def _memory_context_needed(objective: str) -> bool:
 # memory cannot outrank a session-local one on text overlap alone.
 _MEMORY_SCOPE_WEIGHTS = {
     "SESSION": 1.0,
+    "TASK": 0.95,
     "JOB": 0.9,
     "PROJECT": 0.6,
     "USER": 0.45,
@@ -323,6 +324,7 @@ class ContextCompiler:
         principal_id: str = DEFAULT_PRINCIPAL_ID,
         capability_limit: int = 12,
         activation_preflight_enabled: bool = True,
+        memory_retrieval_algorithm: str = "relevance",
     ) -> None:
         self._message_store = message_store
         self._memory_store = memory_store
@@ -331,6 +333,7 @@ class ContextCompiler:
         self._capability_registry = capability_registry
         self._artifact_store = artifact_store
         self._research_store = research_store
+        self._memory_retrieval_algorithm = memory_retrieval_algorithm
         self._workflow_store = workflow_store
         self._context_block_store = context_block_store
         self._context_digest_store = context_digest_store

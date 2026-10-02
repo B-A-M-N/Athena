@@ -219,7 +219,9 @@ class InferenceBroker:
             await self._k._emit(
                 "ModelEscalationSelected",
                 {
-                    "reason": "substantive_execution_strain" if strain_score > 0 else "tool_correction_strain",
+                    "reason": "substantive_execution_strain"
+                    if strain_score > 0
+                    else "tool_correction_strain",
                     "from_floor": task.model_policy.min_quality_tier,
                     "to_floor": policy.min_quality_tier,
                     "strain": strain.to_record(),

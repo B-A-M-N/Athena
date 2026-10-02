@@ -153,6 +153,3 @@ class WorkflowStepPreparation:
                 await self._receipts.save(run_id, step_id, record, db=db)
                 await self._touch_run(run_id, status="running", db=db)
                 return record
-
-
-

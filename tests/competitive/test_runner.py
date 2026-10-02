@@ -39,7 +39,11 @@ def test_matrix_preserves_failed_and_blocked_outcomes():
         return {"status": "partial", "evidence": ["sample-count-observed"]}
 
     result = run_matrix(
-        {"corpus_version": "v1", "cases": [CORPUS["cases"][0]], "configurations": CORPUS["configurations"][:1]},
+        {
+            "corpus_version": "v1",
+            "cases": [CORPUS["cases"][0]],
+            "configurations": CORPUS["configurations"][:1],
+        },
         {
             "athena": {"full": partial},
             "hermes": {"full": fail},
@@ -67,15 +71,34 @@ def test_release_qualification_requires_matched_live_conditions():
     }
     result = run_matrix(
         corpus,
-        {"athena": {"full": lambda _: {"status": "complete", "evidence": ["oracle"]}}, "hermes": {"full": lambda _: {"status": "complete", "evidence": ["oracle"]}}},
-        matched_conditions={"model_and_provider": "declared-by-adapter", "permissions": "declared-by-adapter", "hardware_facts": "declared-by-adapter", "total_spend_limit_usd": None},
+        {
+            "athena": {"full": lambda _: {"status": "complete", "evidence": ["oracle"]}},
+            "hermes": {"full": lambda _: {"status": "complete", "evidence": ["oracle"]}},
+        },
+        matched_conditions={
+            "model_and_provider": "declared-by-adapter",
+            "permissions": "declared-by-adapter",
+            "hardware_facts": "declared-by-adapter",
+            "total_spend_limit_usd": None,
+        },
     )
     assert result["release_qualified"] is False
     result = run_matrix(
         corpus,
-        {"athena": {"full": lambda _: {"status": "complete", "evidence": ["oracle"]}}, "hermes": {"full": lambda _: {"status": "complete", "evidence": ["oracle"]}}},
-        matched_conditions={"model_and_provider": "openrouter/model", "permissions": "workspace-write", "hardware_facts": "cpu=4", "total_spend_limit_usd": "10"},
-        oracles={"athena": lambda _: {"status": "verified", "evidence": ["oracle"]}, "hermes": lambda _: {"status": "verified", "evidence": ["oracle"]}},
+        {
+            "athena": {"full": lambda _: {"status": "complete", "evidence": ["oracle"]}},
+            "hermes": {"full": lambda _: {"status": "complete", "evidence": ["oracle"]}},
+        },
+        matched_conditions={
+            "model_and_provider": "openrouter/model",
+            "permissions": "workspace-write",
+            "hardware_facts": "cpu=4",
+            "total_spend_limit_usd": "10",
+        },
+        oracles={
+            "athena": lambda _: {"status": "verified", "evidence": ["oracle"]},
+            "hermes": lambda _: {"status": "verified", "evidence": ["oracle"]},
+        },
     )
     assert result["release_qualified"] is True
 
@@ -84,6 +107,7 @@ def test_fixture_runner_keeps_adapter_output_even_when_adapter_fails():
     import importlib.machinery
     import importlib.util
     import sys
+
     path = Path(__file__).with_name("run_fixture.py")
     loader = importlib.machinery.SourceFileLoader("competitive_fixture_runner", str(path))
     spec = importlib.util.spec_from_loader(loader.name, loader)

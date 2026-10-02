@@ -37,6 +37,7 @@ from athena.protocol.memory import MemoryScope
 from athena.protocol.messages import Message, Role, SourceType, TrustClass
 from athena.protocol.tasks import capability_id_permitted
 from athena.protocol.tasks import TaskSpec
+from athena.context.task_tags import normalized_task_tags
 from athena.skills.selector import SkillSelector
 from athena.strategy import is_explicit_response_turn
 from athena.strategy import StrategyAffordance
@@ -218,8 +219,28 @@ class ContextRetrieval:
             return []
         store = self._c._memory_store
         generation = getattr(store, "generation", None)
+        algorithm = str(
+            getattr(self._c, "_memory_retrieval_algorithm", "relevance") or "relevance"
+        ).casefold()
+        embedding_generation = ""
+        if algorithm in {"semantic", "hybrid"}:
+            provider = getattr(store, "embedding_provider", None)
+            embedding_generation = ":".join(
+                (
+                    str(
+                        getattr(provider, "model", type(provider).__name__) if provider else "none"
+                    ),
+                    str(getattr(provider, "version", "1") if provider else "1"),
+                )
+            )
         cache_key = (
-            _MemoryCacheKey(task.id, mode.value, int(generation))
+            _MemoryCacheKey(
+                task.id,
+                mode.value,
+                int(generation) if isinstance(generation, int) else -1,
+                retrieval_algorithm=algorithm,
+                embedding_generation=embedding_generation,
+            )
             if isinstance(generation, int)
             else None
         )
@@ -237,6 +258,7 @@ class ContextRetrieval:
             scopes: list[tuple[MemoryScope, str | None]] = []
             if task.session_id:
                 scopes.append((MemoryScope.SESSION, task.session_id))
+            scopes.append((MemoryScope.TASK, task.id))
             lineage = (task.metadata or {}).get("_schedule_lineage")
             if (
                 isinstance(lineage, Mapping)
@@ -255,7 +277,7 @@ class ContextRetrieval:
                             task.objective,
                             scopes,
                             limit=24,
-                            mode="relevance",
+                            mode=algorithm,
                             weights=_MEMORY_SCOPE_WEIGHTS,
                         )
                     )
@@ -357,13 +379,10 @@ class ContextRetrieval:
             available=available,
             limit=self._c.skill_limit,
             task_context={
-
                 "objective": task.objective,
                 "project_id": task.workspace.id if task.workspace else None,
                 "principal_id": self._c._principal_id,
-                "available_capabilities": tuple(
-                    getattr(inventory, "available_capabilities", ())
-                ),
+                "available_capabilities": tuple(getattr(inventory, "available_capabilities", ())),
                 "effective_inventory": inventory,
                 "environment": getattr(task.workspace, "execution_backend", None)
                 if task.workspace
@@ -372,14 +391,16 @@ class ContextRetrieval:
                 "resource_classes": tuple(
                     str(item) for item in getattr(inventory, "resource_classes", ()) or ()
                 ),
+                "policy_revision": getattr(inventory, "policy_revision", "")
+                if inventory is not None
+                else "",
+                "tags": normalized_task_tags(task),
                 "task_properties": {
                     "work_class": str(
-                        getattr(getattr(plan, "work_class", None), "value", "")
-                        or ""
+                        getattr(getattr(plan, "work_class", None), "value", "") or ""
                     ),
                     "speculation_depth": str(
-                        getattr(getattr(plan, "speculation_depth", None), "value", "")
-                        or ""
+                        getattr(getattr(plan, "speculation_depth", None), "value", "") or ""
                     ),
                     "mutation_mode": str(getattr(mutation_mode, "value", mutation_mode) or ""),
                 },
@@ -631,14 +652,10 @@ class ContextRetrieval:
                 broad_records = {}
             if broad_records:
                 broad_selected = [
-                    descriptor
-                    for descriptor in descriptors
-                    if descriptor.id in broad_records
+                    descriptor for descriptor in descriptors if descriptor.id in broad_records
                 ]
                 if broad_selected:
-                    broad_selected = self._c._ensure_reflection_visible(
-                        broad_selected, descriptors
-                    )
+                    broad_selected = self._c._ensure_reflection_visible(broad_selected, descriptors)
                     return broad_selected, broad_records, "resolved_broad"
             if not is_explicit_response_turn(task.objective):
                 # Keep the bounded fallback bundle visible when lexical search
@@ -740,9 +757,7 @@ class ContextRetrieval:
                 if str(node.get("status") or "PENDING") == "PENDING"
             ]
             verified = [
-                str(node.get("node_id"))
-                for node in nodes
-                if str(node.get("status")) == "VERIFIED"
+                str(node.get("node_id")) for node in nodes if str(node.get("status")) == "VERIFIED"
             ]
             text = (
                 "[durable task work graph; kernel retains action authority]\n"

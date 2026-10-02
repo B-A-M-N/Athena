@@ -81,7 +81,12 @@ class ExecutionStreamCoordinator:
             async for event in event_stream:
                 metadata = event.metadata or {}
                 if event.type == ExecutionEventType.STARTED and metadata:
+                    # Preserve the durable execution receipt/run identity so the
+                    # execute capability can bind its capability result to the
+                    # canonical execution receipt.
                     execution_metadata.update(dict(metadata))
+                    if not execution_metadata.get("execution_id"):
+                        execution_metadata["execution_id"] = execution_id
                 if metadata.get("runtime_session_id"):
                     if request.task_id not in manager._cancellation_registry.cancel_requested_tasks:
                         await manager._sessions.adopt_runtime_session(

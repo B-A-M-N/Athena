@@ -7,7 +7,8 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-__all__ = ['canonical_http_identity', 'canonical_identity_value']
+__all__ = ["canonical_http_identity", "canonical_identity_value"]
+
 
 def canonical_http_identity(arguments: Mapping[str, Any]) -> str:
     method = str(arguments.get("method") or "GET").upper()
@@ -43,5 +44,3 @@ def canonical_identity_value(field: str, value: Any) -> Any:
     if isinstance(value, str):
         return value.strip()
     return value
-
-

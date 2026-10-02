@@ -45,9 +45,7 @@ async def validate_and_admit(
         # Duck-type the holdout contract instead of importing synthesis from
         # capabilities. The engine the capability already carries owns the
         # method, which is the only seam this call needs.
-        holdout: Any = getattr(
-            capability._engine, "compare_revision_against_predecessor", None
-        )
+        holdout: Any = getattr(capability._engine, "compare_revision_against_predecessor", None)
         if holdout is None:
             from athena.synthesis.holdout import (
                 compare_revision_against_predecessor as holdout,

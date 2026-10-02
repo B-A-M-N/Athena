@@ -80,7 +80,7 @@ warn_redundant_casts = true
 warn_unused_configs = true
 
 [[tool.mypy.overrides]]
-module = ["PIL", "anthropic", "keyring"]
+module = ["PIL", "anthropic", "keyring", "jsonschema", "jsonschema.validators", "jsonschema.exceptions", "psutil", "pypdf", "yaml", "pexpect"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

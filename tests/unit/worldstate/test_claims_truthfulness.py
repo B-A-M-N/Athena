@@ -21,6 +21,7 @@ import pytest
 from athena.state.database import Database
 from athena.state.mutations import COMPLETED, MutationStore
 from athena.worldstate import ClaimRegistry, ClaimStatus, WorldStateStore
+from athena.worldstate.dependencies import DependencyChange, DependencyKind
 
 
 # ---------------------------------------------------------------------------
@@ -99,25 +100,24 @@ async def test_unscoped_claim_goes_stale_on_any_path_and_reason_carries_mutation
 
 async def test_flip_reasons_survive_restart(durable_db_path):
     db1 = Database(durable_db_path)
-    reg1 = ClaimRegistry(store=WorldStateStore(db1))
-    # Disjoint scopes keep the backgrounded persistence writes disjoint:
-    # the invalidation write touches only `a`, the contradiction only `b`
-    # (their relative scheduling is otherwise nondeterministic).
-    a = reg1.record(
+    reg1 = ClaimRegistry(store=WorldStateStore(db1), scope_task_id="t-claims")
+    a = await reg1.record_durable(
         text="scoped", evidence={"rc": 0}, task_id="t-claims", depends_on_paths=("src/",)
     )
-    b = reg1.record(
+    b = await reg1.record_durable(
         text="wrong", evidence={"rc": 0}, task_id="t-claims", depends_on_paths=("docs/",)
     )
-    reg1.invalidate_for_paths(
-        ["src/a.py"], mutation_id="mut-flip", mutation_sequence=3, mutation_event_sequence=12
+    await reg1.invalidate_dependencies_durable(
+        [DependencyChange(DependencyKind.WORKSPACE_PATH, "src/a.py")],
+        mutation_id="mut-flip",
+        mutation_sequence=3,
+        mutation_event_sequence=12,
     )
-    reg1.contradict(b.id, "falsified on rerun")
-    await reg1.flush()
+    await reg1.contradict_durable(b.id, "falsified on rerun")
     await db1.close()
 
     db2 = Database(durable_db_path)
-    reg2 = ClaimRegistry(store=WorldStateStore(db2))
+    reg2 = ClaimRegistry(store=WorldStateStore(db2), scope_task_id="t-claims")
     assert await reg2.load_from_store("t-claims") == 2
     got_a = reg2.get(a.id)
     got_b = reg2.get(b.id)
@@ -165,7 +165,7 @@ async def test_snapshot_counts_only_mutations_after_verified_boundary(svc):
 
     wstate = svc.world_state("t-proj")
     # Claim whose evidence pins the ledger at mutation sequence 2.
-    wstate.claims.record(
+    await wstate.claims.record_durable(
         text="state verified at seq 2", evidence={"mutation_sequence": 2}, task_id="t-proj"
     )
     await ledger.record("t-proj", "src/three.py", "write", after_state="3")
@@ -187,7 +187,7 @@ async def test_snapshot_legacy_claim_without_boundary_counts_all_mutations(svc):
 
     wstate = svc.world_state("t-legacy")
     # Legacy claim: no durable verification boundary in its evidence.
-    wstate.claims.record(
+    await wstate.claims.record_durable(
         text="asserted without boundary", evidence={"exit_code": 0}, task_id="t-legacy"
     )
 
@@ -207,7 +207,9 @@ async def test_snapshot_reflects_ledger_not_assertions(svc):
     assert before["mutations_since_verified_claim"] == 1
 
     # The model asserts "everything is verified" -- projection must not care.
-    wstate.claims.record(text="all mutations accounted for", evidence={}, task_id="t-ground")
+    await wstate.claims.record_durable(
+        text="all mutations accounted for", evidence={}, task_id="t-ground"
+    )
     after_assertion = await wstate.snapshot()
     assert after_assertion["mutations_since_verified_claim"] == 1
     assert len(after_assertion["claims"]) == 1
@@ -221,14 +223,16 @@ async def test_snapshot_reflects_ledger_not_assertions(svc):
 async def test_snapshot_separates_unknowns_from_contradictions(svc):
     wstate = svc.world_state("t-view")
     # Disjoint scopes: the path mutation can only stale `stale`, never `wrong`.
-    stale = wstate.claims.record(
+    stale = await wstate.claims.record_durable(
         text="maybe still true", evidence={}, task_id="t-view", depends_on_paths=("src/",)
     )
-    wrong = wstate.claims.record(
+    wrong = await wstate.claims.record_durable(
         text="definitely false", evidence={}, task_id="t-view", depends_on_paths=("docs/",)
     )
-    wstate.claims.invalidate_for_paths(["src/x.py"])
-    wstate.claims.contradict(wrong.id, "contradicted by evidence")
+    await wstate.claims.invalidate_dependencies_durable(
+        [DependencyChange(DependencyKind.WORKSPACE_PATH, "src/x.py")]
+    )
+    await wstate.claims.contradict_durable(wrong.id, "contradicted by evidence")
 
     snap = await wstate.snapshot()
     assert snap["unknown"] == ["maybe still true"]

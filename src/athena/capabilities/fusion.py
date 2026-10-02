@@ -148,8 +148,14 @@ class FusionCapability:
                                 "properties": {
                                     "type": {
                                         "type": "string",
-                                        "enum": ["command", "file", "artifact_predicate",
-                                                 "capability_check", "model_judgment", "manual"],
+                                        "enum": [
+                                            "command",
+                                            "file",
+                                            "artifact_predicate",
+                                            "capability_check",
+                                            "model_judgment",
+                                            "manual",
+                                        ],
                                     },
                                     "command": {"type": "string", "maxLength": 10000},
                                     "path": {"type": "string", "maxLength": 2048},
@@ -252,9 +258,7 @@ class FusionCapability:
                 )
             if operation == "compare":
                 if args.get("experiments") is not None:
-                    experiments = [
-                        dict(item) for item in args.get("experiments") or ()
-                    ]
+                    experiments = [dict(item) for item in args.get("experiments") or ()]
                     outcome = await orchestrator.compare_experiments(
                         task_id=task_id,
                         experiments=experiments,
@@ -266,7 +270,10 @@ class FusionCapability:
                     return _result(
                         request,
                         output=json.dumps(outcome),
-                        metadata={"operation": operation, "comparison_id": outcome.get("comparison_id")},
+                        metadata={
+                            "operation": operation,
+                            "comparison_id": outcome.get("comparison_id"),
+                        },
                     )
                 proposals = [
                     [dict(step) for step in proposal] for proposal in args.get("proposals") or ()
@@ -442,16 +449,28 @@ def _build_synthesis_request(branch: Any, task_id: str):
     """Build the canonical branch evidence bundle for synthesis."""
     from athena.protocol.fusion import SynthesisFromBranchRequest, TraceBundle
 
-    certificate = branch.verification_certificate.to_record() if hasattr(branch, "verification_certificate") else {}
+    certificate = (
+        branch.verification_certificate.to_record()
+        if hasattr(branch, "verification_certificate")
+        else {}
+    )
     mutations = tuple(dict(m) for m in getattr(branch, "mutations", ()) or ())
     verification = tuple(dict(v) for v in getattr(branch, "verification", ()) or ())
-    affected = tuple(sorted({
-        str(m.get("path") or m.get("resource") or "")
-        for m in mutations if m.get("path") or m.get("resource")
-    }))
-    workspace_fp = str(getattr(branch, "base_manifest", None) or certificate.get("candidate_fingerprint") or "")
+    affected = tuple(
+        sorted(
+            {
+                str(m.get("path") or m.get("resource") or "")
+                for m in mutations
+                if m.get("path") or m.get("resource")
+            }
+        )
+    )
+    workspace_fp = str(
+        getattr(branch, "base_manifest", None) or certificate.get("candidate_fingerprint") or ""
+    )
     proposal = tuple(
-        dict(s) for s in (getattr(branch, "proposal", None) or ())
+        dict(s)
+        for s in (getattr(branch, "proposal", None) or ())
         if isinstance(s, dict) and s.get("capability_id")
     )
     trace = TraceBundle(
@@ -465,6 +484,8 @@ def _build_synthesis_request(branch: Any, task_id: str):
         workspace_fingerprint=workspace_fp,
         environment_fingerprint=str(certificate.get("environment_fingerprint") or ""),
     )
+    if hasattr(branch, "trace_bundle_digest"):
+        branch.trace_bundle_digest = trace.digest()
     return SynthesisFromBranchRequest(
         branch_id=branch.id,
         task_id=task_id,

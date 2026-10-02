@@ -31,7 +31,14 @@ def test_work_graph_retains_verified_milestone_and_invalidates_dependents():
         "baseline",
         status="VERIFIED",
         evidence=("pytest baseline",),
-        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="pytest-baseline", revision="rev-1", digest="digest-1"),),
+        evidence_refs=(
+            EvidenceRef(
+                source_kind="verification_receipt",
+                source_id="pytest-baseline",
+                revision="rev-1",
+                digest="digest-1",
+            ),
+        ),
         checkpoint_id="cp-1",
     )
     assert graph.ready_nodes() == (graph.nodes["implementation"],)
@@ -40,7 +47,14 @@ def test_work_graph_retains_verified_milestone_and_invalidates_dependents():
         "implementation",
         status="VERIFIED",
         evidence=("acceptance pass",),
-        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="acceptance-pass", revision="rev-2", digest="digest-2"),),
+        evidence_refs=(
+            EvidenceRef(
+                source_kind="verification_receipt",
+                source_id="acceptance-pass",
+                revision="rev-2",
+                digest="digest-2",
+            ),
+        ),
     )
     graph.update("baseline", status="STALE", diagnosis="baseline source changed")
     assert graph.invalidation_set(("baseline",)) == ("implementation",)
@@ -66,7 +80,14 @@ def test_work_graph_restart_round_trip_preserves_identity():
         "baseline",
         status="VERIFIED",
         evidence=("proof",),
-        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="proof", revision="rev-1", digest="digest-1"),),
+        evidence_refs=(
+            EvidenceRef(
+                source_kind="verification_receipt",
+                source_id="proof",
+                revision="rev-1",
+                digest="digest-1",
+            ),
+        ),
         checkpoint_id="cp",
     )
     restored = TaskWorkGraph.from_record(graph.to_record())
@@ -99,9 +120,7 @@ async def test_kernel_records_typed_milestone_observation_and_persists_graph():
                 "timestamp": "rev-1",
             }
 
-    kernel = SimpleNamespace(
-        _task_store=_Tasks(), _emit=emit, _checkpoint_manager=Checkpoints()
-    )
+    kernel = SimpleNamespace(_task_store=_Tasks(), _emit=emit, _checkpoint_manager=Checkpoints())
     state = SimpleNamespace(work_graph=graph)
     result = CapabilityResultBlock(
         call_id="call-baseline",
@@ -125,10 +144,7 @@ async def test_kernel_records_typed_milestone_observation_and_persists_graph():
 
     assert graph.nodes["baseline"].status == "VERIFIED"
     assert updates[0][0] == "task-observation"
-    persisted = {
-        node["node_id"]: node
-        for node in updates[0][1]["_task_work_graph"]["nodes"]
-    }
+    persisted = {node["node_id"]: node for node in updates[0][1]["_task_work_graph"]["nodes"]}
     assert persisted["baseline"]["status"] == "VERIFIED"
     assert events[0][0] == "WorkGraphUpdated"
 
@@ -159,9 +175,7 @@ async def test_kernel_captures_canonical_checkpoint_for_verified_milestone(tmp_p
     async def emit(*args):
         return None
 
-    kernel = SimpleNamespace(
-        _task_store=Tasks(), _emit=emit, _checkpoint_manager=Checkpoints()
-    )
+    kernel = SimpleNamespace(_task_store=Tasks(), _emit=emit, _checkpoint_manager=Checkpoints())
     state = SimpleNamespace(work_graph=graph)
     result = CapabilityResultBlock(
         call_id="call-1",
@@ -196,7 +210,14 @@ def test_work_graph_verification_requires_kernel_activation():
         "baseline",
         status="VERIFIED",
         evidence=("service:trusted",),
-        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="service:trusted", revision="rev-1", digest="digest-1"),),
+        evidence_refs=(
+            EvidenceRef(
+                source_kind="verification_receipt",
+                source_id="service:trusted",
+                revision="rev-1",
+                digest="digest-1",
+            ),
+        ),
     )
     assert graph.nodes["baseline"].status == "VERIFIED"
 
@@ -229,7 +250,14 @@ async def test_interrupted_complex_task_preserves_verified_milestone_and_revises
         "architecture",
         status="VERIFIED",
         evidence=("service:dependency:parser-adapter",),
-        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="parser-adapter", revision="rev-1", digest="digest-1"),),
+        evidence_refs=(
+            EvidenceRef(
+                source_kind="verification_receipt",
+                source_id="parser-adapter",
+                revision="rev-1",
+                digest="digest-1",
+            ),
+        ),
     )
     graph.activate("baseline", evidence=("kernel-selected:baseline",))
     graph.update(
@@ -258,7 +286,14 @@ async def test_interrupted_complex_task_preserves_verified_milestone_and_revises
         "baseline",
         status="VERIFIED",
         evidence=("service:adapter-contract-reproduced",),
-        evidence_refs=(EvidenceRef(source_kind="verification_receipt", source_id="adapter-contract", revision="rev-2", digest="digest-2"),),
+        evidence_refs=(
+            EvidenceRef(
+                source_kind="verification_receipt",
+                source_id="adapter-contract",
+                revision="rev-2",
+                digest="digest-2",
+            ),
+        ),
     )
     assert restored.nodes["architecture"].status == "VERIFIED"
     assert restored.nodes["baseline"].evidence[-1] == "service:adapter-contract-reproduced"
@@ -309,8 +344,16 @@ async def test_kernel_records_failed_milestone_diagnosis_and_recovery_requires_c
     assert graph.nodes["baseline"].status == "FAILED"
     assert "undocumented adapter" in graph.nodes["baseline"].diagnosis
     with pytest.raises(WorkGraphError):
-        graph.update("baseline", status="IN_PROGRESS", diagnosis="visible failure is misleading; inspect undocumented adapter")
-    graph.update("baseline", status="IN_PROGRESS", diagnosis="the adapter contract, not the visible test, is the failing boundary")
+        graph.update(
+            "baseline",
+            status="IN_PROGRESS",
+            diagnosis="visible failure is misleading; inspect undocumented adapter",
+        )
+    graph.update(
+        "baseline",
+        status="IN_PROGRESS",
+        diagnosis="the adapter contract, not the visible test, is the failing boundary",
+    )
     assert graph.nodes["baseline"].status == "IN_PROGRESS"
 
 

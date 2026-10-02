@@ -61,6 +61,7 @@ from athena.capabilities.dispatch_mechanisms import (
 )
 from athena.capabilities.dispatch_result_cache import DispatchResultCache
 from athena.capabilities.mutation_recorder import MutationRecorder
+from athena.protocol.evidence import DispatchReceipt
 from athena.protocol.reality import ExecutionDisposition
 from athena.protocol.events import EV, make_event
 from athena.protocol.ids import new_id
@@ -114,6 +115,92 @@ class _CapabilityOutputAccumulator:
         )
 
 
+_DISPATCH_RECEIPT_AUTHORITY_KEYS = frozenset(
+    {
+        "resolved_effects",
+        "resolved_resource_ids",
+        "execution_backend",
+        "reality_disposition",
+        "mutation_ref",
+        "mutation_id",
+        "external_receipt",
+        "receipt_id",
+        "causal_ref",
+        "dispatch_receipt",
+    }
+)
+
+
+def _attach_dispatch_receipt(
+    result: CapabilityResult,
+    *,
+    request: CapabilityRequest,
+    effects: tuple[EffectClass, ...] | frozenset[EffectClass],
+    resource_ids: tuple[str, ...],
+    execution_backend: str | None,
+    reality_disposition: ExecutionDisposition | None,
+    causal_ref: str | None = None,
+    trust_execution_metadata: bool = True,
+) -> CapabilityResult:
+    """Finalize one result with the dispatcher-owned proof envelope.
+
+    Executors may attach useful domain metadata, but they cannot define what
+    Athena resolved, executed, mutated, or caused.  This function
+    unconditionally overwrites every receipt authority, removes loose legacy
+    aliases from the authoritative top level, and reuses capability metadata
+    only for mutation/external execution identities the dispatcher explicitly
+    records in those stores.
+    """
+    metadata = dict(result.metadata or {})
+    mutation_ref = None
+    mutation = metadata.get("mutation")
+    if trust_execution_metadata and isinstance(mutation, Mapping):
+        mutation_ref = str(mutation.get("mutation_id") or mutation.get("id") or "") or None
+    mutation_ref = (
+        mutation_ref
+        or (str(metadata.get("mutation_ref") or metadata.get("mutation_id") or "") or None)
+        if trust_execution_metadata
+        else None
+    )
+    external_receipt_value = (
+        (metadata.get("external_receipt") or metadata.get("receipt_id"))
+        if trust_execution_metadata
+        else None
+    )
+    external_receipt = str(external_receipt_value) if external_receipt_value else None
+    if causal_ref is None and trust_execution_metadata:
+        execution_identity = (
+            metadata.get("execution_id")
+            or metadata.get("execution_receipt_id")
+            or metadata.get("run_id")
+        )
+        causal_ref = str(execution_identity) if execution_identity else None
+    # Explicitly reject obviously empty authority aliases.
+    mutation_ref = mutation_ref or None
+    external_receipt = external_receipt or None
+    causal_ref = causal_ref or None
+    receipt = DispatchReceipt(
+        call_id=request.call_id,
+        capability_id=request.capability_id,
+        resolved_effects=tuple(effect.value for effect in effects),
+        resolved_resource_ids=tuple(str(item) for item in resource_ids if str(item)),
+        execution_backend=str(execution_backend) if execution_backend else None,
+        reality_disposition=(
+            reality_disposition.value if reality_disposition is not None else None
+        ),
+        mutation_ref=mutation_ref,
+        causal_ref=causal_ref,
+        external_receipt=external_receipt,
+    )
+    # Do not let a forged loose key remain in the result projection.  The
+    # nested envelope is the only current-schema authority.
+    for key in _DISPATCH_RECEIPT_AUTHORITY_KEYS:
+        metadata.pop(key, None)
+    metadata["dispatch_receipt"] = receipt.to_record()
+    object.__setattr__(result, "metadata", metadata)
+    return result
+
+
 class CapabilityDispatcher:
     """Owns the capability invocation lifecycle and the single policy path."""
 
@@ -137,6 +224,7 @@ class CapabilityDispatcher:
         fabric=None,
         health=None,
         failure_memory=None,
+        durable_invalidation=None,
     ) -> None:
         self.registry = registry
         self.policy = policy_engine
@@ -158,6 +246,7 @@ class CapabilityDispatcher:
         self._fabric = fabric
         self._health = health
         self._failure_memory = failure_memory
+        self._durable_invalidation = durable_invalidation
         self._budgets = None
         self._suspended: dict[str, SuspendedCall] = {}
         self._resume_expiry: dict[str, datetime] = {}
@@ -501,6 +590,24 @@ class CapabilityDispatcher:
                         metadata = dict(result.metadata or {})
                         metadata["reality"] = reality_metadata
                         object.__setattr__(result, "metadata", metadata)
+                    resource_ids = DispatchOrdering(self).resource_keys_for(
+                        request,
+                        routed_workspace,
+                        tuple(effects),
+                        executor=executor,
+                    )
+                    result = _attach_dispatch_receipt(
+                        result,
+                        request=request,
+                        effects=effects,
+                        resource_ids=resource_ids,
+                        execution_backend=getattr(routed_workspace, "execution_backend", None),
+                        reality_disposition=(route.disposition if route is not None else None),
+                        # A cache hit did not execute in this invocation.  It
+                        # may reuse a payload, but it may not inherit another
+                        # call's causal/mutation/external identity.
+                        trust_execution_metadata=False,
+                    )
                     await self._result_cache_mechanism.emit_result_observations(request, result)
                     await self._emit(
                         EV["CAPABILITY_COMPLETED"],
@@ -672,23 +779,23 @@ class CapabilityDispatcher:
                 metadata = dict(result.metadata or {})
                 metadata["reality"] = reality_metadata
                 object.__setattr__(result, "metadata", metadata)
-            # Canonical receipt: stamp the resolved effects and execution
-            # identity onto the result metadata so downstream evidence
-            # classification can consume the dispatcher's authoritative
-            # resolution instead of reverse-engineering from names.
-            if "resolved_effects" not in (result.metadata or {}):
-                receipt_meta = dict(result.metadata or {})
-                receipt_meta["resolved_effects"] = sorted(effect.value for effect in effects)
-                resource_keys = DispatchOrdering(self).resource_keys_for(
-                    request, routed_workspace, tuple(effects), executor=executor,
-                )
-                if resource_keys:
-                    receipt_meta["resolved_resource_ids"] = list(resource_keys)
-                if execution_backend := getattr(routed_workspace, "execution_backend", None):
-                    receipt_meta["execution_backend"] = execution_backend
-                if route is not None and route.disposition is not None:
-                    receipt_meta["reality_disposition"] = route.disposition.value
-                object.__setattr__(result, "metadata", receipt_meta)
+            # Canonical receipt: finalize every successful dispatch with the
+            # dispatcher-owned proof envelope.  This is unconditional, even
+            # when the executor attempted to supply its own authority keys.
+            resource_ids = DispatchOrdering(self).resource_keys_for(
+                request,
+                routed_workspace,
+                tuple(effects),
+                executor=executor,
+            )
+            result = _attach_dispatch_receipt(
+                result,
+                request=request,
+                effects=effects,
+                resource_ids=resource_ids,
+                execution_backend=getattr(routed_workspace, "execution_backend", None),
+                reality_disposition=(route.disposition if route is not None else None),
+            )
             await self._result_cache_mechanism.attach_failure_memory(request, result, workspace)
             if result.status == CapabilityResultStatus.OK:
                 instrument = (result.metadata or {}).get("instrument")
@@ -1058,7 +1165,29 @@ class CapabilityDispatcher:
         request: CapabilityRequest,
         result: CapabilityResult,
     ) -> None:
-        return await MutationRecorder(self)._record_mutation(request, result)
+        await MutationRecorder(self)._record_mutation(request, result)
+        # Durable invalidation is not owned by the executor or live projection.
+        # Service composition injects this callback so mutations stale claims
+        # even before a TaskWorldState projection exists.
+        callback = getattr(self, "_durable_invalidation", None)
+        if callback is None:
+            return
+        mutation = (result.metadata or {}).get("mutation") or {}
+        resource = str(mutation.get("resource") or "")
+        if not resource:
+            return
+        try:
+            outcome = callback(
+                request.task_id,
+                resource,
+                mutation_id=mutation.get("mutation_id"),
+                mutation_event_sequence=(result.metadata or {}).get("mutation_event_sequence"),
+                mutation_sequence=(result.metadata or {}).get("mutation_sequence"),
+            )
+            if outcome is not None and hasattr(outcome, "__await__"):
+                await outcome
+        except Exception as exc:
+            _logger.warning("durable claim invalidation failed: %s", exc)
 
     @staticmethod
     async def _mutation_sequence_for(store, mutation_id: str) -> int | None:

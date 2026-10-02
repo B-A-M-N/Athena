@@ -52,17 +52,27 @@ class _FakeShadow:
 
 def _request():
     return SynthesisFromBranchRequest(
-        branch_id="branch_1", task_id="task_1",
+        branch_id="branch_1",
+        task_id="task_1",
     )
 
 
 async def test_tier1_reuses_equivalent_workflow(tmp_path):
     from athena.fusion.branch_synthesis import _workflow_fingerprint
+
     fingerprint = _workflow_fingerprint([{"capability_id": "fs", "arguments": {}}])
     existing = _FakeWorkflow("wf_1", "fusion_branch_" + fingerprint[:16])
     store = _FakeWorkflowStore([existing])
-    branch = _FakeBranch(proposal=[{"capability_id": "fs", "arguments": {}}], verification=[{"status": "verified"}], tmp_dir=tmp_path)
-    branch.verification_certificate = {"certificate_hash": "abc", "task_id": "task_1", "branch_id": "branch_1"}
+    branch = _FakeBranch(
+        proposal=[{"capability_id": "fs", "arguments": {}}],
+        verification=[{"status": "verified"}],
+        tmp_dir=tmp_path,
+    )
+    branch.verification_certificate = {
+        "certificate_hash": "abc",
+        "task_id": "task_1",
+        "branch_id": "branch_1",
+    }
     mech = BranchSynthesisMechanism(shadow=_FakeShadow(branch), workflow_store=store)
     result = await mech.run(_request())
     assert result["materialization_tier"] == "reuse"
@@ -77,7 +87,11 @@ async def test_tier2_creates_deterministic_workflow(tmp_path):
         verification=[{"status": "verified"}],
         tmp_dir=tmp_path,
     )
-    branch.verification_certificate = {"certificate_hash": "abc", "task_id": "task_1", "branch_id": "branch_1"}
+    branch.verification_certificate = {
+        "certificate_hash": "abc",
+        "task_id": "task_1",
+        "branch_id": "branch_1",
+    }
     mech = BranchSynthesisMechanism(shadow=_FakeShadow(branch), workflow_store=store)
     result = await mech.run(_request())
     assert result["materialization_tier"] == "workflow"
@@ -87,7 +101,11 @@ async def test_tier2_creates_deterministic_workflow(tmp_path):
 
 async def test_no_tier_returns_typed_unavailable(tmp_path):
     branch = _FakeBranch(proposal=[], verification=[], tmp_dir=tmp_path)
-    branch.verification_certificate = {"certificate_hash": "abc", "task_id": "task_1", "branch_id": "branch_1"}
+    branch.verification_certificate = {
+        "certificate_hash": "abc",
+        "task_id": "task_1",
+        "branch_id": "branch_1",
+    }
     mech = BranchSynthesisMechanism(shadow=_FakeShadow(branch))
     result = await mech.run(_request())
     assert result["materialization_tier"] == "unavailable"

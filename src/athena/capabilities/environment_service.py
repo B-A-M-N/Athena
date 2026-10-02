@@ -32,6 +32,7 @@ from athena.capabilities.environment_common import _service_state_matches
 from athena.capabilities.environment_common import _external_receipt_result
 from athena.capabilities.environment_common import _service_request_digest
 
+
 def _service_identity(arguments, _workspace=None) -> str:
     """Canonical systemd transaction identity owned by the service adapter."""
     unit = str(arguments.get("unit") or "").strip()

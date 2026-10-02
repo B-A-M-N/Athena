@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import ast
 
+
 @dataclass(frozen=True)
 class ValidationCheck:
     name: str
@@ -18,6 +19,7 @@ class ValidationCheck:
         if self.tool:
             value["tool"] = self.tool
         return value
+
 
 __all__ = ["ValidationCheck", "contract_checks", "security_checks"]
 

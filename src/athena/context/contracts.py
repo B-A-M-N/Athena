@@ -72,6 +72,8 @@ class MemoryCacheKey:
     task_id: str
     mode: str
     store_generation: int
+    retrieval_algorithm: str = "relevance"
+    embedding_generation: str = ""
 
 
 @dataclass(frozen=True)

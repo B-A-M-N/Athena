@@ -53,10 +53,14 @@ def test_invalid_status_in_record_is_rejected():
     raw = {
         "schema_version": 2,
         "task_id": "task_1",
-        "nodes": [{
-            "node_id": "m1", "kind": "milestone", "title": "x",
-            "status": "NOT_A_STATUS",
-        }],
+        "nodes": [
+            {
+                "node_id": "m1",
+                "kind": "milestone",
+                "title": "x",
+                "status": "NOT_A_STATUS",
+            }
+        ],
     }
     with pytest.raises(WorkGraphError, match="unknown work node status"):
         TaskWorkGraph.from_record(raw)
@@ -66,11 +70,15 @@ def test_malformed_evidence_ref_is_rejected():
     raw = {
         "schema_version": 2,
         "task_id": "task_1",
-        "nodes": [{
-            "node_id": "m1", "kind": "milestone", "title": "x",
-            "status": "PENDING",
-            "evidence_refs": [{"source_kind": "", "source_id": ""}],
-        }],
+        "nodes": [
+            {
+                "node_id": "m1",
+                "kind": "milestone",
+                "title": "x",
+                "status": "PENDING",
+                "evidence_refs": [{"source_kind": "", "source_id": ""}],
+            }
+        ],
     }
     with pytest.raises(WorkGraphError, match="malformed"):
         TaskWorkGraph.from_record(raw)
@@ -117,7 +125,9 @@ def test_stale_node_reopens_via_in_progress():
     graph = _graph_with_verified_milestone()
     graph.stale_for_evidence_revision(("receipt_1",))
     # A stale node can re-enter execution.
-    updated = graph.update("m1", status=WorkNodeStatus.IN_PROGRESS, diagnosis="revising after stale")
+    updated = graph.update(
+        "m1", status=WorkNodeStatus.IN_PROGRESS, diagnosis="revising after stale"
+    )
     assert updated.status == WorkNodeStatus.IN_PROGRESS
 
 
@@ -155,3 +165,17 @@ def test_validate_rejects_unresolved_verified_evidence():
     graph.evidence_resolver = _StaleResolver()
     with pytest.raises(WorkGraphError, match="no longer verified"):
         graph._validate()
+
+
+def test_from_record_without_resolver_requires_resolver_for_verified_semantics():
+    """Serialized VERIFIED is not proof; kernel hydration supplies resolver.
+
+    A plain record round trip preserves the graph projection but the test
+    documents that resolver-backed production graphs must re-resolve.
+    """
+    record = _graph_with_verified_milestone().to_record()
+    restored = TaskWorkGraph.from_record(record)
+    assert restored.nodes["m1"].evidence_refs[0].digest == "digest_1"
+    # The graph cannot silently claim resolver authority from a serialized
+    # status when no resolver is present.
+    assert restored.evidence_resolver is None

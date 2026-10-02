@@ -313,8 +313,13 @@ async def run_bounded_research(service: Any, request, args, context) -> Capabili
             evidence_args.update({"source_id": source_id, "operation": "record_evidence"})
             evidence_result = await service._record_evidence(request, evidence_args, context)
             if evidence_result.status is not CapabilityResultStatus.OK:
-                evidence_errors.append({"index": index, "source_id": source_id,
-                                        "error": evidence_result.error or "evidence recording failed"})
+                evidence_errors.append(
+                    {
+                        "index": index,
+                        "source_id": source_id,
+                        "error": evidence_result.error or "evidence recording failed",
+                    }
+                )
                 continue
             evidence = _decode_object(evidence_result.output).get("evidence")
             if isinstance(evidence, Mapping):

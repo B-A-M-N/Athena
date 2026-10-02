@@ -12,6 +12,7 @@ from typing import Any
 
 MEMORY_SCOPE_WEIGHTS = {
     "SESSION": 1.0,
+    "TASK": 0.95,
     "JOB": 0.9,
     "PROJECT": 0.6,
     "USER": 0.45,
@@ -44,7 +45,11 @@ def strong_matches(objective: str, records: list[Any]) -> list[Any]:
         scoring_mode = str(
             getattr(rec, "scoring_mode", None)
             or (rec.get("scoring_mode") if isinstance(rec, dict) else None)
-            or (dict(getattr(rec, "metadata", None) or {}).get("_athena:scoring_mode") if hasattr(rec, "metadata") else None)
+            or (
+                dict(getattr(rec, "metadata", None) or {}).get("_athena:scoring_mode")
+                if hasattr(rec, "metadata")
+                else None
+            )
             or "lexical"
         )
         if scoring_mode != "lexical":
@@ -64,5 +69,3 @@ def strong_matches(objective: str, records: list[Any]) -> list[Any]:
         if overlap >= WORK_MATCH_FLOOR:
             kept.append(rec)
     return kept
-
-

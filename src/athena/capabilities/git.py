@@ -73,8 +73,6 @@ def _git_resource_keys(arguments, workspace):
     return tuple(keys)
 
 
-
-
 class GitCapability:
     """Expose safe project history and working-tree observations."""
 
@@ -317,8 +315,6 @@ def _run_git(
         return 124, "", "git command timed out"
     except FileNotFoundError:
         return 127, "", "git executable not found"
-
-
 
 
 __all__ = ["GitCapability"]

@@ -644,7 +644,9 @@ async def test_durable_canary_activation_and_rollback_survive_restart(tmp_path):
         store = GeneratedCapabilityStore(db)
         fabric = CapabilityFabric(CapabilityRegistry(), store=store)
         predecessor = replace(
-            _generated(AffordanceScope.PROJECT, project="repo", capability_id="generated.durable.v1"),
+            _generated(
+                AffordanceScope.PROJECT, project="repo", capability_id="generated.durable.v1"
+            ),
             family_id="generated.durable",
             revision=1,
             lifecycle_state="PROMOTED",
@@ -669,7 +671,9 @@ async def test_durable_canary_activation_and_rollback_survive_restart(tmp_path):
         assert not fabric.has(predecessor.id, project_id="repo")
 
         # A new fabric over the same durable store sees the canary as active.
-        restarted = CapabilityFabric(CapabilityRegistry(), store=GeneratedCapabilityStore(Database(db_path)))
+        restarted = CapabilityFabric(
+            CapabilityRegistry(), store=GeneratedCapabilityStore(Database(db_path))
+        )
         await restarted.load_persisted(
             lambda record: _Executor(record.id),
             project_id="repo",

@@ -703,6 +703,7 @@ class AgentKernel:
         evidence_resolver = None
         if checkpoint_manager is not None:
             from athena.causal.checkpoint import CheckpointEvidenceResolution
+
             evidence_resolver = CheckpointEvidenceResolution(checkpoint_manager)
         if isinstance(raw, Mapping):
             graph = TaskWorkGraph.from_record(dict(raw), evidence_resolver=evidence_resolver)
@@ -1484,7 +1485,9 @@ class AgentKernel:
 
     async def _record_capability_observations(self, task, state, results) -> None:
         """Persist typed capability facts; only AgentKernel records the choice."""
-        gaps = {str(item.get("required_capability") or ""): dict(item) for item in state.discovery_gaps}
+        gaps = {
+            str(item.get("required_capability") or ""): dict(item) for item in state.discovery_gaps
+        }
         needs = {str(item.get("need_id") or ""): dict(item) for item in state.capability_needs}
         for result in results:
             if not isinstance(result, CapabilityResultBlock):
@@ -1561,7 +1564,10 @@ class AgentKernel:
             task,
             state,
             node.node_id,
-            evidence=(f"kernel-selected:{node.node_id}", f"dependencies:{','.join(node.dependencies)}"),
+            evidence=(
+                f"kernel-selected:{node.node_id}",
+                f"dependencies:{','.join(node.dependencies)}",
+            ),
         )
 
     async def _activate_work_graph_node(
@@ -1645,7 +1651,11 @@ class AgentKernel:
         node_id = str(observation.get("node_id") or "")
         status = str(observation.get("status") or "")
         if node_id not in graph.nodes or status not in {
-            "PENDING", "IN_PROGRESS", "VERIFIED", "FAILED", "BLOCKED"
+            "PENDING",
+            "IN_PROGRESS",
+            "VERIFIED",
+            "FAILED",
+            "BLOCKED",
         }:
             return
         raw_evidence = observation.get("evidence")
@@ -1688,13 +1698,12 @@ class AgentKernel:
                         exc,
                     )
                     return
-                checkpoint_id = str(
-                    checkpoint.get("checkpoint_id") or checkpoint.get("id") or ""
-                ).strip() or None
+                checkpoint_id = (
+                    str(checkpoint.get("checkpoint_id") or checkpoint.get("id") or "").strip()
+                    or None
+                )
                 if checkpoint_id is None:
-                    _logger.warning(
-                        "checkpoint manager returned no checkpoint id for %s", task.id
-                    )
+                    _logger.warning("checkpoint manager returned no checkpoint id for %s", task.id)
                     return
         # Typed evidence references (audit item 8): "service:..." evidence
         # strings are converted into resolved verification receipts so the
@@ -1706,14 +1715,17 @@ class AgentKernel:
         # manifest id is the receipt identity; the workspace fingerprint is
         # its immutable digest and the checkpoint timestamp is its revision.
         if checkpoint_id:
-            evidence_refs = (
+            evidence_refs: tuple[EvidenceRef, ...] = (
                 EvidenceRef(
                     source_kind="verification_receipt",
                     source_id=str(checkpoint_id),
                     task_id=task.id,
                     digest=str(
-                        (checkpoint or {}).get("workspace_fingerprint") or ""
-                    ) or None,
+                        (checkpoint or {}).get("manifest_digest")
+                        or (checkpoint or {}).get("workspace_fingerprint")
+                        or ""
+                    )
+                    or None,
                     revision=str((checkpoint or {}).get("timestamp") or "") or None,
                     verification_status="VERIFIED",
                 ),
@@ -1733,11 +1745,7 @@ class AgentKernel:
                 node_id,
                 status=status,
                 evidence=evidence,
-                diagnosis=(
-                    str(observation["diagnosis"])
-                    if observation.get("diagnosis")
-                    else None
-                ),
+                diagnosis=(str(observation["diagnosis"]) if observation.get("diagnosis") else None),
                 checkpoint_id=checkpoint_id,
                 evidence_refs=evidence_refs if status == "VERIFIED" else (),
             )

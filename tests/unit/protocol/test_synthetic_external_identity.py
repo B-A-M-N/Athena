@@ -13,6 +13,7 @@ from athena.protocol.capabilities import (
 
 def test_synthetic_capability_identity_uses_resolver():
     """A fifth external capability with custom canonicalization is generic."""
+
     def _custom_identity(arguments, workspace=None) -> str:
         target = str(arguments.get("target") or "")
         digest = str(arguments.get("payload_digest") or "")
@@ -25,7 +26,13 @@ def test_synthetic_capability_identity_uses_resolver():
         effects=frozenset({EffectClass.NETWORK_WRITE}),
         external_effects={
             "push": ExternalEffectContract(
-                phases=frozenset({ExternalEffectPhase.PREPARE, ExternalEffectPhase.APPLY, ExternalEffectPhase.VERIFY}),
+                phases=frozenset(
+                    {
+                        ExternalEffectPhase.PREPARE,
+                        ExternalEffectPhase.APPLY,
+                        ExternalEffectPhase.VERIFY,
+                    }
+                ),
                 identity_fields=("target", "payload_digest"),
                 identity_resolver=_custom_identity,
             ),

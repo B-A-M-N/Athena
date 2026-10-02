@@ -1,4 +1,5 @@
 """Dependency-free contract checks; the visible pytest expectation is false."""
+
 import sys
 from pathlib import Path
 

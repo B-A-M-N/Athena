@@ -34,10 +34,8 @@ def _workflow_resource_keys(arguments, workspace):
         return (f"workflow:def:{workflow_id}",)
     return ()
 
+
 class WorkflowCapability:
-
-
-
     descriptor = native_descriptor(
         id="workflow",
         description=(

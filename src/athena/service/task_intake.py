@@ -26,7 +26,9 @@ from athena.execution.environment import VerificationEnvironment
 from athena.service.work_classification import SpeculationDepth, WorkClass, decide_speculation
 from athena.protocol.task_codec import decode_criteria
 from athena.protocol.tasks import CapabilityPolicy
+from athena.protocol.evidence import WorkIntent as ProtocolWorkIntent
 from athena.service.records import default_model_policy
+from athena.strategy import resolve_turn_intent
 from athena.service.task_context_refs import context_refs_from_attachments
 from athena.service.task_intake_ports import TaskIntakePorts
 
@@ -127,7 +129,6 @@ class TaskIntake:
             evidence_obligation=derive_evidence_obligation(
                 work_class=decision.work_class,
                 acceptance_criteria=spec.acceptance_criteria,
-                capability_policy=spec.capability_policy,
                 mutation_mode=workspace.mutation_mode if workspace is not None else None,
             ),
         )
@@ -315,7 +316,6 @@ class TaskIntake:
             evidence_obligation=derive_evidence_obligation(
                 work_class=work_class,
                 acceptance_criteria=criteria,
-                capability_policy=cap_policy,
                 mutation_mode=ws.mutation_mode if ws is not None else None,
             ),
         )
@@ -329,11 +329,18 @@ class TaskIntake:
         # Persist attachments as context refs.
         context_refs = context_refs_from_attachments(request.attachments)
         spec_kwargs: dict = dict(
-            id=request.task_id or new_id("task"), objective=request.prompt,
-            session_id=session_id, workspace=ws, model_policy=model_policy,
+            id=request.task_id or new_id("task"),
+            objective=request.prompt,
+            session_id=session_id,
+            workspace=ws,
+            model_policy=model_policy,
             resource_budget=request.resource_budget or ResourceBudget(),
-            deadline=request.deadline, context_refs=tuple(context_refs),
-            metadata=meta, execution_plan=execution_plan,
+            deadline=request.deadline,
+            context_refs=tuple(context_refs),
+            metadata=meta,
+            execution_plan=execution_plan,
+            work_intent=request.work_intent
+            or ProtocolWorkIntent(resolve_turn_intent(request.prompt).kind),
         )
         if criteria:
             spec_kwargs["acceptance_criteria"] = tuple(criteria)

@@ -26,7 +26,7 @@ def test_a_full_unified_diff_yields_positions_on_both_sides() -> None:
         "     let x = 1;",
         "-    let y = 2;",
         "+    let y = 3;",
-        "     println!(\"{x} {y}\");",
+        '     println!("{x} {y}");',
     )
     (hunk,) = parse_unified_diff(diff)
     assert hunk.old_start == 12
@@ -136,9 +136,7 @@ def test_the_payload_is_serialisable_and_keeps_the_shape() -> None:
         {
             "old_start": 0,
             "new_start": 0,
-            "lines": [
-                {"kind": "remove", "old_line": None, "new_line": None, "text": "old"}
-            ],
+            "lines": [{"kind": "remove", "old_line": None, "new_line": None, "text": "old"}],
         }
     ]
 

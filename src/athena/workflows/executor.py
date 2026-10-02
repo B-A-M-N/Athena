@@ -427,10 +427,17 @@ class WorkflowExecutor:
                     arguments = _resolve_values(dict(step.arguments), inputs, outputs, item)
                     transaction_id = (
                         external_transaction_id(
-                            self._dispatcher, self._resolver, run_id, step.id,
-                            item_index, step.capability_id or "", arguments, workspace,
+                            self._dispatcher,
+                            self._resolver,
+                            run_id,
+                            step.id,
+                            item_index,
+                            step.capability_id or "",
+                            arguments,
+                            workspace,
                         )
-                        if run_id is not None else None
+                        if run_id is not None
+                        else None
                     )
                     prepared = None
                     if run_id is not None and self._run_store is not None:
@@ -479,8 +486,11 @@ class WorkflowExecutor:
                             _generated_call_depth=generated_call_depth,
                             _generated_call_chain=generated_call_chain,
                             directives=_workflow_directives(
-                                run_id=run_id, step=step, item_index=item_index,
-                                transaction_id=transaction_id, prepared=prepared,
+                                run_id=run_id,
+                                step=step,
+                                item_index=item_index,
+                                transaction_id=transaction_id,
+                                prepared=prepared,
                                 parent_call_id=parent_call_id,
                                 parent_workflow_id=parent_workflow_id,
                             ),
@@ -804,8 +814,9 @@ def _evaluate_condition(
 __all__ = ["WorkflowExecutor", "WorkflowResult"]
 
 
-def _workflow_directives(*, run_id, step, item_index, transaction_id,
-                         prepared, parent_call_id, parent_workflow_id):
+def _workflow_directives(
+    *, run_id, step, item_index, transaction_id, prepared, parent_call_id, parent_workflow_id
+):
     return DispatchDirectives(
         transaction_id=transaction_id,
         workflow_run_id=run_id,

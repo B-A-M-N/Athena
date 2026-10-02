@@ -312,7 +312,9 @@ class CapabilityDescriptor:
     # capability-wide envelope.
     operation_retry_policies: Mapping[str, RetryPolicy] | None = None
     # Executable per-operation retry resolver. Precedence over the static map.
-    retry_policy_resolver: Callable[[Mapping[str, Any], frozenset[EffectClass] | None], RetryPolicy] | None = None
+    retry_policy_resolver: (
+        Callable[[Mapping[str, Any], frozenset[EffectClass] | None], RetryPolicy] | None
+    ) = None
     # Original provider schema, when a remote integration exposes a richer
     # contract than Athena's execution validator currently understands.
     source_schema: Mapping[str, Any] | None = None

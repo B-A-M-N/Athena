@@ -305,9 +305,7 @@ class FusionOrchestrator:
                 "kind": "environment_unavailable",
                 "remediation": branch.environment_remediation,
                 "environment_passport": (
-                    branch.environment_passport.to_record()
-                    if branch.environment_passport
-                    else None
+                    branch.environment_passport.to_record() if branch.environment_passport else None
                 ),
             }
             result.elapsed_ms = round((time.monotonic() - started) * 1000, 3)
@@ -396,7 +394,7 @@ class FusionOrchestrator:
             all_ok = criteria_present and all(item.get("passed") for item in real_proof)
         invariant_report: dict = {}
         if all_ok:
-            invariant_set = self._invariant_probes.build(
+            invariant_set = await self._invariant_probes.build(
                 invariants,
                 branch=branch,
                 profile=profile,

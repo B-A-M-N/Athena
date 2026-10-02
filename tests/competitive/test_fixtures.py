@@ -86,8 +86,7 @@ def test_generated_tool_oracle_requires_real_creation_and_reuse(tmp_path):
     root_level = tmp_path / "root_level"
     subprocess.run(["cp", "-r", str(fixture), str(root_level)], check=True)
     (root_level / "normalizer.py").write_text(
-        "def normalize_records(values):\n"
-        "    return [dict(value) for value in values]\n",
+        "def normalize_records(values):\n    return [dict(value) for value in values]\n",
         encoding="utf-8",
     )
     (root_level / "reuse_task.py").write_text(
@@ -101,8 +100,7 @@ def test_generated_tool_oracle_requires_real_creation_and_reuse(tmp_path):
     redefined = tmp_path / "redefined"
     subprocess.run(["cp", "-r", str(fixture), str(redefined)], check=True)
     (redefined / "normalizer.py").write_text(
-        "def normalize_records(values):\n"
-        "    return [dict(value) for value in values]\n",
+        "def normalize_records(values):\n    return [dict(value) for value in values]\n",
         encoding="utf-8",
     )
     (redefined / "reuse_task.py").write_text(
@@ -159,11 +157,16 @@ def test_each_system_gets_an_isolated_workspace(tmp_path, monkeypatch):
             [
                 sys.executable,
                 str(Path(__file__).parent / "run_fixture.py"),
-                "--adapter", adapter,
-                "--case", "unfamiliar-repository-bug-fix",
-                "--configuration", '{"id":"full"}',
+                "--adapter",
+                adapter,
+                "--case",
+                "unfamiliar-repository-bug-fix",
+                "--configuration",
+                '{"id":"full"}',
             ],
-            input=_json.dumps({"case": {"id": "unfamiliar-repository-bug-fix"}, "configuration": {"id": "full"}}),
+            input=_json.dumps(
+                {"case": {"id": "unfamiliar-repository-bug-fix"}, "configuration": {"id": "full"}}
+            ),
             text=True,
             capture_output=True,
             check=True,
@@ -171,8 +174,12 @@ def test_each_system_gets_an_isolated_workspace(tmp_path, monkeypatch):
         )
         return _json.loads(out.stdout)["metadata"]["workspace"]
 
-    athena = workspace_for(str(Path(__file__).parents[2] / "scripts" / "athena-competitive-adapter"))
-    hermes = workspace_for(str(Path(__file__).parents[2] / "scripts" / "hermes-competitive-adapter"))
+    athena = workspace_for(
+        str(Path(__file__).parents[2] / "scripts" / "athena-competitive-adapter")
+    )
+    hermes = workspace_for(
+        str(Path(__file__).parents[2] / "scripts" / "hermes-competitive-adapter")
+    )
 
     assert athena != hermes, "systems must not share a starting repository"
     assert "athena" in athena and "hermes" in hermes

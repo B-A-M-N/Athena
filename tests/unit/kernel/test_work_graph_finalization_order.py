@@ -106,10 +106,12 @@ async def test_completion_walks_dependent_milestones_with_canonical_proof(tmp_pa
         kernel,
         SimpleNamespace(id="task-chain", workspace=SimpleNamespace(root=str(tmp_path))),
         state,
-        TaskStatus.COMPLETE
+        TaskStatus.COMPLETE,
     )
     assert [node.status for node in graph.nodes.values() if node.kind == "milestone"] == [
-        "VERIFIED", "VERIFIED", "VERIFIED"
+        "VERIFIED",
+        "VERIFIED",
+        "VERIFIED",
     ]
     assert len(captured) == 3
     assert all(

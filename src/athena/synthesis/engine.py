@@ -342,7 +342,11 @@ class SynthesisEngine:
         details = list(cap.validation.get("details") or ())
         verified_cases = 0
         for index, detail in enumerate(details):
-            if index >= len(cases) or not isinstance(detail, dict) or detail.get("passed") is not True:
+            if (
+                index >= len(cases)
+                or not isinstance(detail, dict)
+                or detail.get("passed") is not True
+            ):
                 continue
             if matching_receipt(cap, cases[index], detail.get("value"), receipt):
                 detail["semantic_verification"] = True
@@ -363,9 +367,7 @@ class SynthesisEngine:
             )
             cap.validation["semantic_verification"] = semantic
             cap.validation["details"] = details
-            cap.validation["oracle_receipts"] = [
-                item.to_record() for item in cap.oracle_receipts
-            ]
+            cap.validation["oracle_receipts"] = [item.to_record() for item in cap.oracle_receipts]
             cap.lifecycle_state = "VALIDATED" if cap.validation.get("all_passed") else "REJECTED"
 
     def _code_hash_after_static_validation(self, code: str) -> str:
@@ -542,9 +544,7 @@ class SynthesisEngine:
             superseded_by=superseded_by,
             effective_effects=_GENERATED_EFFECTIVE_AUTHORITY,
             id_generated=capability_id is None,
-            representative_inputs=[
-                dict(item) for item in (representative_inputs or [])[:32]
-            ],
+            representative_inputs=[dict(item) for item in (representative_inputs or [])[:32]],
             predecessor_snapshot=(
                 dict(predecessor_snapshot) if predecessor_snapshot is not None else None
             ),
@@ -679,13 +679,10 @@ class SynthesisEngine:
         contract is persisted in the proof record and revalidated on
         hydration.
         """
-        sandbox_write = bool(
-            runtime_effects & {"WRITE_LOCAL", "DELETE", "SPAWN_PROCESS"}
-        )
+        sandbox_write = bool(runtime_effects & {"WRITE_LOCAL", "DELETE", "SPAWN_PROCESS"})
         nested_authority = bool(
             set(cap.required_capabilities)
-            and getattr(getattr(self, "_dispatcher", None), "registry", None)
-            is not None
+            and getattr(getattr(self, "_dispatcher", None), "registry", None) is not None
         )
         if sandbox_write or nested_authority:
             return "project"

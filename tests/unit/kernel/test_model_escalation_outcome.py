@@ -41,4 +41,8 @@ async def test_model_escalation_outcome_uses_observable_work_not_prose():
     assert len(events.rows) == 1
     assert events.rows[0][0] == "ModelEscalationOutcome"
     assert events.rows[0][1]["outcome"] == "helped_observable_work"
-    assert events.rows[0][1]["preferred_correction"] if "preferred_correction" in events.rows[0][1] else True
+    assert (
+        events.rows[0][1]["preferred_correction"]
+        if "preferred_correction" in events.rows[0][1]
+        else True
+    )

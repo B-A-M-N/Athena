@@ -49,6 +49,7 @@ def test_every_pristine_fixture_fails_the_independent_oracle(tmp_path):
         workspace = tmp_path / fixture
         workspace.mkdir()
         import shutil
+
         shutil.copytree(ROOT / "fixtures" / fixture, workspace, dirs_exist_ok=True)
         result = _MODULE._check_case(case, workspace)
         assert result[0] is False, (fixture, case, result)

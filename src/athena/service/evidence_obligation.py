@@ -19,30 +19,31 @@ def merge_evidence_obligations(
     intersect conservatively.  An empty ``allowed_kinds`` means all kinds, so
     a restriction survives only when both sides carry one.
     """
+
     def _empty(obligation: EvidenceObligation | None) -> bool:
         return obligation is None or (
             not obligation.allowed_kinds
             and not obligation.required_resource_ids
             and not obligation.causal_proof_required
             and not obligation.external_receipt_required
+            and not obligation.unsatisfiable
         )
 
     if _empty(persisted):
         return None if _empty(derived) else derived
     if _empty(derived):
         return persisted
+    assert persisted is not None and derived is not None
     if persisted.allowed_kinds and derived.allowed_kinds:
         allowed = persisted.allowed_kinds & derived.allowed_kinds
     else:
         allowed = persisted.allowed_kinds or derived.allowed_kinds
     return EvidenceObligation(
         allowed_kinds=frozenset(allowed),
-        required_resource_ids=tuple(dict.fromkeys(
-            (*persisted.required_resource_ids, *derived.required_resource_ids)
-        )),
-        causal_proof_required=(
-            persisted.causal_proof_required or derived.causal_proof_required
+        required_resource_ids=tuple(
+            dict.fromkeys((*persisted.required_resource_ids, *derived.required_resource_ids))
         ),
+        causal_proof_required=(persisted.causal_proof_required or derived.causal_proof_required),
         external_receipt_required=(
             persisted.external_receipt_required or derived.external_receipt_required
         ),
@@ -53,7 +54,6 @@ def derive_evidence_obligation(
     *,
     work_class: Any,
     acceptance_criteria: tuple = (),
-    capability_policy: Any | None = None,
     mutation_mode: Any | None = None,
 ) -> EvidenceObligation:
     """Derive the typed completion-evidence contract at admission.
@@ -75,7 +75,10 @@ def derive_evidence_obligation(
         for criterion in criteria
     ):
         required_kinds.add("external_action")
-    mutation_allowed = mutation_mode is not None and getattr(mutation_mode, "value", str(mutation_mode)) != "read_only"
+    mutation_allowed = (
+        mutation_mode is not None
+        and getattr(mutation_mode, "value", str(mutation_mode)) != "read_only"
+    )
     return EvidenceObligation(
         allowed_kinds=frozenset(required_kinds),
         causal_proof_required=mutation_allowed,

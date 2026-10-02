@@ -300,6 +300,17 @@ class ProofLedger:
             # Zero is not evidence that a savings metric was observed. Keep
             # the provenance explicit so promotion/ranking cannot mistake
             # unmeasured fields for a benchmark supplied by the caller.
+            "reality_semantics": {
+                # Host-derived binding persisted for restart rehydration; not
+                # generated-source authority.
+                "workspace_binding": (
+                    "project"
+                    if "WRITE_LOCAL" in cap.effective_effects or "DELETE" in cap.effective_effects
+                    else "process"
+                ),
+                "effective_effects": sorted(cap.effective_effects),
+                "schema_version": 1,
+            },
             "metric_provenance": {
                 "reuse_count": "canonical_generated_invocation",
                 "downstream_verifications": "canonical_passing_verification",

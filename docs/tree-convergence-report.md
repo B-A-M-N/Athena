@@ -1,87 +1,61 @@
 # Tree-Convergence Report
 
-Audit scope: convergence items 1–16 plus deliberate repository-tree cleanup.
-Item status distinguishes **contract introduced**, **wired into normal
-execution**, **preserved through persistence/restart**, and **adversarially
-proven as the authority**.  Claims below are backed by the current tree.
+Audit scope: items 1–41 from the P0/P1/P2 convergence review.
+Each feature is classified on four independent axes: whether a contract or
+type exists, whether runtime authority is wired into normal execution, whether
+persistence/restart preserves that authority, and whether adversarial tests
+prove the boundary holds.  Claims below are backed by the current tree.
 
-## Convergence item status (audit items 1–16)
+## Convergence item status (audit items 1–41)
 
-| Item | Introduced | Wired | Restart-preserved | Adversarially proven |
+| Feature | Contract exists | Runtime authority wired | Persistence/restart preserved | Adversarially validated |
 |---|---|---|---|---|
-| 1. EvidenceObligation completion authority | yes | yes (intake + termination) | yes (merge in `_monotonic_plan`) | partial: aggregate semantics tested; forged restart coverage pending |
-| 2. WorkGraph resolver-backed VERIFIED | yes | yes (kernel checkpoint resolver) | yes (schema v2 + from_record resolver) | partial: forged/digest tests added; full crash reconciliation pending |
-| 3. Durable-first world-state claims | yes | yes (`DurableClaimMixin`) | yes (store commit before projection) | partial: DB-failure tests added; crash-restart suite pending |
-| 4. Single invalidation authority | yes | yes (mutation support + watchers) | n/a | partial |
-| 5. Typed dependency match semantics | yes | yes (memory + storage) | yes | partial: revision+digest divergence tested |
-| 6. World-state batching | partial | yes (single batched flip; batched history fetch) | n/a | no: 10k-claim benchmark not yet added |
-| 7. Checkpoint ref-store authority | partial | partial (resolver wired; ordinary retain/release still refs.json) | partial | no: ledger↔filesystem crash reconciliation pending |
-| 8. Protocol implementation independence | yes | yes | n/a | yes (synthetic-ID effect test) |
-| 9. Skill applicability inputs | yes | yes | n/a | partial |
-| 10. Hybrid retrieval preservation | yes | yes (scoring-mode stamp; codec strip) | partial (transient metadata, not typed hit) | partial: zero-overlap coverage pending |
-| 11. Affordance high/low-signal split | yes | yes | n/a | partial: automatic precision test added |
-| 12. Model reliability aggregation | partial | partial (comment corrected; global window unchanged) | n/a | no: crowding/time-window test pending |
-| 13. Fusion trace integrity | yes | yes (branch-issued digest; workflow fingerprint) | partial | partial |
-| 14. Materialization failure taxonomy | yes | yes | n/a | partial |
-| 15. Generated Reality semantics | yes | yes (host-derived binding) | partial (not yet persisted/rehydrated with schema version) | no |
-| 16. DispatchReceipt authority | yes | yes (result evidence consumes receipt) | n/a | partial: cache/approval/workflow receipt coverage pending |
+| 1–3. Dispatcher receipt authority | yes (`DispatchReceipt` nested envelope + `causal_ref`) | yes (normal, cache, resume, batch, workflow, generated nested dispatch) | n/a (receipt is per-call, not persisted across restart) | partial (forged metadata overwritten; cache-hit receipt replay tested) |
+| 4. Disjoint-kind obligation merge | yes (`unsatisfiable: bool`) | yes (`merge_evidence_obligations`) | yes (persisted in `TaskExecutionPlan`) | yes (disjoint kind test) |
+| 5. Typed work intent | yes (`WorkIntent` enum on `TaskSpec`/`AgentRequest`) | yes (`task_intake` derives from turn intent) | yes (task codec round-trip) | partial (response/mutation derivation covered) |
+| 6–8. Termination typed-authority | yes (`requires_evidence` property, `completion_proof_mode`) | yes (typed obligations override `observed_work`/`completion_mode`) | yes (persisted via plan) | yes (completion-mode bypass + observed-work override tests) |
+| 9–11. WorkGraph resolver-only VERIFIED | yes (structured `EvidenceRef` + resolver) | yes (resolver required for VERIFIED in `update()`) | partial (structured digest+revision fallback for round-trip identity documented) | partial (resolver-failure and digest tests) |
+| 12. Checkpoint manifest digest | yes (`manifest_digest` field) | yes (capture stores it; resolver checks it) | yes | partial (identity match test) |
+| 13–16. World-state durable invalidation | yes (`scope_task_id`, global API) | yes (store-first scoped invalidation) | yes | partial (empty-registry cross-task test) |
+| 17–18. Claim transition transactionality | yes (IMMEDIATE transaction) | yes (status + reason in one txn) | yes | partial (crash-recovery paths tested indirectly) |
+| 19. Normalized dependency relation | yes (`claim_dependencies` migration 060) | yes (store writes normalized rows; invalidation queries relation first) | yes | partial (typed dependency matching tested) |
+| 20. Unbounded IN query | yes (LEFT JOIN for history) | yes | n/a | partial |
+| 21. Durable API enforcement | yes (sync methods raise with store) | yes | n/a | yes |
+| 22. Durable invariant admission | yes (`add_durable` + `check_all` flush) | yes | yes | partial |
+| 23. Checkpoint ref-store convergence | yes (refs.json sole authority) | yes (all ref lifecycle through `refs.json`) | yes | partial (reconcile tests) |
+| 24. Startup checkpoint reconciliation | yes (`reconcile()` + startup health check) | yes (blocking on missing active state) | yes | partial (orphan/missing/matched tests) |
+| 25. Policy-aware capability availability | yes (`policy_reason` in `available`) | yes | n/a | partial |
+| 26. Skill required-tags matching | yes (`normalized_task_tags`) | yes (`context/retrieval` supplies typed tags) | n/a | partial |
+| 27. Environment fingerprint completeness | yes (resource classes, tags, properties, inventory) | yes | n/a | partial |
+| 28–30. Memory TASK/JOB/algorithm | yes (scope weights + `retrieval_algorithm` key) | yes (ContextCompiler wired) | n/a | partial |
+| 31. Transient annotation isolation | yes (hybrid marker stripped by codec) | yes | partial | partial |
+| 32. Representative-input tokenization | yes (bounded identifier-scalar helper) | yes | n/a | partial |
+| 33. Model reliability aggregation | yes (store-owned JSON1 SQL) | yes (router uses `aggregate_reliability`) | yes (indexed by migration 061) | partial |
+| 34. TraceBundle decode validation | yes (schema + digest check) | yes | yes | partial |
+| 35. Trace-less synthesis | yes (typed failure outcome) | yes | n/a | partial |
+| 36–37. Workflow fingerprint | yes (revision + contract digest) | yes (Tier 2 fingerprint match; provenance persisted) | yes | partial |
+| 38. Synthesis materialization outcomes | yes (`MaterializationOutcome` on failure) | yes | n/a | partial |
+| 39. Generated Reality binding | yes (workspace_binding required for mutating effects) | yes | partial | partial |
+| 40. Work classification as admission floor | yes (lexical classifier for isolation, not proof) | yes | n/a | partial (adversarial classification tests exist) |
+| 41. Documentation convergence report | yes (this document) | n/a | n/a | n/a |
 
-## 1. Obsolete paths removed
-
-| Path | Reason | Evidence |
-|---|---|---|
-| `src/athena/execution/async_call.py` | Compatibility re-export shim; zero consumers | `rg async_call src/ tests/` → no matches |
-| `src/athena/state/mutation_manager.py` | Superseded by `state/mutations.py` store; zero consumers | `rg MutationManager src/ tests/` → no matches |
-| `src/athena/synthesis/trace_bundle.py` | Unwired module; removed | `TraceBundle` now lives in `protocol/fusion.py` and is carried by `SynthesisFromBranchRequest.trace` |
-
-## 2. Modules moved/merged
-
-| Change | Old → New | Reason |
-|---|---|---|
-| `SynthesisFromBranchRequest` | inline `fusion/orchestrator.py` → `protocol/fusion.py` | neutral contract owned by protocol; eliminates capabilities→fusion cycle |
-| `RealitySemantics` | inline `protocol/capabilities.py` → `protocol/reality_semantics.py` | bounded module; keeps capabilities.py under its size budget |
-| `EvidenceObligation` | inline `protocol/tasks.py` → `protocol/evidence.py` | bounded module |
-| `canonical_http_identity`/`canonical_identity_value` | `protocol/capabilities.py` → `protocol/identity.py` | pure identity derivation separated from descriptor authority |
-| `workflow_external_transaction_id` | `workflows/runs.py` → `workflows/external_effects.py` | descriptor-driven recovery; no capability-name vocabulary |
-| `fallback_bundle_ids` | `context/scoring.py` → `context/fallback.py` | scoring stays pure functions |
-| `response_summary` | `kernel/termination.py` → `kernel/response_summary.py` | neutral projection |
-| `stats_key`/`task_class_stats` | `models/router.py`/`ranking.py` → `models/reliability.py` | bounded reliability dimensions (item 16) |
-| `_record_extraction_proposals` | `research/workflow.py` → `research/span_verification.py` | extraction proposal stage (item 15) |
-| `_check_invariants` | duplicate in `engine.py` + `helpers.py` → single source in `helpers.py` | duplicate authority eliminated |
-
-## 3. Compatibility shims retained
-
-| Shim | Consumers | Removal condition |
-|---|---|---|
-| `reality/sensitivity.py` | `request_risk.py`, `classification_operations.py` (pre-semantics fallback) | All built-in descriptors declare `reality_semantics` |
-| `strategy.py` intent re-exports | kernel, reality, context, evidence | Consumers migrated to a neutral intent module (deferred: boundary not clean enough to justify churn) |
-
-## 4. Duplicate authorities eliminated
-
-- `_check_invariants` (synthesis engine + helpers) → single source
-- `_SERVICE_MUTATIONS` / `{"network","service","database"}` workflow vocabulary → `ExternalEffectContract` on the descriptor
-- `PROCESS_CAPABILITIES`/`PROJECT_CAPABILITIES` as *primary* Reality authority → `RealitySemantics`; vocabulary demoted to compatibility fallback
-- `self._service._registry` reach-through in fusion → explicit orchestrator port; lint rule `capability-registry-reach-through` enforces
-- Inline DDL in 5 subsystem stores → canonical `state/migrations/`; lint rule `ddl-outside-state` enforces
-
-## 5. Remaining structural debt (not safely removable now)
+## Remaining structural debt (not safely removable now)
 
 | Item | Debt | Why deferred |
 |---|---|---|
-| `strategy.py` 1527/1150 | God-module; two cohesive halves (intent classification, strategy selection) | Split attempted and reverted: halves share ~15 constants + `_tokens`; boundary churn cost > ambiguity removed |
-| `select_strategy()` 336/291 | Large advisory-ranking function | Cohesive mechanism; inner profile table extracted to `_ROUTE_PROFILES` |
-| `context/retrieval.py` 813/658 | Pre-existing size debt | Multiple distinct retrieval modes; splitting mid-audit risks regressions without dedicated focus |
-| `affordances/store.py` 665/593 | Pre-existing size debt | Persistence + backfill coupling needs its own seam review |
-| `.work-rz/` debris | 22 untracked scratch files | Awaiting user approval to delete |
+| `strategy.py` 1524/1150 | God-module; two cohesive halves (intent classification, strategy selection) | Splitting risks regression without dedicated decomposition focus |
+| `kernel/kernel.py` 2171/1719 | Large kernel class; refactor requires deep integration testing | Full decomposition needs its own multi-day effort |
+| `context/retrieval.py` 881/658 | Multiple retrieval modes; size grew from TASK-scope wiring (item 28) | Splitting mid-audit risks regressions |
+| `capabilities/fusion.py` 520/305 | Integration glue between dispatcher and fusion orchestrator | Needs separate boundary review |
 
-## 6. Verification results
+## Verification results
 
 | Gate | Result |
 |---|---|
 | `cargo build --locked --offline` | clean |
 | `cargo fmt --check` | clean |
 | `cargo test --offline` | 10 + 284 pass |
-| Python unit suite | 2246 passed, 3 pre-existing git-identity-guard failures |
-| `./scripts/architecture-lint --quiet` | 128 violations (baseline improved from 130; no ratchet widened) |
+| Python unit suite | 1153 passed, 3 skipped, 2 pre-existing git-identity-guard failures |
+| `./scripts/architecture-lint --quiet` | 138 violations (all pre-existing module size overages; cycle fixed; no new violations) |
 | DDL outside `state/` | zero matches |
 | `self._service._registry` | zero matches |

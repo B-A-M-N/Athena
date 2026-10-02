@@ -58,11 +58,13 @@ async def test_valid_excerpt_is_verified_and_persisted(db):
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
     request = _StubRequest()
     context = _StubContext()
-    proposals = [{
-        "source_id": "src_test",
-        "claim": "The fox is quick",
-        "span": {"text": "quick brown fox", "locator": {}},
-    }]
+    proposals = [
+        {
+            "source_id": "src_test",
+            "claim": "The fox is quick",
+            "span": {"text": "quick brown fox", "locator": {}},
+        }
+    ]
     outcome = await verify_extraction_proposals(
         service, request, context, proposals, {"https://example.com/page": {"id": "src_test"}}
     )
@@ -77,11 +79,13 @@ async def test_invented_excerpt_is_rejected(db):
     store = ResearchStore(db)
     await store.save_source(_source_record(content))
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
-    proposals = [{
-        "source_id": "src_test",
-        "claim": "Invented claim",
-        "span": {"text": "purple elephant rides a bicycle"},
-    }]
+    proposals = [
+        {
+            "source_id": "src_test",
+            "claim": "Invented claim",
+            "span": {"text": "purple elephant rides a bicycle"},
+        }
+    ]
     outcome = await verify_extraction_proposals(
         service, _StubRequest(), _StubContext(), proposals, {}
     )
@@ -102,11 +106,13 @@ async def test_altered_source_hash_is_rejected(db):
     store = ResearchStore(db)
     await store.save_source(source)
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
-    proposals = [{
-        "source_id": "src_test",
-        "claim": "Claim",
-        "span": {"text": "quick brown fox"},
-    }]
+    proposals = [
+        {
+            "source_id": "src_test",
+            "claim": "Claim",
+            "span": {"text": "quick brown fox"},
+        }
+    ]
     outcome = await verify_extraction_proposals(
         service, _StubRequest(), _StubContext(), proposals, {}
     )
@@ -126,11 +132,13 @@ async def test_invisible_source_is_rejected(db):
     store = ResearchStore(db)
     await store.save_source(source)
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
-    proposals = [{
-        "source_id": "src_other",
-        "claim": "Claim",
-        "span": {"text": "hello"},
-    }]
+    proposals = [
+        {
+            "source_id": "src_other",
+            "claim": "Claim",
+            "span": {"text": "hello"},
+        }
+    ]
     outcome = await verify_extraction_proposals(
         service, _StubRequest(), _StubContext(), proposals, {}
     )
@@ -143,11 +151,13 @@ async def test_wrong_locator_is_rejected(db):
     store = ResearchStore(db)
     await store.save_source(_source_record(content))
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
-    proposals = [{
-        "source_id": "src_test",
-        "claim": "Claim",
-        "span": {"text": "line two", "locator": {"line": 1}},  # actual line 2
-    }]
+    proposals = [
+        {
+            "source_id": "src_test",
+            "claim": "Claim",
+            "span": {"text": "line two", "locator": {"line": 1}},  # actual line 2
+        }
+    ]
     outcome = await verify_extraction_proposals(
         service, _StubRequest(), _StubContext(), proposals, {}
     )
@@ -160,13 +170,18 @@ async def test_valid_uri_resolution(db):
     store = ResearchStore(db)
     await store.save_source(_source_record(content))
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
-    proposals = [{
-        "uri": "https://example.com/page",
-        "claim": "Claim",
-        "span": {"text": "hello"},
-    }]
+    proposals = [
+        {
+            "uri": "https://example.com/page",
+            "claim": "Claim",
+            "span": {"text": "hello"},
+        }
+    ]
     outcome = await verify_extraction_proposals(
-        service, _StubRequest(), _StubContext(), proposals,
+        service,
+        _StubRequest(),
+        _StubContext(),
+        proposals,
         {"https://example.com/page": {"id": "src_test"}},
     )
     assert not outcome["errors"]
@@ -187,11 +202,13 @@ async def test_stale_source_revision_hash_mismatch(db):
     store = ResearchStore(db)
     await store.save_source(stale_source)
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
-    proposals = [{
-        "source_id": "src_test",
-        "claim": "Claim",
-        "span": {"text": "original"},
-    }]
+    proposals = [
+        {
+            "source_id": "src_test",
+            "claim": "Claim",
+            "span": {"text": "original"},
+        }
+    ]
     outcome = await verify_extraction_proposals(
         service, _StubRequest(), _StubContext(), proposals, {}
     )

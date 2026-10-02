@@ -54,16 +54,20 @@ def claim_matches_changes(decoded_refs: list, changes: list[DependencyChange]) -
 
 def invalidation_reason(changes, *, mutation_id, mutation_sequence, mutation_event_sequence):
     """Build the forensic reason record for one invalidation."""
-    path_refs = sorted({
-        str(getattr(change, "reference", ""))
-        for change in changes
-        if str(getattr(getattr(change, "kind", None), "value", getattr(change, "kind", "")))
-        == "workspace_path"
-    })
+    path_refs = sorted(
+        {
+            str(getattr(change, "reference", ""))
+            for change in changes
+            if str(getattr(getattr(change, "kind", None), "value", getattr(change, "kind", "")))
+            == "workspace_path"
+        }
+    )
     reason: dict[str, object] = {
         "dependencies": [
             {
-                "kind": str(getattr(getattr(change, "kind", None), "value", getattr(change, "kind", ""))),
+                "kind": str(
+                    getattr(getattr(change, "kind", None), "value", getattr(change, "kind", ""))
+                ),
                 "reference": str(getattr(change, "reference", "")),
             }
             for change in changes
@@ -102,12 +106,11 @@ def decode_claim_row(row: dict, invalidations) -> dict:
     rec["evidence"] = json.loads(rec.get("evidence") or "{}")
     raw_deps = rec.get("depends_on_paths") or "[]"
     decoded = json.loads(raw_deps) if isinstance(raw_deps, str) else list(raw_deps)
-    rec["depends_on_paths"] = tuple(
-        str(item) for item in decoded if not isinstance(item, dict)
-    )
+    rec["depends_on_paths"] = tuple(str(item) for item in decoded if not isinstance(item, dict))
     rec["depends_on"] = tuple(item for item in decoded if isinstance(item, dict))
     rec["invalidated_by"] = list(invalidations)
     return rec
+
 
 async def save_claim_row(db, record: dict) -> str:
     """Persist one claim record as an authoritative upsert."""
@@ -122,9 +125,13 @@ async def save_claim_row(db, record: dict) -> str:
             [str(p) for p in (record.get("depends_on_paths") or ())]
         )  # legacy path strings
     values = (
-        claim_id, record.get("task_id"), record.get("text"),
-        record.get("status", "VERIFIED"), json.dumps(dict(record.get("evidence") or {})),
-        encoded_refs, _now(),
+        claim_id,
+        record.get("task_id"),
+        record.get("text"),
+        record.get("status", "VERIFIED"),
+        json.dumps(dict(record.get("evidence") or {})),
+        encoded_refs,
+        _now(),
     )
     await db.execute(_SAVE_CLAIM_SQL, values)
     return claim_id

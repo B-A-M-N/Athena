@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Mapping
 
+from athena.protocol.evidence import WorkIntent
 from athena.protocol.tasks import (
     CapabilityPolicy,
     ContextRef,
@@ -446,6 +447,8 @@ def encode_task_spec(task: TaskSpec) -> dict[str, Any]:
     execution_plan = task.execution_plan
     if execution_plan is not None:
         canonical["execution_plan"] = execution_plan.to_record()
+    if task.work_intent is not None:
+        canonical["work_intent"] = task.work_intent.value
     return canonical
 
 
@@ -491,4 +494,9 @@ def decode_task_spec(raw: Mapping[str, Any], *, status: str | None = None) -> Ta
         delivery=decode_delivery(raw.get("delivery")),
         metadata=metadata,
         execution_plan=execution_plan,
+        work_intent=(
+            WorkIntent(str(raw.get("work_intent")))
+            if raw.get("work_intent") in WorkIntent._value2member_map_
+            else None
+        ),
     )

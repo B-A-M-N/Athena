@@ -9,6 +9,7 @@ import pytest
 from athena.service.service import AthenaService
 from athena.protocol.tasks import AgentRequest
 from dataclasses import replace as dc_replace
+from athena.worldstate.dependencies import DependencyChange, DependencyKind
 
 
 @pytest.fixture
@@ -113,11 +114,15 @@ async def test_claims_go_stale_after_dependent_mutation(service, tmp_path):
     from athena.worldstate import ClaimStatus
 
     wstate = svc.world_state("task_ws_test")
-    claim = wstate.claims.record(
-        text="tests pass", evidence={"exit_code": 0}, depends_on_paths=("src/auth.py",)
+    changes = [DependencyChange(DependencyKind.WORKSPACE_PATH, "src/auth.py")]
+    claim = await wstate.claims.record_durable(
+        text="tests pass",
+        evidence={"exit_code": 0},
+        task_id="task_ws_test",
+        depends_on_paths=("src/auth.py",),
     )
     assert claim.status == ClaimStatus.VERIFIED
-    flipped = wstate.claims.invalidate_for_paths(["src/auth.py"])
+    flipped = await wstate.claims.invalidate_dependencies_durable(changes)
     assert claim in flipped and claim.status == ClaimStatus.STALE
 
 

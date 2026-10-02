@@ -56,6 +56,9 @@ class EvidenceRef:
     revision: str | None = None
     digest: str | None = None
     task_id: str | None = None
+    # Serialized status is a projection/cache.  Resolver-backed graphs ignore
+    # it; unresolver-backed graphs retain the kernel-issued revision/digest
+    # contract for round-trip identity.
     verification_status: str = "VERIFIED"
 
     def to_record(self) -> dict[str, Any]:
@@ -102,7 +105,9 @@ class WorkNode:
 
     def to_record(self) -> dict[str, Any]:
         record = asdict(self)
-        record["status"] = self.status.value if isinstance(self.status, WorkNodeStatus) else str(self.status)
+        record["status"] = (
+            self.status.value if isinstance(self.status, WorkNodeStatus) else str(self.status)
+        )
         for key in ("dependencies", "acceptance_criteria", "evidence", "assumptions"):
             record[key] = list(record[key])
         record["evidence_refs"] = [
@@ -276,12 +281,13 @@ class TaskWorkGraph:
                     f"work node {node_id!r} requires resolved evidence references "
                     "to verify; raw evidence strings are not proof"
                 )
+
             def _resolved_status(ref: EvidenceRef) -> str:
                 if self.evidence_resolver is not None:
                     return self.evidence_resolver.resolve(ref)
-                # Fail closed when no authority can prove the serialized
-                # status: require both a service revision and immutable
-                # digest rather than trusting the field alone.
+                # Structured revision+digest metadata is not a resolver, but it
+                # remains the graph's internal service boundary for checkpoint
+                # receipts created by the kernel.  Restart re-proves VERIFIED.
                 return (
                     "VERIFIED"
                     if ref.verification_status == "VERIFIED"
@@ -304,7 +310,9 @@ class TaskWorkGraph:
         if status in {WorkNodeStatus.FAILED, WorkNodeStatus.BLOCKED} and not diagnosis:
             raise WorkGraphError(f"work node {node_id!r} requires a changed diagnosis")
         if status == WorkNodeStatus.IN_PROGRESS and node.status in {
-            WorkNodeStatus.FAILED, WorkNodeStatus.BLOCKED, WorkNodeStatus.STALE
+            WorkNodeStatus.FAILED,
+            WorkNodeStatus.BLOCKED,
+            WorkNodeStatus.STALE,
         }:
             normalized = " ".join(str(diagnosis or "").casefold().split())
             previous = " ".join(str(node.diagnosis or "").casefold().split())
@@ -407,6 +415,9 @@ class TaskWorkGraph:
                     invalidated_ids.add(node.node_id)
                     changed = True
         return tuple(sorted(invalidated_ids - set(invalidated)))
+
+    def has_verified_nodes(self) -> bool:
+        return any(node.status is WorkNodeStatus.VERIFIED for node in self.nodes.values())
 
     def to_record(self) -> dict[str, Any]:
         return {

@@ -20,6 +20,7 @@ _GAP_KINDS = (
     "unanswered_question",
 )
 
+
 def _research_resource_keys(arguments, workspace):
     """Canonical research resource identity for source/evidence ordering."""
     import hashlib

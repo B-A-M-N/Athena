@@ -39,7 +39,13 @@ class EffectiveCapability:
 
     @property
     def available(self) -> bool:
-        return self.dependency_ready and self.environment_compatible
+        # Policy denial is hard unavailability.  This keeps available-
+        # capability and resource-class projections truthful automatically.
+        return (
+            self.dependency_ready
+            and self.environment_compatible
+            and self.policy_reason in {"", "permitted"}
+        )
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -63,14 +69,13 @@ class EffectiveCapabilityInventory:
 
     @property
     def available_capabilities(self) -> tuple[str, ...]:
-        return tuple(
-            item.id for item in self.capabilities if item.available
-        )
+        return tuple(item.id for item in self.capabilities if item.available)
 
     @property
     def resource_classes(self) -> tuple[str, ...]:
         """Canonical resource-class values from available descriptors."""
         from athena.protocol.capabilities import ResourceClass
+
         seen: set[ResourceClass] = set()
         for item in self.capabilities:
             if not item.available:
@@ -81,9 +86,7 @@ class EffectiveCapabilityInventory:
     @property
     def denied_capabilities(self) -> tuple[str, ...]:
         return tuple(
-            item.id
-            for item in self.capabilities
-            if item.policy_reason not in {"", "permitted"}
+            item.id for item in self.capabilities if item.policy_reason not in {"", "permitted"}
         )
 
     def capability(self, capability_id: str) -> EffectiveCapability | None:
@@ -100,10 +103,7 @@ class EffectiveCapabilityInventory:
             self.registry_generation,
             self.policy_revision,
             self.environment_fingerprint,
-            tuple(
-                (item.id, item.available, item.policy_reason)
-                for item in self.capabilities
-            ),
+            tuple((item.id, item.available, item.policy_reason) for item in self.capabilities),
         )
 
     def to_record(self) -> dict[str, Any]:

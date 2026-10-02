@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping, Sequence
 
 from athena.protocol.ids import new_id
 from athena.protocol.messages import utcnow
@@ -86,6 +87,86 @@ class ProviderUsageStore:
             (task_id,),
         )
         return [_decode(r) for r in rows]
+
+    async def aggregate_reliability(
+        self,
+        *,
+        candidates: Sequence[tuple[str, str]],
+        roles: Sequence[str] | None = None,
+        since: str | None = None,
+        limit: int = 5000,
+    ) -> dict[tuple[str, str, str, str], tuple[int, int, float]]:
+        """Aggregate per candidate/route directly from durable usage rows.
+
+        The store owns the aggregation window and grouping so one busy
+        provider cannot crowd another admitted candidate out of a latest-N
+        result.  The key is (provider, model, role, task_class); state and
+        duration remain provider accounting metadata until this boundary.
+        """
+        if not candidates:
+            return {}
+        clauses: list[str] = []
+        params: list[object] = []
+        grouped_candidates: dict[str, list[str]] = {}
+        for provider, model in candidates:
+            grouped_candidates.setdefault(str(provider), []).append(str(model))
+        for provider, models in sorted(grouped_candidates.items()):
+            placeholders = ",".join("?" for _ in models)
+            clauses.append(f"(provider = ? AND model IN ({placeholders}))")
+            params.extend((provider, *models))
+        role_values = sorted({str(role) for role in (roles or ()) if str(role)})
+        if role_values:
+            # JSON1 extraction also matches legacy rows whose metadata JSON
+            # is unavailable by treating them as the primary role.
+            placeholders = ",".join("?" for _ in role_values)
+            clauses.append(
+                f"COALESCE(json_extract(metadata, '$.role'), 'primary') IN ({placeholders})"
+            )
+            params.extend(role_values)
+        if since:
+            clauses.append("started_at >= ?")
+            params.append(since)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = await self._db.fetch_all(
+            "SELECT provider, model,"
+            " COALESCE(json_extract(metadata, '$.role'), 'primary') AS role,"
+            " COALESCE(json_extract(metadata, '$.task_class'), '') AS task_class,"
+            " metadata"
+            " FROM provider_usage"
+            f" {where} ORDER BY started_at DESC LIMIT ?",
+            (*params, max(1, min(int(limit), 100_000))),
+        )
+        aggregates: dict[tuple[str, str, str, str], tuple[int, int, float]] = {}
+        for row in rows:
+            metadata = row.get("metadata")
+            if isinstance(metadata, str):
+                try:
+                    metadata = json.loads(metadata)
+                except (TypeError, ValueError):
+                    metadata = {}
+            if not isinstance(metadata, Mapping):
+                continue
+            state = str(metadata.get("state") or "").lower()
+            if state not in {"success", "failed"}:
+                continue
+            duration = metadata.get("duration_ms")
+            try:
+                measured = max(0.0, float(duration) if duration is not None else 0.0)
+            except (TypeError, ValueError):
+                measured = 0.0
+            key = (
+                str(row.get("provider") or ""),
+                str(row.get("model") or ""),
+                str(row.get("role") or "primary"),
+                str(row.get("task_class") or ""),
+            )
+            attempts, successes, latency = aggregates.get(key, (0, 0, 0.0))
+            aggregates[key] = (
+                attempts + 1,
+                successes + int(state == "success"),
+                latency + measured,
+            )
+        return aggregates
 
     async def list_recent(self, limit: int = 100) -> list[dict]:
         rows = await self._db.fetch_all(

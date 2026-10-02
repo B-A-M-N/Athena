@@ -209,10 +209,12 @@ async def test_model_valid_fusion_schema_covers_every_advertised_operation():
 
     minimal_args_by_operation = {
         "run": {"proposal": [{"capability_id": "fs", "arguments": {}}]},
-        "compare": {"proposals": [
-            [{"capability_id": "fs", "arguments": {}}],
-            [{"capability_id": "fs", "arguments": {}}],
-        ]},
+        "compare": {
+            "proposals": [
+                [{"capability_id": "fs", "arguments": {}}],
+                [{"capability_id": "fs", "arguments": {}}],
+            ]
+        },
         "status": {"branch_id": "b"},
         "discard": {"branch_id": "b", "reason": "test"},
         "fork": {"after_event_sequence": 0},

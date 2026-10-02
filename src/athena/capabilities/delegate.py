@@ -5,8 +5,12 @@ from athena.capabilities.operations import native_descriptor
 
 
 from athena.protocol.capabilities import (
-    CapabilityOrigin, CapabilityRequest, CapabilityResult,
-    CapabilityResultStatus, EffectClass, ResourceClass,
+    CapabilityOrigin,
+    CapabilityRequest,
+    CapabilityResult,
+    CapabilityResultStatus,
+    EffectClass,
+    ResourceClass,
 )
 from athena.protocol.ids import new_id
 from athena.protocol.tasks import ContextRef, TaskStatus

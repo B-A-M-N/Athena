@@ -496,11 +496,7 @@ class FilesystemCapability:
         try:
             fd = self._safe_open_directory(path, ws)
             try:
-                entries = sorted(
-                    name
-                    for name in os.listdir(fd)
-                    if name not in _GENERATED_ENTRIES
-                )
+                entries = sorted(name for name in os.listdir(fd) if name not in _GENERATED_ENTRIES)
             finally:
                 os.close(fd)
         except FileNotFoundError:

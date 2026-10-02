@@ -87,7 +87,9 @@ async def test_git_proposal_without_candidate_git_metadata_is_environment_unavai
     assert "prepare candidate Git metadata" in branch.environment_remediation
 
 
-def test_snapshot_clone_rejects_source_mutation_and_removes_partial_candidate(tmp_path, monkeypatch):
+def test_snapshot_clone_rejects_source_mutation_and_removes_partial_candidate(
+    tmp_path, monkeypatch
+):
     from athena.causal.checkpoint_worker import SnapshotInconsistentError, _clone_shadow
 
     source = tmp_path / "source"

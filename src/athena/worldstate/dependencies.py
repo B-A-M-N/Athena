@@ -11,7 +11,14 @@ from __future__ import annotations
 import enum
 from dataclasses import dataclass, field
 
-__all__ = ["Claim", "ClaimStatus", "DependencyKind", "DependencyRef", "DependencyChange", "dependency_matches"]
+__all__ = [
+    "Claim",
+    "ClaimStatus",
+    "DependencyKind",
+    "DependencyRef",
+    "DependencyChange",
+    "dependency_matches",
+]
 
 
 class DependencyKind(str, enum.Enum):
@@ -146,6 +153,5 @@ class Claim:
     def depends_on_paths(self) -> tuple[str, ...]:
         """Compatibility view of workspace-path dependencies."""
         return tuple(
-            ref.reference for ref in self.depends_on
-            if ref.kind == DependencyKind.WORKSPACE_PATH
+            ref.reference for ref in self.depends_on if ref.kind == DependencyKind.WORKSPACE_PATH
         )

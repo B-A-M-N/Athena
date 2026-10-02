@@ -486,13 +486,20 @@ def _failure_environment(
 
 
 def _execution_metadata(metadata: Mapping[str, object]) -> dict[str, object]:
-    """Expose backend identity in the execution proof without raw internals."""
+    """Expose execution receipt identity and backend identity without raw internals."""
     selected = {
         key: metadata[key]
         for key in ("backend", "image", "image_digest", "container_id")
         if key in metadata
     }
-    return {"execution_environment": selected} if selected else {}
+    result: dict[str, object] = {"execution_environment": selected} if selected else {}
+    execution_id = str(metadata.get("execution_id") or "")
+    if execution_id:
+        # ``execution_id`` is the canonical durable execution receipt/run
+        # identity emitted by ExecutionManager.  It is the causal proof for
+        # successful execution-only work.
+        result["execution_id"] = execution_id
+    return result
 
 
 def _map_runtime(language: str) -> str:

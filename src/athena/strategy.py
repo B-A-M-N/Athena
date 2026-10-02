@@ -779,9 +779,7 @@ class StrategyGuidance:
             "work_requirement": self.work_requirement,
             "capability_needs": tuple(item.to_record() for item in self.capability_needs),
             "discovery_gaps": tuple(item.to_record() for item in self.discovery_gaps),
-            "activation_decisions": tuple(
-                item.to_record() for item in self.activation_decisions
-            ),
+            "activation_decisions": tuple(item.to_record() for item in self.activation_decisions),
             "capability_opportunities": tuple(
                 item.to_record() for item in self.capability_opportunities
             ),
@@ -815,7 +813,8 @@ def select_strategy(
     observed_needs = tuple(
         need
         for need in needs
-        if need.kind in {
+        if need.kind
+        in {
             "dependency_missing",
             "repeated_failure",
             "generated_capability_available",
@@ -856,9 +855,7 @@ def select_strategy(
     state = str(discovery_state or ("resolved" if affordances else "miss"))
     work_requirement = _work_requirement(objective, intent, missing_affordance)
 
-    if missing_affordance and not any(
-        item.id == missing_affordance for item in affordances
-    ):
+    if missing_affordance and not any(item.id == missing_affordance for item in affordances):
         guidance = StrategyGuidance(
             route=GAP,
             rationale="Observed execution evidence established a required capability gap.",
@@ -1071,7 +1068,10 @@ def select_strategy(
         )
     )
     if exact_observed:
-        candidates = (*exact_observed, *tuple(item for item in candidates if item not in exact_observed))
+        candidates = (
+            *exact_observed,
+            *tuple(item for item in candidates if item not in exact_observed),
+        )
     # The first candidate names the selected route's primary affordance.  A
     # convenient fallback must not make a materially different route look
     # equivalent to the requested one.
@@ -1344,9 +1344,7 @@ def _coerce_capability_need(value: CapabilityNeed | Mapping[str, Any]) -> Capabi
         kind=str(value.get("kind") or "observed_need"),
         description=str(value.get("description") or ""),
         required_capability=(
-            str(value["required_capability"])
-            if value.get("required_capability")
-            else None
+            str(value["required_capability"]) if value.get("required_capability") else None
         ),
         evidence=tuple(str(item) for item in (value.get("evidence") or ())),
     )
@@ -1379,8 +1377,7 @@ def _activation_decisions(
             (
                 value
                 for value in needs
-                if value.required_capability
-                and _matches(item.id, value.required_capability)
+                if value.required_capability and _matches(item.id, value.required_capability)
             ),
             None,
         )

@@ -90,10 +90,8 @@ def _memory_resource_keys(arguments, workspace):
         return (f"memory:{scope}:{scope_id}" if scope_id else f"memory:{scope}",)
     return ("memory:workspace",)
 
+
 class MemoryCapability:
-
-
-
     descriptor = native_descriptor(
         id="memory",
         description=(

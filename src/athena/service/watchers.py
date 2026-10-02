@@ -1,4 +1,5 @@
 """Watcher polling and claim invalidation boundary."""
+
 from __future__ import annotations
 
 import asyncio
@@ -108,5 +109,6 @@ class ServiceWatchAPI:
         registry = self._watch_ports.watch_registry
         if registry is not None:
             registry.remove_task(getattr(task, "id", None))
+
 
 __all__ = ["ServiceWatchAPI"]

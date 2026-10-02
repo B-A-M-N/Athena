@@ -12,7 +12,6 @@ from athena.cli.render.dotmatrix import build_owl_field, hash2
 __all__ = ["BuddyWorld"]
 
 
-
 def _blur(image_filter: Any, image: Any, *, radius: float) -> Any | None:
     """Apply a Gaussian blur, or return None when Pillow cannot perform one.
 

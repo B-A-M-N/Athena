@@ -92,17 +92,22 @@ class TraceBundle:
 
     @classmethod
     def from_record(cls, data: dict) -> "TraceBundle":
-        return cls(
-            schema_version=int(data.get("schema_version") or 1),
+        schema_version = int(data.get("schema_version") or 1)
+        if schema_version != 1:
+            raise ValueError(f"unsupported TraceBundle schema version: {schema_version}")
+        bundle = cls(
+            schema_version=schema_version,
             branch_id=str(data.get("branch_id") or ""),
             task_id=str(data.get("task_id") or ""),
             capability_calls=tuple(dict(c) for c in data.get("capability_calls") or ()),
             mutations=tuple(dict(m) for m in data.get("mutations") or ()),
             affected_resources=tuple(str(r) for r in data.get("affected_resources") or ()),
-            verification_receipts=tuple(
-                dict(v) for v in data.get("verification_receipts") or ()
-            ),
+            verification_receipts=tuple(dict(v) for v in data.get("verification_receipts") or ()),
             verification_certificate_digest=str(data.get("verification_certificate_digest") or ""),
             workspace_fingerprint=str(data.get("workspace_fingerprint") or ""),
             environment_fingerprint=str(data.get("environment_fingerprint") or ""),
         )
+        provided_digest = str(data.get("bundle_digest") or "")
+        if provided_digest and provided_digest != bundle.digest():
+            raise ValueError("TraceBundle digest mismatch")
+        return bundle

@@ -25,7 +25,7 @@ def validate_locator(locator: Mapping, content: bytes, excerpt: str) -> bool:
             return False
         if offset < 0 or offset > len(content_text):
             return False
-        if not content_text[offset:offset + len(excerpt)] == excerpt:
+        if not content_text[offset : offset + len(excerpt)] == excerpt:
             return False
     if "line" in locator:
         try:

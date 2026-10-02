@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 _TOKEN_RE = re.compile(r"[a-z0-9_']+")
 
+
 def _tokens(text: str) -> set[str]:
     return set(_TOKEN_RE.findall(text.lower()))
 
@@ -539,9 +540,14 @@ def _quality_score(record: MemoryRecord, *, index: int, base: float = 0.0) -> fl
         "external_content": 0.25,
         "untrusted": 0.0,
     }.get(record.trust.value, 0.0)
-    scope = {"session": 1.0, "task": 0.95, "project": 0.85, "user": 0.75, "global": 0.65}.get(
-        record.scope.value, 0.0
-    )
+    scope = {
+        "session": 1.0,
+        "task": 0.95,
+        "job": 0.9,
+        "project": 0.85,
+        "user": 0.75,
+        "global": 0.65,
+    }.get(record.scope.value, 0.0)
     confidence = max(0.0, min(1.0, float(record.confidence or 0.5)))
     recency = 1.0 / (1.0 + max(0, index))
     return float(base) + scope * 0.25 + trust * 0.2 + confidence * 0.15 + recency * 0.1

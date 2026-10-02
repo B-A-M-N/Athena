@@ -1379,15 +1379,18 @@ async def test_generic_external_effect_recovery_without_capability_name_list(tmp
     external_identity = synthetic_descriptor.resolve_external_identity(args)
     assert external_identity
 
-    transaction_id = "workflow-external-tx-" + canonical_hash(
-        {
-            "run_id": run_id,
-            "step_id": "fire",
-            "item_index": 0,
-            "capability_id": "mcp_generic_thing",
-            "external_identity": external_identity,
-        }
-    )[:32]
+    transaction_id = (
+        "workflow-external-tx-"
+        + canonical_hash(
+            {
+                "run_id": run_id,
+                "step_id": "fire",
+                "item_index": 0,
+                "capability_id": "mcp_generic_thing",
+                "external_identity": external_identity,
+            }
+        )[:32]
+    )
 
     prepared = await store.prepare_step(
         run_id,

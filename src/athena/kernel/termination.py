@@ -49,14 +49,14 @@ def work_evidence_satisfies(
     task: TaskSpec,
     completion_mode: str,
 ) -> bool:
-    if completion_mode != OBSERVABLE_WORK_REQUIRED:
-        return True
-    # Typed obligation from the execution plan is the canonical source (item 9);
-    # the objective-text classifier below is a compatibility fallback.
+    # Typed obligations outrank strategy hints.  A strategy-classification
+    # mistake cannot nullify a nonempty proof contract.
     plan = getattr(task, "execution_plan", None)
     obligation = getattr(plan, "evidence_obligation", None) if plan is not None else None
-    if obligation is not None:
+    if obligation is not None and obligation.requires_evidence:
         return obligation.satisfied_by(evidence)
+    if completion_mode != OBSERVABLE_WORK_REQUIRED:
+        return True
     expected = resolve_turn_intent(task.objective).kind
     if expected == MUTATION:
         return any(item.kind == MUTATION and item.mutation_ref for item in evidence)
@@ -254,14 +254,11 @@ class TerminationEvaluator:
         # a legacy fallback only when no plan/obligation exists.
         plan = getattr(task, "execution_plan", None)
         obligation = getattr(plan, "evidence_obligation", None) if plan is not None else None
-        if obligation is not None:
-            # A causal-proof obligation means this is not a state-only
-            # objective, regardless of the English wording.
-            state_only_objective = not (
-                obligation.causal_proof_required
-                or obligation.external_receipt_required
-                or bool(obligation.required_resource_ids)
-            )
+        if obligation is not None and obligation.requires_evidence:
+            # Explicit proof mode, never inferred from absent flags.
+            state_only_objective = obligation.completion_proof_mode == "STATE_OR_EVIDENCE"
+        elif obligation is not None:
+            state_only_objective = True
         else:
             expected = resolve_turn_intent(task.objective).kind
             state_only_objective = expected in {OBSERVATION, RESPONSE}
@@ -269,13 +266,27 @@ class TerminationEvaluator:
             bool(required_criteria) and not unresolved and state_only_objective
         )
 
-        # Action-shaped objectives need evidence from the shared execution
-        # path. A fluent final paragraph is not proof that a file was read,
-        # a command ran, or a mutation was applied.
-        if completion_mode == OBSERVABLE_WORK_REQUIRED and not (
+        # Typed obligations are the proof authority.  Legacy
+        # ``observed_work`` and strategy hints cannot outrank them.
+        typed_evidence_required = obligation is not None and obligation.requires_evidence
+        if obligation is not None and typed_evidence_required:
+            evidence_satisfied = obligation.satisfied_by(work_evidence)
+            if not evidence_satisfied:
+                return TerminationDecision(
+                    terminal=True,
+                    reason="typed evidence obligation was not satisfied",
+                    status=TaskStatus.PARTIAL,
+                    unresolved=("typed_evidence_obligation",),
+                    summary=response_summary(response),
+                )
+        elif completion_mode == OBSERVABLE_WORK_REQUIRED and not (
             observed_work
             or verified_criteria_sufficient
-            or work_evidence_satisfies(work_evidence, task=task, completion_mode=completion_mode)
+            or work_evidence_satisfies(
+                work_evidence,
+                task=task,
+                completion_mode=completion_mode,
+            )
         ):
             return TerminationDecision(
                 terminal=True,
@@ -340,6 +351,3 @@ def _should_defer_reality_verification(
         except (AttributeError, RuntimeError, TypeError, ValueError):
             return False
     return bool(setting and _reality_owns_verification(task))
-
-
-

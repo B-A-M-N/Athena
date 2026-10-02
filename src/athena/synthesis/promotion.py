@@ -170,9 +170,9 @@ class Promotion:
             accepted_requirements=int(proof.get("accepted_requirements") or 0),
             failed_actions_avoided=int(proof.get("failed_actions_avoided") or 0),
             necessary_capability_uses=int(proof.get("necessary_capability_uses") or 0),
-            benefit_observations=[
-                dict(item) for item in (proof.get("benefit_observations") or [])
-            ][-64:],
+            benefit_observations=[dict(item) for item in (proof.get("benefit_observations") or [])][
+                -64:
+            ],
             uses=int(usage.get("uses", 0)),
             successes=int(usage.get("successes", generated.success_count)),
             failures=int(usage.get("failures", generated.failure_count)),

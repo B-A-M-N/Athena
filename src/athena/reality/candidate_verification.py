@@ -305,11 +305,7 @@ class CandidateVerificationService:
             for item in obligations
             if item.get("required", True)
         }
-        passed_ids = {
-            str(item.get("id"))
-            for item in normalized
-            if item.get("passed")
-        }
+        passed_ids = {str(item.get("id")) for item in normalized if item.get("passed")}
         for obligation_id, obligation in required_obligations.items():
             if obligation.get("independence") == "unproven":
                 normalized.append(
@@ -319,9 +315,7 @@ class CandidateVerificationService:
                         "reason": "required objective behavior lacks independently obtained proof",
                     }
                 )
-            elif not set(obligation.get("proof_ids") or (obligation_id,)).intersection(
-                passed_ids
-            ):
+            elif not set(obligation.get("proof_ids") or (obligation_id,)).intersection(passed_ids):
                 normalized.append(
                     {
                         "id": f"objective_obligation:{obligation_id}",

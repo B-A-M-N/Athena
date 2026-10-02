@@ -279,9 +279,7 @@ class SkillSelector:
             # ``required_tags`` describes environmental/task requirements:
             # compare against the task's contextual tags, not the skill's
             # own descriptive metadata (audit item 13).
-            contextual_tags = set(
-                str(value).casefold() for value in (context.get("tags") or ())
-            )
+            contextual_tags = set(str(value).casefold() for value in (context.get("tags") or ()))
             wanted = set(str(value).casefold() for value in required_tags)
             if not wanted.issubset(contextual_tags):
                 return False
@@ -420,6 +418,7 @@ def environment_fingerprint(context: Mapping[str, Any]) -> str:
     workspace = context.get("workspace") or {}
     if not isinstance(workspace, Mapping):
         workspace = {"id": str(workspace)}
+    inventory = context.get("effective_inventory")
     payload = {
         "project_id": str(context.get("project_id") or workspace.get("id") or ""),
         "environment": str(context.get("environment") or ""),
@@ -427,6 +426,19 @@ def environment_fingerprint(context: Mapping[str, Any]) -> str:
             str(value) for value in (context.get("available_capabilities") or ())
         ),
         "dependencies": sorted(str(value) for value in (context.get("dependencies") or ())),
+        "resource_classes": sorted(str(value) for value in (context.get("resource_classes") or ())),
+        "tags": sorted(str(value).casefold() for value in (context.get("tags") or ())),
+        "task_properties": {
+            str(key): str(value)
+            for key, value in (
+                context.get("task_properties") or {}
+                if isinstance(context.get("task_properties"), Mapping)
+                else {}
+            ).items()
+        },
+        "inventory_fingerprint": str(
+            inventory.to_record().get("fingerprint") if inventory is not None else ""
+        ),
     }
     digest = hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")

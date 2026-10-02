@@ -57,5 +57,6 @@
   "056_worldstate_tables.sql": "0bd46f53be187eb5503e312162a4f65b4fea9a3a67ccf68569fafdf7290a3a54",
   "057_kernel_continuations.sql": "1d022f65d6ce8a6e83a03ac46eec81e121943660d14efc4a7c67731e84a7ad73",
   "058_generated_active_families.sql": "b694748750d77cd6b4a0c188e8649df031cb2310926e0ef246918e4c090d2498",
-  "059_checkpoint_refs.sql": "0b0db79e08f1f8888d0ae4c5734b123bfd7483597a390f7e2fb3df6c31b627f8"
+  "060_worldstate_dependency_relations.sql": "48d9fdec588ff3eeb0e496a9bb27800da68cd578caa628772417ce1cd42244d4",
+  "061_provider_usage_aggregates.sql": "25f51d8cbd57d3757c03b5f3e17452d3b155ff2874518eaa39c821a2e9f60061"
 }

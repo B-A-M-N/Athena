@@ -13,6 +13,7 @@ from athena.protocol.failure import FailureInfo
 NATIVE_BRIDGE_SCHEMA_VERSION = 6
 LEGACY_NATIVE_BRIDGE_SCHEMA_VERSION = 2
 
+
 @dataclass(frozen=True)
 class ProjectionFailure:
     """Structured failure envelope carried by a projection frame."""

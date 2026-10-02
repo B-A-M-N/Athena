@@ -8,6 +8,7 @@ import pytest
 from athena.state.database import Database
 from athena.state.mutations import COMPLETED, MutationStore
 from athena.worldstate import ClaimRegistry, ClaimStatus, WorldStateStore
+from athena.worldstate.dependencies import DependencyChange, DependencyKind
 
 
 @pytest.fixture()
@@ -135,22 +136,23 @@ async def test_mark_contradicted(db_path):
 
 async def test_registry_with_store_records_and_reloads(db_path):
     db1 = await _open(db_path)
-    reg1 = ClaimRegistry(store=WorldStateStore(db1))
-    a = reg1.record(
+    reg1 = ClaimRegistry(store=WorldStateStore(db1), scope_task_id="t9")
+    a = await reg1.record_durable(
         text="tests pass", evidence={"exit_code": 0}, task_id="t9", depends_on_paths=("tests/",)
     )
-    b = reg1.record(
+    b = await reg1.record_durable(
         text="lint clean", evidence={"rc": 0}, task_id="t9", depends_on_paths=("docs/",)
     )
-    flipped = reg1.invalidate_for_paths(["tests/test_x.py"])
+    flipped = await reg1.invalidate_dependencies_durable(
+        [DependencyChange(DependencyKind.WORKSPACE_PATH, "tests/test_x.py")]
+    )
     assert [c.id for c in flipped] == [a.id]
-    reg1.contradict(b.id, "contradicted later")
-    await reg1.flush()  # drain background persistence writes
+    assert await reg1.contradict_durable(b.id, "contradicted later") is not None
     await db1.close()
 
     # Restart: new registry over the same file hydrates from the store.
     db2 = await _open(db_path)
-    reg2 = ClaimRegistry(store=WorldStateStore(db2))
+    reg2 = ClaimRegistry(store=WorldStateStore(db2), scope_task_id="t9")
     n = await reg2.load_from_store("t9")
     assert n == 2
     got_a = reg2.get(a.id)
@@ -161,8 +163,7 @@ async def test_registry_with_store_records_and_reloads(db_path):
     assert reg2.get(b.id).status == ClaimStatus.CONTRADICTED
 
     # New records still persist through the reloaded registry.
-    c = reg2.record(text="post-restart", evidence={}, task_id="t9")
-    await reg2.flush()
+    c = await reg2.record_durable(text="post-restart", evidence={}, task_id="t9")
     ids = {r["id"] for r in await reg2._store.claims_for_task("t9")}
     assert {a.id, b.id, c.id} <= ids
     await db2.close()
@@ -207,7 +208,7 @@ async def test_invariant_definitions_and_results_survive_store_reload(db_path):
     async def probe():
         return True
 
-    invariant_id = invariants.add(
+    invariant_id = await invariants.add_durable(
         "workspace remains valid",
         probe,
         definition={"type": "command", "command": "test -d /workspace"},

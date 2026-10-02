@@ -43,9 +43,7 @@ def reduce_task_lifecycle(state: ProjectionState, etype: str, payload: Mapping[s
 
 def reduce_task(state: ProjectionState, event_type: str, payload: Mapping[str, Any]) -> None:
     """Project task lifecycle facts into one stable runtime namespace."""
-    raw_id = (
-        payload.get("child_task_id") or payload.get("task_id") or payload.get("_event_task_id")
-    )
+    raw_id = payload.get("child_task_id") or payload.get("task_id") or payload.get("_event_task_id")
     task_id = state._task_key(raw_id)
     if not task_id:
         return
@@ -142,9 +140,7 @@ def prune_executions(state: ProjectionState) -> None:
     for key in tuple(state.executions):
         if key not in keep:
             state.executions.pop(key, None)
-    state._execution_order = deque(
-        key for key in state._execution_order if key in state.executions
-    )
+    state._execution_order = deque(key for key in state._execution_order if key in state.executions)
     for execution_id in tuple(state.execution_to_operation):
         if execution_id not in state.executions:
             state.execution_to_operation.pop(execution_id, None)

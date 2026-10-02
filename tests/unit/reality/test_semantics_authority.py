@@ -50,8 +50,12 @@ def test_unknown_id_descriptor_semantics_control_disposition():
         ),
     )
     result = classifier.classify(
-        request, None, {EffectClass.WRITE_LOCAL}, descriptor,
-        workspace=None, checkpoint_available=False,
+        request,
+        None,
+        {EffectClass.WRITE_LOCAL},
+        descriptor,
+        workspace=None,
+        checkpoint_available=False,
     )
     # The descriptor declared a reversible local mutation, not an opaque one;
     # the legacy ISOLATABLE_OPERATIONS veto cannot override it.
@@ -73,8 +77,12 @@ def test_legacy_operation_name_cannot_override_explicit_semantics():
         ),
     )
     result = classifier.classify(
-        request, None, {EffectClass.WRITE_LOCAL}, descriptor,
-        workspace=None, checkpoint_available=False,
+        request,
+        None,
+        {EffectClass.WRITE_LOCAL},
+        descriptor,
+        workspace=None,
+        checkpoint_available=False,
     )
     assert result.disposition is ExecutionDisposition.SPECULATIVE
 
@@ -93,8 +101,12 @@ def test_semantics_reversible_tolerates_legacy_unknown_operation():
         ),
     )
     result = classifier.classify(
-        request, None, {EffectClass.WRITE_LOCAL}, descriptor,
-        workspace=None, checkpoint_available=False,
+        request,
+        None,
+        {EffectClass.WRITE_LOCAL},
+        descriptor,
+        workspace=None,
+        checkpoint_available=False,
     )
     # Not opaque, not environment-mutating, and declared reversible: local.
     assert result.disposition is not ExecutionDisposition.SPECULATIVE
@@ -114,8 +126,12 @@ def test_environment_mutation_affects_facts_directly():
         ),
     )
     result = classifier.classify(
-        request, None, {EffectClass.WRITE_LOCAL}, descriptor,
-        workspace=None, checkpoint_available=False,
+        request,
+        None,
+        {EffectClass.WRITE_LOCAL},
+        descriptor,
+        workspace=None,
+        checkpoint_available=False,
     )
     assert result.disposition is ExecutionDisposition.SPECULATIVE
     assert "environment mutation is not workspace-local" in result.reasons
@@ -136,7 +152,11 @@ def test_verification_floor_is_wired_into_facts():
         ),
     )
     result = classifier.classify(
-        request, None, {EffectClass.WRITE_LOCAL}, descriptor,
-        workspace=None, checkpoint_available=False,
+        request,
+        None,
+        {EffectClass.WRITE_LOCAL},
+        descriptor,
+        workspace=None,
+        checkpoint_available=False,
     )
     assert result.verification == "strong"

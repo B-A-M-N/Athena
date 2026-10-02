@@ -176,4 +176,6 @@ def environment_mounts(environment: Any) -> tuple[str, ...]:
     if environment is None:
         return ()
     record = environment.to_record() if hasattr(environment, "to_record") else {}
-    return tuple(str(path) for path in (record.get("readonly_mounts") or ()) if os.path.exists(path))
+    return tuple(
+        str(path) for path in (record.get("readonly_mounts") or ()) if os.path.exists(path)
+    )

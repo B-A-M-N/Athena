@@ -38,9 +38,7 @@ class ComparisonLifecycle:
             proposal_digest = hashlib.sha256(
                 json.dumps(proposal, sort_keys=True, separators=(",", ":")).encode()
             ).hexdigest()
-            differentiator_digest = hashlib.sha256(
-                differentiator.casefold().encode()
-            ).hexdigest()
+            differentiator_digest = hashlib.sha256(differentiator.casefold().encode()).hexdigest()
             if not proposal or not differentiator or not diagnostic:
                 raise ValueError(
                     f"experiment {index} requires proposal, differentiator, and diagnostic value"

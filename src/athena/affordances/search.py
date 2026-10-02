@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from athena.affordances.discovery import (
@@ -17,6 +17,48 @@ from athena.protocol.capabilities import CapabilityDescriptor
 from athena.protocol.tasks import WorkspaceSpec
 
 __all__ = ["CapabilitySearch"]
+
+
+_MAX_REPRESENTATIVE_ROWS = 8
+_REPRESENTATIVE_MAX_TOKEN_LENGTH = 128
+
+
+def _representative_input_tokens(value: Any) -> frozenset[str]:
+    """Index field names and bounded enum-like scalar values only.
+
+    Generated records represent representative inputs as either a mapping or
+    a sequence of mappings.  Arbitrary payload strings are excluded because
+    they may contain secrets or high-entropy garbage.
+    """
+    rows: tuple[Mapping[Any, Any], ...]
+    if isinstance(value, Mapping):
+        rows = (value,)
+    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        rows = tuple(item for item in value[:_MAX_REPRESENTATIVE_ROWS] if isinstance(item, Mapping))
+    else:
+        return frozenset()
+
+    def _scalar_token(item: Any) -> str | None:
+        if not isinstance(item, str):
+            return None
+        token = item.strip()
+        if not token or len(token) > _REPRESENTATIVE_MAX_TOKEN_LENGTH:
+            return None
+        # Accept only identifier/enum-like values; do not tokenize prose,
+        # paths with arbitrary contents, or potentially secret payloads.
+        import re
+
+        return token if re.fullmatch(r"[A-Za-z0-9_.:-]+", token) else None
+
+    tokens: set[str] = set()
+    for row in rows:
+        for key, scalar in row.items():
+            if isinstance(key, str) and key.strip():
+                tokens.add(key.strip())
+            value_token = _scalar_token(scalar)
+            if value_token is not None:
+                tokens.add(value_token)
+    return frozenset(tokens)
 
 
 class CapabilitySearch:
@@ -72,19 +114,24 @@ class CapabilitySearch:
                 list((schema_props or {}).keys()) if isinstance(schema_props, dict) else ()
             )
             output_schema = descriptor.output_schema or {}
-            output_props = output_schema.get("properties") if isinstance(output_schema, dict) else None
+            output_props = (
+                output_schema.get("properties") if isinstance(output_schema, dict) else None
+            )
             output_property_names = capability_search_tokens(
                 list((output_props or {}).keys()) if isinstance(output_props, dict) else ()
             )
             operation_names = capability_search_tokens(
                 list(schema_props.get("operation", {}).get("enum", []) or [])
-                if isinstance(schema_props, dict) and isinstance(schema_props.get("operation"), dict)
+                if isinstance(schema_props, dict)
+                and isinstance(schema_props.get("operation"), dict)
                 else []
             )
             resource_tokens = capability_search_tokens(
                 [resource.value for resource in descriptor.resolve_resources()]
             )
-            effect_tokens = capability_search_tokens([effect.value for effect in descriptor.effects])
+            effect_tokens = capability_search_tokens(
+                [effect.value for effect in descriptor.effects]
+            )
             # Generated-capability prerequisites and bounded representative
             # input keys are searchable vocabulary (audit item 13).
             required_cap_tokens = capability_search_tokens(
@@ -102,21 +149,24 @@ class CapabilitySearch:
                         if isinstance(dep, object) and getattr(dep, "name", None)
                     )
                 )
-            representative_tokens = capability_search_tokens(
-                tuple(
-                    str(key)
-                    for key in (getattr(record, "proof_record", None) or {})
-                    .get("representative_inputs", {})
-                    .keys()
-                ) if record is not None else ()
+            representative_tokens = (
+                _representative_input_tokens(
+                    (getattr(record, "proof_record", None) or {}).get("representative_inputs")
+                )
+                if record is not None
+                else frozenset()
             )
             # High-signal structural evidence can stand alone in automatic
             # disclosure.  Generic resource/effect vocabulary is low-signal:
             # it supplements a strong hit but must not fill the disclosure
             # budget on its own.
             high_signal_index = (
-                property_names | output_property_names | operation_names
-                | required_cap_tokens | required_dep_tokens | representative_tokens
+                property_names
+                | output_property_names
+                | operation_names
+                | required_cap_tokens
+                | required_dep_tokens
+                | representative_tokens
             )
             low_signal_index = resource_tokens | effect_tokens
 

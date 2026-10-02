@@ -8,12 +8,20 @@ from athena.protocol.capabilities import CapabilityDescriptor
 
 def test_discovery_pass_lands_in_proof():
     descriptor = CapabilityDescriptor(
-        id="fs", description="filesystem", input_schema={},
+        id="fs",
+        description="filesystem",
+        input_schema={},
     )
     record = {
-        "id": "fs", "description": "filesystem", "effects": ["read_local"],
-        "scope": "system", "score": 1.0, "optimizer": {},
-        "availability": "available", "tags": [], "output_schema": {},
+        "id": "fs",
+        "description": "filesystem",
+        "effects": ["read_local"],
+        "scope": "system",
+        "score": 1.0,
+        "optimizer": {},
+        "availability": "available",
+        "tags": [],
+        "output_schema": {},
         "discovery_pass": "broad",
     }
     affordance = _strategy_affordance(descriptor, record)
@@ -22,12 +30,20 @@ def test_discovery_pass_lands_in_proof():
 
 def test_primary_pass_also_recorded():
     descriptor = CapabilityDescriptor(
-        id="git", description="git", input_schema={},
+        id="git",
+        description="git",
+        input_schema={},
     )
     record = {
-        "id": "git", "description": "git", "effects": ["read_local"],
-        "scope": "system", "score": 2.0, "optimizer": {},
-        "availability": "available", "tags": [], "output_schema": {},
+        "id": "git",
+        "description": "git",
+        "effects": ["read_local"],
+        "scope": "system",
+        "score": 2.0,
+        "optimizer": {},
+        "availability": "available",
+        "tags": [],
+        "output_schema": {},
         "discovery_pass": "primary",
     }
     affordance = _strategy_affordance(descriptor, record)

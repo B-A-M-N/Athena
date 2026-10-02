@@ -31,7 +31,6 @@ from athena.protocol.tasks import CapabilityPolicy, capability_id_permitted
 _logger = logging.getLogger("athena.affordances")
 
 
-
 class CapabilityFabric:
     """Effective capability surface: task overlay over project over global.
 

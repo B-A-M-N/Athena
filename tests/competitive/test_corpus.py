@@ -42,7 +42,9 @@ def test_corpus_declares_matched_conditions_and_all_ablations():
         "total_spend_limit",
     } <= set(conditions)
     for config in CORPUS["configurations"]:
-        assert set(("fusion", "generated_tools", "skill_retrieval", "activation_preflight")) <= set(config)
+        assert set(("fusion", "generated_tools", "skill_retrieval", "activation_preflight")) <= set(
+            config
+        )
     configs = {config["id"] for config in CORPUS["configurations"]}
     assert configs == {
         "full",
@@ -53,9 +55,16 @@ def test_corpus_declares_matched_conditions_and_all_ablations():
     }
     assert CORPUS["oracle_contract"]["failed_and_partial_runs_preserved"] is True
     assert set(CORPUS["metrics"]) == {
-        "completion", "elapsed_ms", "prompt_tokens", "output_tokens", "total_cost_usd",
-        "attempts", "regressions_introduced", "operator_interventions",
-        "successful_resumptions", "generated_tool_reuse",
+        "completion",
+        "elapsed_ms",
+        "prompt_tokens",
+        "output_tokens",
+        "total_cost_usd",
+        "attempts",
+        "regressions_introduced",
+        "operator_interventions",
+        "successful_resumptions",
+        "generated_tool_reuse",
     }
     assert CORPUS["hermes"]["programmatic_tools_required"] is True
     assert CORPUS["hermes"]["parallel_delegation_required"] is True

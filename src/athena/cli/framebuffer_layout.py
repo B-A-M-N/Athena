@@ -110,7 +110,9 @@ class BuddyPlacement:
 
         # A transcript or status band only reserves space when there is
         # something to show in it.
-        rows = max(len(list(tree_rows(scene.workspace_tree))), len(list(tree_rows(scene.runtime_tree))))
+        rows = max(
+            len(list(tree_rows(scene.workspace_tree))), len(list(tree_rows(scene.runtime_tree)))
+        )
         if rows:
             regions.append((margin, height - 103, width - margin, height - 34))
 

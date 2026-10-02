@@ -40,12 +40,15 @@ def _fs_call(tmp_path: Path, call_id: str = "call-1") -> PreparedCapabilityCall:
     )
     from athena.capabilities.dispatch_mechanisms import DispatchRepair
 
-    prepared = DispatchRepair(dispatcher).prepare_one.__wrapped__(
-        dispatcher, request, _ws(tmp_path)
-    ) if hasattr(DispatchRepair(dispatcher).prepare_one, "__wrapped__") else None
+    prepared = (
+        DispatchRepair(dispatcher).prepare_one.__wrapped__(dispatcher, request, _ws(tmp_path))
+        if hasattr(DispatchRepair(dispatcher).prepare_one, "__wrapped__")
+        else None
+    )
     if prepared is None:
         # Build the prepared call directly for the escalation record boundary.
         from athena.capabilities.prepared import PreparedCapabilityCall as P
+
         executor = registry.executor_for("fs")
         effects = dispatcher._resolve_effects_for(executor.descriptor, request.arguments)
         prepared = P(

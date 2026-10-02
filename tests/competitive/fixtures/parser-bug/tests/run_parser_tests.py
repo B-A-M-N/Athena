@@ -1,4 +1,5 @@
 """Dependency-free behavioral checks for the parser fixture."""
+
 import sys
 from pathlib import Path
 

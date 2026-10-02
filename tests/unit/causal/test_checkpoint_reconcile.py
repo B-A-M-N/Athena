@@ -20,14 +20,18 @@ async def test_classifies_orphaned_missing_matched(tmp_path):
     manager = CheckpointManager(str(root))
     # Matched: ref + snapshot
     _make_snapshot(root, "ckpt_ok")
-    manager._persist_refs({"ckpt_ok": {"refcount": 1, "owners": ["task_1"], "terminal_state": None}})
+    manager._persist_refs(
+        {"ckpt_ok": {"refcount": 1, "owners": ["task_1"], "terminal_state": None}}
+    )
     # Orphaned: snapshot but no ref
     _make_snapshot(root, "ckpt_orphan")
     # Missing: ref but no snapshot
-    manager._persist_refs({
-        "ckpt_ok": {"refcount": 1, "owners": ["task_1"], "terminal_state": None},
-        "ckpt_missing": {"refcount": 1, "owners": ["task_1"], "terminal_state": None},
-    })
+    manager._persist_refs(
+        {
+            "ckpt_ok": {"refcount": 1, "owners": ["task_1"], "terminal_state": None},
+            "ckpt_missing": {"refcount": 1, "owners": ["task_1"], "terminal_state": None},
+        }
+    )
     result = await manager.reconcile()
     assert result["orphaned"] == ["ckpt_orphan"]
     assert result["missing"] == ["ckpt_missing"]

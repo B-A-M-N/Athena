@@ -110,9 +110,7 @@ def test_python_profile_prefers_dependency_free_fixture_runner(tmp_path):
             "python -m compileall -q src tests",
         )
     }
-    plan = VerificationPlanner().plan(
-        TaskSpec(id="task", objective="change source"), profile
-    )
+    plan = VerificationPlanner().plan(TaskSpec(id="task", objective="change source"), profile)
     assert set(plan.criterion_categories.values()) == {"test", "build"}
 
 
@@ -125,6 +123,4 @@ def test_python_test_profile_includes_compile_probe(tmp_path):
     from athena.project.profile import ProjectInspector
 
     profile = ProjectInspector().inspect(str(tmp_path))
-    assert profile.commands == {
-        "python": ("python -m pytest", "python -m compileall -q src tests")
-    }
+    assert profile.commands == {"python": ("python -m pytest", "python -m compileall -q src tests")}

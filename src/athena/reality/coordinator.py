@@ -882,7 +882,9 @@ class RealityCoordinator:
                     return TaskStatus.RECOVERY_REQUIRED
             else:
                 try:
-                    await self._shadow.discard(branch, reason=f"task {task_id} {terminal_status.value}")
+                    await self._shadow.discard(
+                        branch, reason=f"task {task_id} {terminal_status.value}"
+                    )
                     await self._gate.deactivate_branch(task_id)
                 except Exception as exc:  # noqa: BLE001
                     _logger.warning("discard incomplete branch %s failed: %s", branch.id, exc)

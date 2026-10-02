@@ -25,7 +25,6 @@ from athena.models.admission import (
 )
 from athena.models.inventory import EffectiveModelDescriptor
 from athena.models.ranking import ModelRanking
-from athena.models.reliability import stats_key
 from athena.protocol.errors import ModelUnavailable, ProviderUnavailable
 from athena.protocol.models import ModelInfo, ModelQualityTier, ModelRequirements
 from athena.protocol.tasks import ModelPolicy
@@ -245,53 +244,30 @@ class ModelRouter:
         self,
         role: str,
     ) -> dict[tuple, tuple[int, int, float]]:
-        """Read a short rolling window of canonical provider attempt telemetry."""
+        """Aggregate canonical provider attempt telemetry per admitted route."""
         usage_source = self._usage_provider
-        if usage_source is None or not hasattr(usage_source, "list_recent"):
-            return {}
+        aggregate_method = getattr(usage_source, "aggregate_reliability", None)
         now = time.monotonic()
         if self._stats_cache is not None and now - self._stats_cache[0] < 5.0:
             return {key: value for key, value in self._stats_cache[1].items() if key[2] == role}
+        if not callable(aggregate_method):
+            return {}
         try:
-            rows = await usage_source.list_recent(limit=500)
+            effective = list(await self._effective_models())
         except (OSError, RuntimeError, TypeError, ValueError):
             return {}
-        stats: dict[tuple, tuple[int, int, float]] = {}
-        for row in rows or ():
-            if not isinstance(row, Mapping):
-                continue
-            metadata = row.get("metadata")
-            if not isinstance(metadata, Mapping):
-                continue
-            row_role = str(metadata.get("role") or "primary")
-            state = str(metadata.get("state") or "").lower()
-            if state not in {"success", "failed"}:
-                continue
-            duration = metadata.get("duration_ms")
-            try:
-                measured = max(
-                    0.0,
-                    float(duration) if isinstance(duration, (int, float, str)) else 0.0,
+        candidates = [(str(item.provider), str(item.model)) for item in effective]
+        try:
+            stats = dict(
+                await aggregate_method(
+                    candidates=candidates,
+                    roles=[role],
                 )
-            except (TypeError, ValueError):
-                measured = 0.0
-            # Aggregate every observation into the exact task-class bucket
-            # and the provider/model role aggregate. Under-eight-sample
-            # class buckets fall back to the role aggregate.
-            exact_key = stats_key(row, metadata, row_role)
-            role_key = stats_key(row, {**metadata, "task_class": ""}, row_role)
-            # role_key is the provider/model global aggregate: it drops the
-            # task-class dimension while preserving provider, model, and
-            # role. task_class_stats falls back to this bucket when the
-            # exact class bucket is below the sample floor.
-            role_key = stats_key(row, {**metadata, "task_class": ""}, row_role)
-            for key in {exact_key, role_key}:
-                attempts, successes, latency = stats.get(key, (0, 0, 0.0))
-                stats[key] = (
-                    attempts + 1,
-                    successes + int(state == "success"),
-                    latency + measured,
-                )
+            )
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return {}
+        # Keep all task-class buckets, including the role fallback bucket
+        # whose task_class dimension is empty.
         self._stats_cache = (now, stats)
         return {key: value for key, value in stats.items() if key[2] == role}
 

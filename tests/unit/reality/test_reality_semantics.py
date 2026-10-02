@@ -59,9 +59,7 @@ def test_descriptor_unbound_semantics_skip_project_sensitivity():
 def test_descriptor_opaque_execution_declared():
     d = _descriptor(
         effects=frozenset({EffectClass.EXECUTE}),
-        reality_semantics=RealitySemantics(
-            workspace_binding="project", opaque_execution=True
-        ),
+        reality_semantics=RealitySemantics(workspace_binding="project", opaque_execution=True),
     )
     r = _request()
     assert is_opaque_execution(r, frozenset({EffectClass.EXECUTE}), d)
@@ -79,9 +77,7 @@ def test_descriptor_non_opaque_execution_not_flagged():
 def test_trusted_orchestration_exempt_from_opacity():
     d = _descriptor(
         effects=frozenset({EffectClass.EXECUTE}),
-        reality_semantics=RealitySemantics(
-            workspace_binding="project", opaque_execution=True
-        ),
+        reality_semantics=RealitySemantics(workspace_binding="project", opaque_execution=True),
     )
     from athena.protocol.capabilities import CapabilityRequestOrigin
 

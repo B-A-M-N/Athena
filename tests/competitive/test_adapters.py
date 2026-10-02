@@ -10,7 +10,9 @@ ROOT = Path(__file__).parents[2]
 
 def _run(adapter: str, case_id: str, configuration: dict) -> dict:
     payload = {
-        "case": json.loads((ROOT / "tests" / "competitive" / "corpus-v1.json").read_text())["cases"][0],
+        "case": json.loads((ROOT / "tests" / "competitive" / "corpus-v1.json").read_text())[
+            "cases"
+        ][0],
         "configuration": configuration,
         "matched_conditions": {},
     }
@@ -42,9 +44,13 @@ def test_athena_adapter_pins_completion_guidance_for_fixture_repairs():
 
 
 def test_athena_adapter_uses_new_corpus_and_reports_workspace(tmp_path):
-    record = _run("scripts/athena-competitive-adapter", "unfamiliar-repository-bug-fix", {"id": "full"})
+    record = _run(
+        "scripts/athena-competitive-adapter", "unfamiliar-repository-bug-fix", {"id": "full"}
+    )
     assert record["case_id"] == "unfamiliar-repository-bug-fix"
-    assert record["metadata"]["workspace"].startswith(str(tmp_path.parent)) or record["metadata"]["workspace"].startswith("/tmp/")
+    assert record["metadata"]["workspace"].startswith(str(tmp_path.parent)) or record["metadata"][
+        "workspace"
+    ].startswith("/tmp/")
     assert record["status"] in {"blocked", "failed", "complete"}
 
 
@@ -75,7 +81,9 @@ def test_athena_adapter_accepts_partial_records():
 
 
 def test_hermes_adapter_reports_pinned_release_or_unavailable(tmp_path):
-    record = _run("scripts/hermes-competitive-adapter", "unfamiliar-repository-bug-fix", {"id": "full"})
+    record = _run(
+        "scripts/hermes-competitive-adapter", "unfamiliar-repository-bug-fix", {"id": "full"}
+    )
     assert record["case_id"] == "unfamiliar-repository-bug-fix"
     assert record["status"] in {"blocked", "failed", "complete"}
 
@@ -84,12 +92,14 @@ def test_hermes_adapter_reports_provider_diagnostics_without_usage(monkeypatch, 
     adapter = ROOT / "scripts" / "hermes-competitive-adapter"
     result = subprocess.run(
         [str(adapter)],
-        input=json.dumps({
-            "id": "unfamiliar-repository-bug-fix",
-            "prompt": "repair",
-            "configuration": {"id": "full"},
-            "matched_conditions": {},
-        }),
+        input=json.dumps(
+            {
+                "id": "unfamiliar-repository-bug-fix",
+                "prompt": "repair",
+                "configuration": {"id": "full"},
+                "matched_conditions": {},
+            }
+        ),
         text=True,
         capture_output=True,
         check=True,

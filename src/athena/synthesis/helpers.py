@@ -236,7 +236,11 @@ def _validated_oracle_receipt(cap: SyntheticCapability) -> bool:
     cases = list(cap.validation_cases or [])
     details = list(cap.validation.get("details") or ())
     for index, detail in enumerate(details):
-        if index >= len(cases) or not isinstance(detail, Mapping) or detail.get("passed") is not True:
+        if (
+            index >= len(cases)
+            or not isinstance(detail, Mapping)
+            or detail.get("passed") is not True
+        ):
             continue
         for receipt in cap.oracle_receipts:
             if matching_receipt(cap, cases[index], detail.get("value"), receipt):
