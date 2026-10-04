@@ -387,7 +387,6 @@ class CapabilityDispatcher:
             executor = prepared_executor
         else:
             executor = self._executor_for(request, workspace)
-        self._inject_stores(executor)
 
         routed = await evaluate_and_route(
             self,
@@ -995,25 +994,6 @@ class CapabilityDispatcher:
             provenance=provenance,
         )
 
-    def _inject_stores(self, executor) -> None:
-        """Hand the dispatcher's durable stores to mutating executors.
-
-        Filesystem executors capture before-state snapshots and write-ahead
-        intents themselves; they need the same stores the dispatcher owns so the
-        ledger is a single, consistent record regardless of the executor path.
-        Attribute assignment is duck-typed: executors without these attributes
-        stay untouched.
-        """
-        if self._mutation_store is not None and not getattr(executor, "mutation_store", None):
-            try:
-                executor.mutation_store = self._mutation_store
-            except AttributeError:
-                pass
-        if self._artifact_store is not None and not getattr(executor, "artifact_store", None):
-            try:
-                executor.artifact_store = self._artifact_store
-            except AttributeError:
-                pass
 
     # Mutation bookkeeping mechanism (P1-10): bodies live in
     # :mod:`athena.capabilities.mutation_recorder`. The dispatcher keeps the

@@ -43,7 +43,7 @@
     "capabilities/diagnostics.py": 127,
     "capabilities/dispatch_helpers.py": 257,
     "capabilities/dispatch_mechanisms.py": 1295,
-    "capabilities/dispatcher.py": 1050,
+    "capabilities/dispatcher.py": 1030,
     "capabilities/environment.py": 62,
     "capabilities/environment_common.py": 580,
     "capabilities/environment_database.py": 924,
@@ -412,7 +412,7 @@
       "CapabilityFabric": 363
     },
     "capabilities/dispatcher.py": {
-      "CapabilityDispatcher": 955
+      "CapabilityDispatcher": 940
     },
     "capabilities/environment_database.py": {
       "DatabaseCapability": 881

@@ -37,16 +37,14 @@ class _FailingStore(MutationStore):
         raise RuntimeError("ledger down")
 
 
-async def test_dispatcher_inject_stores_into_executor(tmp_path):
+async def test_filesystem_capability_receives_stores_at_construction(tmp_path):
+    """Mutating executors must receive stores at composition, not dispatch."""
     store = MutationStore(Database(":memory:"))
-    fs = FilesystemCapability(workspace=_ws(tmp_path))
-    dispatcher = CapabilityDispatcher(
-        CapabilityRegistry(),
-        PolicyEngine(AutonomyLevel.AUTONOMOUS),
+    fs = FilesystemCapability(
+        workspace=_ws(tmp_path),
         mutation_store=store,
         artifact_store="fake-artifact-store",
     )
-    dispatcher._inject_stores(fs)
     assert getattr(fs, "mutation_store", None) is store
     assert getattr(fs, "artifact_store", None) == "fake-artifact-store"
 
