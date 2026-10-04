@@ -351,7 +351,7 @@
     "state/capability_health.py": 57,
     "state/context_blocks.py": 345,
     "state/context_digests.py": 103,
-    "state/database.py": 979,
+    "state/database.py": 1002,
     "state/delegate_sessions.py": 116,
     "state/events.py": 667,
     "state/executions.py": 122,
@@ -514,7 +514,7 @@
       "WorkflowRunStore": 205
     },
     "state/database.py": {
-      "Database": 641
+      "Database": 664
     }
   },
   "python-function-budgets": {

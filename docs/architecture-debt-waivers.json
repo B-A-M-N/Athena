@@ -2,13 +2,6 @@
   "waivers": [
     {
       "family": "python",
-      "path": "research/workflow.py",
-      "old_budget": 399,
-      "new_budget": 416,
-      "rationale": "typed ResearchCapabilityPort protocol added"
-    },
-    {
-      "family": "python",
       "path": "worldstate/core.py",
       "old_budget": 448,
       "new_budget": 452,
@@ -20,6 +13,13 @@
       "old_budget": 1078,
       "new_budget": 1082,
       "rationale": "directory fsync helper and per-branch persistence comment"
+    },
+    {
+      "family": "python",
+      "path": "state/database.py",
+      "old_budget": 979,
+      "new_budget": 1002,
+      "rationale": "reader quarantine and health diagnostics added"
     }
   ]
 }

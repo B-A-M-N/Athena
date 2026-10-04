@@ -356,6 +356,9 @@ class Database:
         self._conn: _AsyncSQLiteConnection | None = None
         self._read_pool: list[_AsyncSQLiteConnection] = []
         self._read_pool_index: int = 0
+        self._reader_failures: dict[int, int] = {}
+        self._last_reader_error: str | None = None
+        self._configured_readers: int = 2
         self._closed = False
         self._poisoned = False
         self._migrated = False
@@ -690,7 +693,13 @@ class Database:
             "shm": {"present": False, "size": 0},
             "last_clean_shutdown": self._last_clean_shutdown,
             "migration": {"status": "unknown"},
-            "read_pool": {"configured": len(self._read_pool), "index": self._read_pool_index},
+            "read_pool": {
+                "configured": self._configured_readers,
+                "active": len(self._read_pool),
+                "index": self._read_pool_index,
+                "failures": sum(self._reader_failures.values()),
+                "last_error": self._last_reader_error,
+            },
         }
         if self._path != ":memory:":
             for suffix, key in (("-wal", "wal"), ("-shm", "shm")):
@@ -787,6 +796,18 @@ class Database:
         self._read_pool_index += 1
         return reader
 
+    def _quarantine_reader(self, reader: _AsyncSQLiteConnection) -> None:
+        """Remove a failing reader from the pool and record the error."""
+        try:
+            idx = self._read_pool.index(reader)
+        except ValueError:
+            return
+        self._read_pool.pop(idx)
+        self._reader_failures[idx] = self._reader_failures.get(idx, 0) + 1
+        self._last_reader_error = f"reader {idx} quarantined"
+        if self._read_pool:
+            self._read_pool_index %= len(self._read_pool)
+
     async def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> dict | None:
         await self._ensure_ready()
         assert self._conn is not None
@@ -803,8 +824,9 @@ class Database:
                         return {key: row[key] for key in row.keys()}
                     finally:
                         await cur.close()
-                except (sqlite3.Error, RuntimeError):
-                    pass  # fall back to the canonical writer path
+                except (sqlite3.Error, RuntimeError) as exc:
+                    self._quarantine_reader(reader)
+                    self._last_reader_error = str(exc)
         if await self._acquire():
             try:
                 return await self._fetch_one_locked(sql, params)
@@ -825,8 +847,9 @@ class Database:
                         return [{key: r[key] for key in r.keys()} for r in rows]
                     finally:
                         await cur.close()
-                except (sqlite3.Error, RuntimeError):
-                    pass  # fall back to the canonical writer path
+                except (sqlite3.Error, RuntimeError) as exc:
+                    self._quarantine_reader(reader)
+                    self._last_reader_error = str(exc)
         if await self._acquire():
             try:
                 return await self._fetch_all_locked(sql, params)
