@@ -95,6 +95,8 @@ class ScheduleStore:
         if trigger_spec is not None and str(trigger_spec.get("type") or "") == "event":
             event_name = str(trigger_spec.get("event_name") or "*")
             await self.sync_event_subscriptions(job_id, [event_name])
+        else:
+            await self.sync_event_subscriptions(job_id, [])
         return await self.get_job(job_id) or {}
 
     async def get_job(self, job_id: str) -> dict | None:
@@ -119,10 +121,7 @@ class ScheduleStore:
             " ORDER BY j.next_run ASC",
             (event_type,),
         )
-        if rows:
-            return [_decode_job(r) for r in rows]
-        # Index not yet populated: conservative full scan.
-        return await self.list_jobs(enabled_only=True)
+        return [_decode_job(r) for r in rows]
 
     async def sync_event_subscriptions(self, job_id: str, event_names: list[str]) -> None:
         """Replace the durable event-subscription index for a job."""

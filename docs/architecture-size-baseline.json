@@ -339,7 +339,7 @@
     "service/work_classification.py": 10,
     "service/workflow_runner.py": 96,
     "shadow/commit_mechanisms.py": 417,
-    "shadow/engine.py": 1061,
+    "shadow/engine.py": 1078,
     "shadow/persistence.py": 215,
     "skills/candidates.py": 318,
     "skills/lifecycle.py": 526,
@@ -351,7 +351,7 @@
     "state/capability_health.py": 57,
     "state/context_blocks.py": 345,
     "state/context_digests.py": 103,
-    "state/database.py": 970,
+    "state/database.py": 979,
     "state/delegate_sessions.py": 116,
     "state/events.py": 667,
     "state/executions.py": 122,
@@ -490,7 +490,7 @@
       "AthenaService": 1537
     },
     "shadow/engine.py": {
-      "ShadowEngine": 892
+      "ShadowEngine": 897
     },
     "state/model_responses.py": {
       "ModelResponseStore": 693
@@ -514,7 +514,7 @@
       "WorkflowRunStore": 205
     },
     "state/database.py": {
-      "Database": 632
+      "Database": 641
     }
   },
   "python-function-budgets": {

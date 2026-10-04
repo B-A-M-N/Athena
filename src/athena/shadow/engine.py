@@ -166,6 +166,18 @@ class DiscardDecision:
     reason: str
 
 
+
+def _fsync_directory(path) -> None:
+    """Fsync the containing directory to make rename durable."""
+    try:
+        dir_fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+
 class ShadowEngine:
     """Creates isolated workspace clones, runs proposals, commits or discards."""
 
@@ -228,12 +240,12 @@ class ShadowEngine:
         branch.status = "RECOVERY_REQUIRED"
         branch.commit_state = commit_state
         branch.error = error
-        self._persist_branches()
+        self._persist_branch(branch)
 
     def attach_checkpoint(self, branch: ShadowBranch, checkpoint_id: str | None) -> None:
         """Persist the checkpoint that defines the branch's restore boundary."""
         branch.checkpoint_id = checkpoint_id
-        self._persist_branches()
+        self._persist_branch(branch)
 
     async def _request_candidate_apply_approval(
         self, branch: ShadowBranch, plan_digest: str
@@ -421,10 +433,10 @@ class ShadowEngine:
                 or "prepare candidate toolchain and locked dependencies"
             )
             branch.error = "ENVIRONMENT_UNAVAILABLE: " + branch.environment_remediation
-            self._persist_branches()
+            self._persist_branch(branch)
             return branch
         branch.status = BranchStatus.EXECUTING
-        self._persist_branches()
+        self._persist_branch(branch)
         try:
             for i, op in enumerate(branch.proposal):
                 args = dict(op.get("arguments") or {})
@@ -452,7 +464,7 @@ class ShadowEngine:
                     )
                     branch.error = f"WAITING_APPROVAL: op {i} ({op['capability_id']})"
                     branch.status = BranchStatus.WAITING_APPROVAL
-                    self._persist_branches()
+                    self._persist_branch(branch)
                     return branch
                 if isinstance(result, Exception):
                     raise result
@@ -460,14 +472,14 @@ class ShadowEngine:
                     branch.error = f"op {i} ({op['capability_id']}) failed: {result.error}"
                     branch.results.append(result)
                     branch.status = BranchStatus.FAILED
-                    self._persist_branches()
+                    self._persist_branch(branch)
                     return branch
                 branch.results.append(result)
-                self._persist_branches()
+                self._persist_branch(branch)
         except Exception as exc:  # noqa: BLE001 - branch must become FAILED
             branch.error = f"branch execution error: {exc}"
             branch.status = BranchStatus.FAILED
-            self._persist_branches()
+            self._persist_branch(branch)
         return branch
 
     async def resolve_branch_approval(
@@ -509,7 +521,7 @@ class ShadowEngine:
                     f"{item['resource']} ({item['kind']})" for item in branch.unsupported_resources
                 )
                 branch.verification_certificate = VerificationCertificate.empty()
-                self._persist_branches()
+                self._persist_branch(branch)
                 return
             candidate_manifest = await self._manifest_async(branch.shadow_workspace.root)
             changed_resources = [
@@ -579,7 +591,7 @@ class ShadowEngine:
             branch.verification_certificate = VerificationCertificate.issue(certificate)
         else:
             branch.verification_certificate = VerificationCertificate.empty()
-        self._persist_branches()
+        self._persist_branch(branch)
 
     # ------------------------------------------------------------------
     # Commit / discard
@@ -665,7 +677,7 @@ class ShadowEngine:
                 "resources": unsupported,
             }
             branch.commit_completed_at = utcnow().isoformat()
-            self._persist_branches()
+            self._persist_branch(branch)
             # Keep the candidate available for explicit discard or a future
             # commit implementation that supports this resource kind.
             return {
@@ -726,7 +738,7 @@ class ShadowEngine:
         branch.commit_state = "COMMIT_PROVEN"
         branch.commit_completed_at = utcnow().isoformat()
         branch.status = BranchStatus.COMMITTED
-        self._persist_branches()
+        self._persist_branch(branch)
         if not defer_cleanup:
             await self._cleanup(branch)
         _logger.info(
@@ -758,7 +770,7 @@ class ShadowEngine:
         branch.status = BranchStatus.DISCARDED
         branch.commit_state = "DISCARDED"
         branch.error = branch.error or reason or None
-        self._persist_branches()
+        self._persist_branch(branch)
         await self._cleanup(branch)
         return {"status": "discarded", "branch": branch.id, "reason": reason}
 
@@ -946,7 +958,7 @@ class ShadowEngine:
         )
         if branch.status == BranchStatus.COMMITTED and branch.commit_state == "COMMIT_PROVEN":
             branch.commit_state = "FINALIZED"
-        self._persist_branches()
+        self._persist_branch(branch)
 
     async def reconcile_startup(self, event_store=None) -> int:
         """Fail closed on branches interrupted during real-workspace commit.
@@ -995,24 +1007,29 @@ class ShadowEngine:
     # ------------------------------------------------------------------
     # Durable branch metadata
     # ------------------------------------------------------------------
+    def _persist_branch(self, branch: ShadowBranch) -> None:
+        """Persist one branch record atomically with directory fsync."""
+        self._state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        branch_dir = self._state_root / "branches"
+        branch_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        record = _branch_record(branch)
+        target = branch_dir / f"{branch.id}.json"
+        tmp = target.with_suffix(".tmp")
+        payload = json.dumps(record, sort_keys=True)
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+        _fsync_directory(branch_dir)
+
     def _persist_branches(self) -> None:
-        """Persist dirty branch records atomically (one file per branch)."""
+        """Persist all branch records (migration/full-rewrite path only)."""
         self._state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         branch_dir = self._state_root / "branches"
         branch_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         for branch in self._branches.values():
-            record = _branch_record(branch)
-            target = branch_dir / f"{branch.id}.json"
-            tmp = target.with_suffix(".tmp")
-            payload = json.dumps(record, sort_keys=True)
-            with open(tmp, "w", encoding="utf-8") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(tmp, target)
-        # Keep the old whole-set file for backward-compatible recovery on
-        # restarts that see both layouts; new writes only maintain per-branch
-        # files. The legacy file is removed once all branches are per-branch.
+            self._persist_branch(branch)
         if self._branch_state.exists():
             self._branch_state.unlink()
 

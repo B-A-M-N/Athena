@@ -624,6 +624,14 @@ class Database:
         await self._conn.commit()
 
     async def close(self) -> None:
+        # Drain read pool first so worker threads shut down cleanly.
+        for reader in self._read_pool:
+            try:
+                await reader.close()
+            except (sqlite3.Error, OSError):
+                pass
+        self._read_pool.clear()
+        self._read_pool_index = 0
         if self._conn is not None:
             try:
                 await self._conn.execute(
@@ -682,6 +690,7 @@ class Database:
             "shm": {"present": False, "size": 0},
             "last_clean_shutdown": self._last_clean_shutdown,
             "migration": {"status": "unknown"},
+            "read_pool": {"configured": len(self._read_pool), "index": self._read_pool_index},
         }
         if self._path != ":memory:":
             for suffix, key in (("-wal", "wal"), ("-shm", "shm")):
