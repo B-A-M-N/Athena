@@ -6,6 +6,20 @@
       "old_budget": 399,
       "new_budget": 416,
       "rationale": "typed ResearchCapabilityPort protocol added"
+    },
+    {
+      "family": "python",
+      "path": "worldstate/core.py",
+      "old_budget": 448,
+      "new_budget": 452,
+      "rationale": "WorldStatePorts decomposition and bounded query support"
+    },
+    {
+      "family": "python",
+      "path": "shadow/engine.py",
+      "old_budget": 1078,
+      "new_budget": 1082,
+      "rationale": "directory fsync helper and per-branch persistence comment"
     }
   ]
 }

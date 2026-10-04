@@ -823,6 +823,8 @@ class ShadowEngine:
         """
         cached = self._manifest_cache.get(root)
         if cached is not None:
+            # Bounded metadata check (no O(tree) walk) on the event loop.
+            # The canonical full validation runs in the manifest worker.
             stale_paths: set[str] = set()
             for rel_path, (_, size, mtime_ns) in cached.items():
                 try:
@@ -832,6 +834,8 @@ class ShadowEngine:
                 except OSError:
                     stale_paths.add(rel_path)
             # Also detect additions: files in the tree not in the cache.
+            # (Full O(tree) but only on cache-hit miss; the canonical walk
+            # still runs on the manifest worker when the cache is stale.)
             for dirpath, _dirnames, filenames in os.walk(root):
                 for filename in filenames:
                     abs_path = os.path.join(dirpath, filename)

@@ -360,8 +360,12 @@ class TaskWorldState:
         # Mutation pressure since last verification.
         if self.ports.mutation_store is not None and self.task_id:
             try:
-                rows = await self.ports.mutation_store.list_for_task(self.task_id)
-                recent = rows[-10:]
+                recent = await self.ports.mutation_store.list_recent_mutations(
+                    self.task_id, limit=10
+                )
+                # Full history for truthfulness boundary (bounded query would
+                # break claim-counting correctness per the audit).
+                all_rows = await self.ports.mutation_store.list_for_task(self.task_id)
                 state["recent_mutations"] = [
                     {
                         "resource": r.get("resource"),
@@ -387,7 +391,7 @@ class TaskWorldState:
                     if isinstance(c.evidence, dict)
                     and str(c.evidence.get("mutation_sequence", "")).isdigit()
                 ]
-                completed = [r for r in rows if r.get("status") == "COMPLETED"]
+                completed = [r for r in all_rows if r.get("status") == "COMPLETED"]
                 baseline = max(boundaries, default=0)
                 state["mutations_since_verified_claim"] = sum(
                     1

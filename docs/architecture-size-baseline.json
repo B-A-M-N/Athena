@@ -339,7 +339,7 @@
     "service/work_classification.py": 10,
     "service/workflow_runner.py": 96,
     "shadow/commit_mechanisms.py": 417,
-    "shadow/engine.py": 1078,
+    "shadow/engine.py": 1082,
     "shadow/persistence.py": 215,
     "skills/candidates.py": 318,
     "skills/lifecycle.py": 526,
@@ -402,7 +402,7 @@
     "workflows/store.py": 502,
     "workflows/validation.py": 141,
     "workspace_manifest.py": 229,
-    "worldstate/core.py": 448,
+    "worldstate/core.py": 452,
     "worldstate/store.py": 184,
     "kernel/context_support.py": 200,
     "service/core_capability_ports.py": 113
@@ -490,7 +490,7 @@
       "AthenaService": 1537
     },
     "shadow/engine.py": {
-      "ShadowEngine": 897
+      "ShadowEngine": 901
     },
     "state/model_responses.py": {
       "ModelResponseStore": 693
