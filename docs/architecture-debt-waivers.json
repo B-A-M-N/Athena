@@ -2,17 +2,10 @@
   "waivers": [
     {
       "family": "python",
-      "path": "shadow/engine.py",
-      "old_budget": 1061,
-      "new_budget": 1078,
-      "rationale": "persistence convergence: per-branch shadow persistence with directory fsync, DB read-pool drain/diagnostics"
-    },
-    {
-      "family": "python",
-      "path": "state/database.py",
-      "old_budget": 970,
-      "new_budget": 979,
-      "rationale": "persistence convergence: per-branch shadow persistence with directory fsync, DB read-pool drain/diagnostics"
+      "path": "research/workflow.py",
+      "old_budget": 399,
+      "new_budget": 416,
+      "rationale": "typed ResearchCapabilityPort protocol added"
     }
   ]
 }

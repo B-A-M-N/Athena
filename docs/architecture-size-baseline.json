@@ -3,13 +3,13 @@
   "default-class-lines": 600,
   "domain_host_allowlist": {
     "files": {
-      "fusion/orchestrator.py": 20,
+      "fusion/orchestrator.py": 0,
       "packs/contribution_activation.py": 26,
       "packs/hook_activation.py": 23,
       "research/discovery_candidates.py": 7,
-      "research/workflow.py": 14,
-      "scheduler/control.py": 1,
-      "synthesis/proof_ledger.py": 1
+      "research/workflow.py": 0,
+      "scheduler/control.py": 0,
+      "synthesis/proof_ledger.py": 0
     },
     "policy": "ratchet: reviewed migration sites may remain until ports migration completes; remove entries, never add them"
   },
@@ -301,7 +301,7 @@
     "research/service.py": 643,
     "research/store.py": 441,
     "research/verification.py": 104,
-    "research/workflow.py": 399,
+    "research/workflow.py": 416,
     "scheduler/authority.py": 148,
     "scheduler/claims.py": 50,
     "scheduler/control.py": 1239,

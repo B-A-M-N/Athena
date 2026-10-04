@@ -13,7 +13,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from athena.protocol.capabilities import CapabilityResult, CapabilityResultStatus
+from typing import Protocol
+
+from athena.protocol.capabilities import (
+    CapabilityRequest,
+    CapabilityResult,
+    CapabilityResultStatus,
+)
 from athena.research.policy import canonicalize_uri, SourcePolicyError
 from athena.research.span_verification import record_extraction_proposals
 from athena.research.result_codec import (
@@ -25,19 +31,30 @@ from athena.research.result_codec import (
 )
 
 
+class ResearchCapabilityPort(Protocol):
+    """One bounded research operation: dispatch-shaped and policy-gated."""
+
+    async def __call__(
+        self,
+        request: CapabilityRequest,
+        args: Mapping[str, Any],
+        context: Any,
+    ) -> CapabilityResult: ...
+
+
 @dataclass(frozen=True)
 class ResearchWorkflowPorts:
     """Explicit research operations the workflow mechanism may call."""
 
     store: Any
-    discover: Any
-    fetch: Any
-    plan: Any
-    record_source: Any
-    record_evidence: Any
-    search: Any
-    assess: Any
-    bundle: Any
+    discover: ResearchCapabilityPort
+    fetch: ResearchCapabilityPort
+    plan: ResearchCapabilityPort
+    record_source: ResearchCapabilityPort
+    record_evidence: ResearchCapabilityPort
+    search: ResearchCapabilityPort
+    assess: ResearchCapabilityPort
+    bundle: ResearchCapabilityPort
     span_verification: Any
 
 

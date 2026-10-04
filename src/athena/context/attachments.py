@@ -21,9 +21,10 @@ Two behaviours are deliberate:
   unavailable, rather than being swallowed (P1-24). A silently dropped
   attachment is a task that proceeds without context the caller believed it
   supplied.
-* attachments are ``mandatory=True``: unlike retrieved memory or skills, the
-  caller explicitly supplied these, so they are not droppable under budget
-  pressure. Their trust is ``USER_CONTENT``, not curated, and the provenance
+* attached refs are ``mandatory=True`` context entries: the caller explicitly
+  supplied them, so they are not droppable under budget pressure. A required
+  ref that cannot be resolved fails the task; an optional ref degrades to a
+  visible marker. Trust is ``USER_CONTENT``, not curated, and the provenance
   records that.
 """
 
