@@ -37,6 +37,7 @@ def test_typed_ports_are_stored_and_service_is_not_required(tmp_path):
             task_store=task_store,
             candidate_verifier=verifier,
             reality_gate=gate,
+            selection_state_root=str(tmp_path),
             fork=TaskForkPorts(
                 task_store=task_store,
                 task_manager=SimpleNamespace(),
@@ -48,7 +49,6 @@ def test_typed_ports_are_stored_and_service_is_not_required(tmp_path):
     )
     assert orchestrator.ports.candidate_verifier is verifier
     assert orchestrator.ports.reality_gate is gate
-    assert orchestrator.service is None
     assert orchestrator._store_tasks is task_store
 
 
@@ -76,6 +76,7 @@ def test_typed_ports_supply_semantic_snapshot_resources(tmp_path):
             checkpoints=SimpleNamespace(),
             task_store=task_store,
             event_store=event_store,
+            selection_state_root=str(tmp_path),
             fork=TaskForkPorts(
                 task_store=task_store,
                 task_manager=SimpleNamespace(),

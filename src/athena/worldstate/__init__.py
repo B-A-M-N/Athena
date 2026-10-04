@@ -5,6 +5,7 @@ from athena.worldstate.core import (
     ClaimStatus,
     InvariantSet,
     TaskWorldState,
+    WorldStatePorts,
 )
 from athena.worldstate.store import WorldStateStore
 
@@ -13,5 +14,6 @@ __all__ = [
     "ClaimStatus",
     "InvariantSet",
     "TaskWorldState",
+    "WorldStatePorts",
     "WorldStateStore",
 ]

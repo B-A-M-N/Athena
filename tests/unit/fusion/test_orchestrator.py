@@ -387,8 +387,8 @@ async def test_fusion_orchestrator_accepts_explicit_ports(tmp_path):
     fusion = FusionOrchestrator(FusionPorts(
         shadow=shadow,
         checkpoints=checkpoints,
+        selection_state_root=str(tmp_path),
     ))
-    assert fusion.service is None
     assert fusion.shadow is shadow
     assert fusion.checkpoints is checkpoints
 

@@ -280,7 +280,7 @@
     "reality/candidate_verification.py": 471,
     "reality/classification.py": 138,
     "reality/completion.py": 146,
-    "reality/coordinator.py": 662,
+    "reality/coordinator.py": 668,
     "reality/gate.py": 274,
     "reality/sensitivity.py": 104,
     "reality/transaction_state.py": 113,
@@ -331,7 +331,7 @@
     "service/recovery.py": 208,
     "service/resource_finalizer.py": 604,
     "service/self_host.py": 308,
-    "service/service.py": 1687,
+    "service/service.py": 1696,
     "service/stop_sequence.py": 44,
     "service/task_api.py": 388,
     "service/task_intake.py": 283,
@@ -402,7 +402,7 @@
     "workflows/store.py": 502,
     "workflows/validation.py": 141,
     "workspace_manifest.py": 229,
-    "worldstate/core.py": 431,
+    "worldstate/core.py": 448,
     "worldstate/store.py": 184,
     "kernel/context_support.py": 200,
     "service/core_capability_ports.py": 113
@@ -466,7 +466,7 @@
       "ProjectionState": 788
     },
     "reality/coordinator.py": {
-      "RealityCoordinator": 552
+      "RealityCoordinator": 560
     },
     "reality/gate.py": {
       "RealityGate": 199
@@ -487,7 +487,7 @@
       "SelfHostService": 268
     },
     "service/service.py": {
-      "AthenaService": 1528
+      "AthenaService": 1537
     },
     "shadow/engine.py": {
       "ShadowEngine": 892

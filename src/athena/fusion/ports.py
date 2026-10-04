@@ -1,13 +1,13 @@
 """Typed Fusion ports for service-decoupled composition.
 
 Fusion depends on explicit capability ports, not the whole application
-facade. The legacy service path is retained for existing construction, but
-all newly composed systems should supply :class:`FusionPorts`.
+facade. There is no service or compatibility fallback; composition must
+supply :class:`FusionPorts`.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable
 
 from athena.fusion.reality_ports import (  # noqa: F401 (re-exported)
@@ -49,13 +49,11 @@ class FusionPorts:
     verification_environment: Any | None = None
     verification_environment_resolver: Callable[[Any], Any] | None = None
     budget_provider: Any | None = None
-    world_state_provider: Callable[[str], Any] | None = None
+    world_state_factory: Callable[[str], Any] | None = None
     default_workspace: Any | None = None
     world_state_store: Any | None = None
-    world_state_factory: Callable[[str], Any] | None = None
     reality_coordinator: CandidateVerifierPort | None = None
     candidate_verifier: CandidateVerifierPort | None = None
     reality_gate: RealityGatePort | None = None
     fork: TaskForkPorts | None = None
-    service: Any | None = None
-    compatibility: dict[str, Any] = field(default_factory=dict)
+    selection_state_root: str = ""

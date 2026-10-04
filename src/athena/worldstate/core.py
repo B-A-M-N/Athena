@@ -31,6 +31,8 @@ from athena.concurrency import run_blocking
 from athena.protocol.ids import new_id
 from athena.worldstate.durable_claims import DurableClaimMixin
 from athena.worldstate.invariants import InvariantSet
+from dataclasses import dataclass
+
 from athena.worldstate.dependencies import (
     Claim,
     ClaimStatus,
@@ -44,12 +46,24 @@ from athena.worldstate.dependencies import (
 if TYPE_CHECKING:  # pragma: no cover
     from athena.worldstate.store import WorldStateStore
 
+
+@dataclass(frozen=True)
+class WorldStatePorts:
+    """Explicit dependencies for TaskWorldState — no service object."""
+
+    world_state_store: WorldStateStore | None = None
+    runtime_session_store: Any | None = None
+    event_store: Any | None = None
+    mutation_store: Any | None = None
+
+
 __all__ = [
     "ClaimRegistry",
     "DependencyChange",
     "DurableClaimRegistry",
     "InvariantSet",
     "TaskWorldState",
+    "WorldStatePorts",
 ]
 
 _logger = logging.getLogger("athena.worldstate")
@@ -261,11 +275,24 @@ class ClaimRegistry(DurableClaimMixin):
 class TaskWorldState:
     """Execution-grounded view of one task's machine reality."""
 
-    def __init__(self, *, service=None, task_id: str | None = None) -> None:
-        self.service = service
+    def __init__(
+        self,
+        *,
+        task_id: str | None = None,
+        ports: WorldStatePorts | None = None,
+        service=None,  # legacy: removed in the next boundary pass
+    ) -> None:
+        if ports is None and service is not None:
+            ports = WorldStatePorts(
+                world_state_store=getattr(service, "_world_state_store", None),
+                runtime_session_store=getattr(service, "_store_runtime_sessions", None),
+                event_store=getattr(service, "_store_events", None),
+                mutation_store=getattr(service, "_store_mutations", None),
+            )
+        self.ports = ports or WorldStatePorts()
         self.task_id = task_id
         self.claims = ClaimRegistry(
-            store=getattr(service, "_world_state_store", None),
+            store=self.ports.world_state_store,
             scope_task_id=task_id,
         )
         self._claims_loaded = False
@@ -279,9 +306,8 @@ class TaskWorldState:
 
         # Runtime sessions alive?
         sessions = []
-        if self.service is not None and hasattr(self.service, "_store_runtime_sessions"):
-            store = getattr(self.service, "_store_runtime_sessions", None)
-            if store is not None and self.task_id:
+        store = self.ports.runtime_session_store
+        if store is not None and self.task_id:
                 try:
                     rows = await store.list_active(self.task_id)
                     sessions = [
@@ -301,9 +327,8 @@ class TaskWorldState:
         # observation in world state so verification can explain its cause
         # without reopening the global event stream or trusting prose.
         state["observations"] = []
-        if self.service is not None and self.task_id:
-            events = getattr(self.service, "_store_events", None)
-            if events is not None:
+        events = self.ports.event_store
+        if events is not None and self.task_id:
                 try:
                     list_trigger = getattr(events, "list_trigger_observations", None)
                     bounded = await list_trigger(self.task_id, limit=20) if callable(list_trigger) else await events.list_for_task(self.task_id)
@@ -321,29 +346,21 @@ class TaskWorldState:
                 except (OSError, RuntimeError, TypeError, ValueError) as exc:
                     _logger.warning("world-state observation query failed: %s", exc)
 
-        if (
-            self.service is not None
-            and getattr(self.service, "_world_state_store", None) is not None
-            and self.task_id
-        ):
+        if self.ports.world_state_store is not None and self.task_id:
             try:
-                state["invariants"] = await self.service._world_state_store.invariants_for_task(
+                state["invariants"] = await self.ports.world_state_store.invariants_for_task(
                     self.task_id
                 )
                 state[
                     "invariant_results"
-                ] = await self.service._world_state_store.invariant_results_for_task(self.task_id)
+                ] = await self.ports.world_state_store.invariant_results_for_task(self.task_id)
             except (OSError, RuntimeError, TypeError, ValueError) as exc:
                 _logger.warning("world-state invariant query failed: %s", exc)
 
         # Mutation pressure since last verification.
-        if (
-            self.service is not None
-            and getattr(self.service, "_store_mutations", None) is not None
-            and self.task_id
-        ):
+        if self.ports.mutation_store is not None and self.task_id:
             try:
-                rows = await self.service._store_mutations.list_for_task(self.task_id)
+                rows = await self.ports.mutation_store.list_for_task(self.task_id)
                 recent = rows[-10:]
                 state["recent_mutations"] = [
                     {

@@ -1516,7 +1516,8 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
                 budget_provider=getattr(self, "_budgets", None),
                 default_workspace=getattr(self, "_default_workspace", None),
                 world_state_store=getattr(self, "_world_state_store", None),
-                world_state_provider=self.world_state,
+                world_state_factory=self.world_state,
+                selection_state_root=getattr(self, "_runtime_state_root", "") or "",
                 reality_coordinator=getattr(self, "_reality_coordinator", None),
                 reality_gate=self._reality_gate,
                 task_manager=self._task_manager,
@@ -1528,7 +1529,7 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
 
     def world_state(self, task_id: str | None = None):
         """Execution-grounded structured reality for one task."""
-        from athena.worldstate import TaskWorldState
+        from athena.worldstate import TaskWorldState, WorldStatePorts
 
         cache = getattr(self, "_world_states", None)
         if cache is None:
@@ -1536,7 +1537,15 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
             self._world_states = cache
         ws = cache.get(task_id or "")
         if ws is None:
-            ws = TaskWorldState(service=self, task_id=task_id)
+            ws = TaskWorldState(
+                task_id=task_id,
+                ports=WorldStatePorts(
+                    world_state_store=getattr(self, "_world_state_store", None),
+                    runtime_session_store=getattr(self, "_store_runtime_sessions", None),
+                    event_store=getattr(self, "_store_events", None),
+                    mutation_store=getattr(self, "_store_mutations", None),
+                ),
+            )
             if task_id:
                 cache[task_id] = ws
         return ws

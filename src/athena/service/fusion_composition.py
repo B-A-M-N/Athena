@@ -26,7 +26,8 @@ class FusionComposition:
     budget_provider: Any
     default_workspace: Any
     world_state_store: Any
-    world_state_provider: Any
+    world_state_factory: Any
+    selection_state_root: str
     reality_coordinator: Any
     reality_gate: Any
     task_manager: Any
@@ -53,7 +54,8 @@ class FusionComposition:
                 budget_provider=self.budget_provider,
                 default_workspace=self.default_workspace,
                 world_state_store=self.world_state_store,
-                world_state_provider=self.world_state_provider,
+                world_state_factory=self.world_state_factory,
+                selection_state_root=self.selection_state_root,
                 reality_coordinator=self.reality_coordinator,
                 reality_gate=self.reality_gate,
                 fork=TaskForkPorts(

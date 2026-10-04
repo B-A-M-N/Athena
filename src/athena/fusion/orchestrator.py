@@ -76,14 +76,13 @@ class ExperimentResult:
 class FusionOrchestrator:
     """The integration layer binding all fusion engines together.
 
-    Accepts an explicit ``AthenaService`` (legacy) or an explicit ports dict
-    for decoupled construction. The ports dict is the preferred path because
-    it removes the runtime coupling between Fusion and the whole service.
+    Accepts explicit :class:`FusionPorts`; the legacy service and raw-dict
+    constructor paths have been removed. Fusion no longer reaches into
+    private state of other authorities.
     """
 
     def __init__(self, ports: FusionPorts) -> None:
         self.ports: FusionPorts = ports
-        self.service = None
         self.shadow = ports.shadow
         self.checkpoints = ports.checkpoints
         self._store_tasks = ports.task_store
@@ -99,23 +98,17 @@ class FusionOrchestrator:
         self._budgets = ports.budget_provider
         self._world_state_store = ports.world_state_store
         self._default_workspace = ports.default_workspace
-        self._world_state_factory = (
-            ports.world_state_provider or ports.world_state_factory
-        )
+        self._world_state_factory = ports.world_state_factory
         self._synthesis_ref = ports.synthesis_ref
         fork_ports = ports.fork
         self.forker = TaskForker(ports=fork_ports, checkpoint_manager=self.checkpoints)
         self._reality_coordinator = ports.reality_coordinator
         self._reality_gate = ports.reality_gate
-        state_root = str(
-            getattr(ports, "state_root", None)
-            or getattr(self.shadow, "_state_root", "")
-        )
-        if not state_root:
+        if not ports.selection_state_root:
             raise ValueError(
-                "fusion selection persistence requires a state root"
+                "fusion selection persistence requires selection_state_root"
             )
-        self.selection_store = CandidateSelectionStore(state_root)
+        self.selection_store = CandidateSelectionStore(ports.selection_state_root)
         self._task_resolver = self._resolve_task
         self._world_state_provider = self._resolve_world_state
         self._configured_default_workspace = self._default_workspace
@@ -160,8 +153,6 @@ class FusionOrchestrator:
         return None
 
     def _resolve_world_state(self, task_id: str):
-        if self._world_state_factory is not None:
-            return self._world_state_factory(task_id)
         if self._world_state_factory is not None:
             return self._world_state_factory(task_id)
         raise RuntimeError("FusionOrchestrator has no world-state provider")
@@ -302,12 +293,7 @@ class FusionOrchestrator:
                 )
             )
             result.changed_resources = changed_resources
-            verifier_impact = getattr(
-                canonical_verifier,
-                "_candidate_verification",
-                canonical_verifier,
-            )
-            impact = await verifier_impact.impact_for(
+            impact = await canonical_verifier.impact_for(
                 (ws.root if ws else ""),
                 changed_resources,
             )

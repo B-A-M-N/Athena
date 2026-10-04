@@ -568,6 +568,14 @@ class RealityCoordinator:
             task_id=task_id,
         )
 
+    async def impact_for(
+        self,
+        root: str,
+        changed_resources: tuple[str, ...],
+    ) -> dict[str, Any]:
+        """Public canonical impact projection shared with Fusion."""
+        return await self._candidate_verification.impact_for(root, changed_resources)
+
     def _mark_runtime_late_escalation(self, task_id: str) -> None:
         """Tell the dispatcher that a transactional task became complex late.
 
