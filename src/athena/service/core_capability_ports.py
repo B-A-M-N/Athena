@@ -2,107 +2,112 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 
-class CoreCapabilityPorts:
-    """Expose only resources and application operations used by registration.
+@dataclass
+class CoreCapabilityComposition:
+    """Typed per-capability ports for core capability registration.
 
-    Core capability registration is a wiring mechanism, not a service owner.
-    Public names keep the façade's private storage layout out of the wiring
-    module while writes still land on the façade that owns the state.
+    Replaces the former generic service-locator proxy: each capability group
+    declares exactly the resources it consumes, and required dependencies
+    are constructor-required rather than discovered through ``getattr``.
     """
 
-    _RESOURCE_NAMES = frozenset(
-        {
-            "_artifacts",
-            "_browser",
-            "_browser_health",
-            "_candidate_git_view",
-            "_capability_health",
-            "_checkpoints",
-            "_cleanup_task_affordances",
-            "_cleanup_task_watches",
-            "_computer",
-            "_computer_health",
-            "_context_block_store",
-            "_database",
-            "_debugger",
-            "_delegate_registry",
-            "_delegate_session_store",
-            "_delegation",
-            "_device_provider",
-            "_dispatcher",
-            "_execution",
-            "_external_delegate_manager",
-            "_external_effect_store",
-            "_fabric",
-            "_failure_memory",
-            "_forward_events",
-            "_knowledge",
-            "_model_registry",
-            "_on_mutation_completed",
-            "_optional_capability_health",
-            "_pack_manager",
-            "_policy",
-            "_processes",
-            "_project_index_coordinator",
-            "_project_index_store",
-            "_reality_gate",
-            "_require_events",
-            "_research_store",
-            "_resource_finalizer",
-            "_run_watch_observer",
-            "_runtime_state_root",
-            "_scratch",
-            "_secrets",
-            "_store_approvals",
-            "_store_input_requests",
-            "_store_messages",
-            "_store_mutations",
-            "_synthesis",
-            "_task_manager",
-            "_terminals",
-            "_watch_registry",
-            "_watches",
-            "_workflow_run_store",
-            "_workflow_store",
-            "config",
-            "mcp_status",
-            "runtime_health",
-            "register_shutdown_hook",
-        }
-    )
+    # Shared execution and governance surfaces
+    execution: Any
+    dispatcher: Any
+    policy: Any
+    events: Any
 
-    def __init__(self, owner: Any) -> None:
-        object.__setattr__(self, "_owner", owner)
+    # Store surface
+    store_messages: Any = None
+    store_mutations: Any = None
+    store_approvals: Any = None
+    store_input_requests: Any = None
 
-    @property
-    def owner(self) -> Any:
-        """Narrow owner handoff for capabilities that retain compatibility APIs."""
-        return self._owner
+    # Capability-specific ports
+    artifacts: Any = None
+    candidate_git_view: Any = None
+    failure_memory: Any = None
+    context_block_store: Any = None
+    pack_manager: Any = None
+    capability_health: Any = None
+    delegate_registry: Any = None
+    delegate_session_store: Any = None
+    external_delegate_manager: Any = None
+    external_effect_store: Any = None
+    fabric: Any = None
+    knowledge: Any = None
+    model_registry: Any = None
+    mcp_status: Any = None
+    runtime_health: Any = None
+    device_provider: Any = None
+    project_index_store: Any = None
+    project_index_coordinator: Any = None
+    run_watch_observer: Any = None
+    watch_registry: Any = None
+    workflow_store: Any = None
+    workflow_run_store: Any = None
+    synthesis: Any = None
+    scratch: Any = None
+    task_manager: Any = None
+    resource_finalizer: Any = None
+    runtime_state_root: str = ""
+    config: Any = None
+    secrets: Any = None
+    delegation: Any = None
+    research_store: Any = None
+    processes: Any = None
+    reality_gate: Any = None
+    computer: Any = None
+    browser: Any = None
+    computer_health: Any = None
+    browser_health: Any = None
 
-    def __setattr__(self, name: str, value: Any) -> None:
-        if name == "_owner":
-            object.__setattr__(self, name, value)
-            return
-        target = self._target(name)
-        if target is None:
-            raise AttributeError(f"core capability port is not allowed: {name}")
-        setattr(self._owner, target, value)
+    # Composition callbacks (injected from the service at construction)
+    _shutdown_registrar: Any = None
+    _forward_events_fn: Any = None
+    _require_events_fn: Any = None
+    _fusion_orchestrator_fn: Any = None
+    _cleanup_watches_fn: Any = None
+    _cleanup_affordances_fn: Any = None
+    _on_mutation_fn: Any = None
 
-    def __getattr__(self, name: str) -> Any:
-        target = self._target(name)
-        if target is None:
-            raise AttributeError(f"core capability port is not allowed: {name}")
-        return getattr(self._owner, target, None)
+    # Mutable wiring state written during registration
+    optional_capability_health: dict[str, Any] = field(default_factory=dict)
+    terminals: Any = None
+    debugger: Any = None
+    database: Any = None
+    watches: Any = None
+    checkpoints: Any = None
 
-    @classmethod
-    def _target(cls, name: str) -> str | None:
-        if name in cls._RESOURCE_NAMES:
-            return name
-        candidate = f"_{name}"
-        return candidate if candidate in cls._RESOURCE_NAMES else None
+    def register_shutdown_hook(self, name: str, hook: Any) -> None:
+        """Delegate shutdown-hook registration to the service."""
+        if self._shutdown_registrar is not None:
+            self._shutdown_registrar(name, hook)
+
+    def forward_events(self, events: Any):
+        """Return the service's event-forwarding wrapper."""
+        return self._forward_events_fn(events) if self._forward_events_fn else events
+
+    def require_events(self):
+        """Return the service's required-events accessor."""
+        return self._require_events_fn() if self._require_events_fn else None
+
+    def fusion_orchestrator(self):
+        """Return the service-composed Fusion orchestrator."""
+        return self._fusion_orchestrator_fn() if self._fusion_orchestrator_fn else None
+
+    def cleanup_task_watches(self, task, result=None):
+        return self._cleanup_watches_fn(task, result) if self._cleanup_watches_fn else None
+
+    def cleanup_task_affordances(self, task, result=None):
+        return self._cleanup_affordances_fn(task, result) if self._cleanup_affordances_fn else None
+
+    def on_mutation_completed(self, record):
+        return self._on_mutation_fn(record) if self._on_mutation_fn else None
 
 
-__all__ = ["CoreCapabilityPorts"]
+__all__ = ["CoreCapabilityComposition"]

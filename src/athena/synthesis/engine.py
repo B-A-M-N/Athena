@@ -34,9 +34,6 @@ from athena.execution.process_tree import (  # noqa: F401 (patch seams)
     sandbox_argv,
     spawn_owned,
 )
-from athena.protocol.capabilities import (
-    EffectClass,
-)
 from athena.protocol.failure import RecoveryDiagnostic
 from athena.schema import validate_schema
 from athena.protocol.resources import TaskResourceCloseResult
@@ -46,11 +43,8 @@ from athena.synthesis.models import (  # noqa: F401 — compatibility re-exports
     RegressionCase,
     SyntheticCapability,
 )
-from athena.synthesis.oracle_receipts import (
-    OracleOrigin,
-    issue_oracle_receipt,
-    matching_receipt,
-)
+from athena.synthesis.candidate_construction import build_generated_capability
+from athena.synthesis.oracle_recording import record_verified_oracle_receipt
 from athena.synthesis.child_runtime import ChildRuntime, _namespace_python_paths  # noqa: F401 (patch-seam re-export)
 from athena.synthesis.helpers import (  # noqa: F401 — compatibility re-exports
     _candidate_ready,
@@ -58,8 +52,13 @@ from athena.synthesis.helpers import (  # noqa: F401 — compatibility re-export
     _promotion_proof_error,
     _risk_tier,
     _schema_for_values,
-    _service_negative_cases,
     canonical_generated_identity,
+)
+# Negative-case derivation is owned by `synthesis.negative_cases`; this alias
+# keeps the historical `athena.synthesis.engine._service_negative_cases`
+# import path working for existing callers and tests.
+from athena.synthesis.negative_cases import (  # noqa: F401 (compatibility re-export)
+    service_negative_cases as _service_negative_cases,
 )
 from athena.synthesis.promotion import Promotion
 from athena.synthesis.validation import Validator
@@ -295,80 +294,14 @@ class SynthesisEngine:
         method reconciles it with the exact generated candidate and observed
         result; model-authored validation fields never reach this authority.
         """
-        record = certificate.to_record() if hasattr(certificate, "to_record") else dict(certificate)
-        valid = certificate.valid() if hasattr(certificate, "valid") else False
-        if not valid or record.get("passed") is not True:
-            raise ValueError("oracle receipt requires a valid passing verification certificate")
-        expected = {
-            "capability_family": cap.family_id,
-            "capability_revision": cap.revision,
-            "code_hash": self._code_hash_after_static_validation(cap.code),
-            "input_schema_hash": hashlib.sha256(
-                json.dumps(
-                    dict(cap.input_schema),
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode()
-            ).hexdigest(),
-            "result_digest": hashlib.sha256(
-                json.dumps(
-                    result,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                    ensure_ascii=False,
-                    default=str,
-                ).encode()
-            ).hexdigest(),
-        }
-        if any(record.get(key) != value for key, value in expected.items()):
-            raise ValueError("verification certificate is not bound to this oracle result")
-        origin = OracleOrigin(str(record.get("source_origin") or ""))
-        if origin is OracleOrigin.OPERATOR_ASSERTION:
-            raise ValueError("operator assertions require the operator evidence path")
-        source_id = str(record.get("source_id") or "")
-        source_revision = str(record.get("source_revision") or "")
-        receipt = issue_oracle_receipt(
+        record_verified_oracle_receipt(
+            self,
             cap,
             case,
-            origin=origin,
-            source_id=source_id,
-            source_revision=source_revision,
-            result=result,
-            expected_implementation_hash=expected["code_hash"],
+            result,
+            certificate,
+            code_hash=self._code_hash_after_static_validation(cap.code),
         )
-        if receipt not in cap.oracle_receipts:
-            cap.oracle_receipts = (*cap.oracle_receipts, receipt)
-        cases = list(cap.validation_cases or [])
-        details = list(cap.validation.get("details") or ())
-        verified_cases = 0
-        for index, detail in enumerate(details):
-            if (
-                index >= len(cases)
-                or not isinstance(detail, dict)
-                or detail.get("passed") is not True
-            ):
-                continue
-            if matching_receipt(cap, cases[index], detail.get("value"), receipt):
-                detail["semantic_verification"] = True
-                detail["verification_category"] = "behavioral_oracle"
-                detail["verification_source"] = receipt.origin.value
-                detail["oracle_receipt_id"] = receipt.receipt_id
-                verified_cases += 1
-        if verified_cases:
-            semantic = dict(cap.validation.get("semantic_verification") or {})
-            semantic.update(
-                {
-                    "verified_cases": verified_cases,
-                    "unverified_cases": max(len(details) - verified_cases, 0),
-                    "promotion_required": True,
-                    "status": "verified",
-                    "authority": "service_issued_receipt",
-                }
-            )
-            cap.validation["semantic_verification"] = semantic
-            cap.validation["details"] = details
-            cap.validation["oracle_receipts"] = [item.to_record() for item in cap.oracle_receipts]
-            cap.lifecycle_state = "VALIDATED" if cap.validation.get("all_passed") else "REJECTED"
 
     def _code_hash_after_static_validation(self, code: str) -> str:
         result = self._source_validator.validate(code, tier="task")
@@ -516,45 +449,30 @@ class SynthesisEngine:
         ``validation_cases`` are [{"args": {...}, "expect_output_contains": ...}]
         executed in a subprocess sandbox before the capability becomes callable.
         """
-        if runtime not in {"python", "python_persistent"}:
-            raise ValueError(f"unsupported generated runtime: {runtime}")
-        cap = SyntheticCapability(
-            id=capability_id or f"synth_{name}",
+        return build_generated_capability(
+            capability_id=capability_id,
             name=name,
             description=description,
             code=code,
-            input_schema=(
-                input_schema if input_schema is not None else {"type": "object", "properties": {}}
-            ),
-            output_schema=output_schema,
-            effects=frozenset(effects or {EffectClass.READ_LOCAL}),
-            task_id=task_id,
-            provenance=provenance or {},
-            validation={},
             runtime=runtime,
-            validation_cases=[dict(case) for case in validation_cases or []],
+            input_schema=input_schema,
+            output_schema=output_schema,
+            effects=effects,
+            task_id=task_id,
+            provenance=provenance,
+            validation_cases=validation_cases,
             required_dependencies=required_dependencies,
-            required_capabilities=tuple(sorted(set(required_capabilities))),
-            evidence_dependencies=tuple(evidence_dependencies),
-            family_id=family_id or str((provenance or {}).get("family_id") or f"generated:{name}"),
+            required_capabilities=required_capabilities,
+            evidence_dependencies=evidence_dependencies,
+            family_id=family_id,
             revision=revision,
             parent_revision=parent_revision,
             active_revision=active_revision,
-            supersedes=tuple(str(item) for item in supersedes),
+            supersedes=supersedes,
             superseded_by=superseded_by,
-            effective_effects=_GENERATED_EFFECTIVE_AUTHORITY,
-            id_generated=capability_id is None,
-            representative_inputs=[dict(item) for item in (representative_inputs or [])[:32]],
-            predecessor_snapshot=(
-                dict(predecessor_snapshot) if predecessor_snapshot is not None else None
-            ),
+            representative_inputs=representative_inputs,
+            predecessor_snapshot=predecessor_snapshot,
         )
-        if capability_id is None:
-            cap.id = (
-                "synth_"
-                + hashlib.sha256(canonical_generated_identity(cap).encode()).hexdigest()[:20]
-            )
-        return cap
 
     async def validate(
         self,
@@ -604,40 +522,6 @@ class SynthesisEngine:
             total=total,
         )
 
-    @staticmethod
-    def _dependency_paths(
-        requirements: Sequence[DependencyRequirement],
-        workspace_root: str | None,
-        *,
-        expected_fingerprint: str | None,
-    ) -> tuple[str, ...]:
-        if not requirements:
-            return ()
-        if not workspace_root:
-            raise ValueError("generated capability dependencies require a workspace context")
-        from athena.execution.dependencies import resolve_dependency_environment
-
-        environment = resolve_dependency_environment(
-            workspace_root,
-            requirements,
-            expected_fingerprint=expected_fingerprint,
-        )
-        return environment.python_path
-
-    @staticmethod
-    def _dependency_metadata(
-        requirements: Sequence[DependencyRequirement],
-        workspace_root: str | None,
-    ) -> dict:
-        if not requirements:
-            return {}
-        if not workspace_root:
-            raise ValueError("generated capability dependencies require a workspace context")
-        from athena.execution.dependencies import resolve_dependency_environment
-
-        environment = resolve_dependency_environment(workspace_root, requirements)
-        return environment.to_metadata()
-
     # ------------------------------------------------------------------
     # Registration into the live registry (ephemeral, task-scoped)
     # ------------------------------------------------------------------
@@ -649,10 +533,7 @@ class SynthesisEngine:
         candidate_sink=None,
     ):
         """Build the canonical executor closure for one validated record."""
-        child = _child_code(
-            repr(cap.code),
-            persistent=cap.runtime == "python_persistent",
-        )
+        child = _child_code(repr(cap.code), persistent=cap.runtime == "python_persistent")
         runtime_effects = self._runtime_effective_effects(cap)
         return GeneratedExecutor(
             self,

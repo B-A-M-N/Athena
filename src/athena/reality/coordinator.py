@@ -21,6 +21,8 @@ from dataclasses import replace
 from typing import Any, Protocol
 
 from athena.concurrency.autonomy import resolve_autonomy_value
+from athena.reality.completion_result import RealityCompletionResult
+from athena.reality.speculative_completion import prepare_speculative_completion
 from athena.protocol.events import EV, make_event
 from athena.protocol.reality import ExecutionDisposition
 from athena.protocol.termination import TerminationDecision
@@ -32,10 +34,6 @@ from athena.protocol.tasks import (
     WorkspaceSpec,
 )
 from athena.reality.candidate_verification import CandidateVerificationService
-from athena.strategy import (
-    MUTATION,
-    resolve_turn_intent,
-)
 from athena.reality.completion import CompletionJournal
 from athena.verification import VerificationPlanner
 
@@ -48,34 +46,6 @@ __all__ = [
 ]
 
 _logger = logging.getLogger("athena.reality.coordinator")
-
-
-class RealityCompletionResult:
-    """Outcome of preparing a speculative task for finalization.
-
-    ``decision`` is the (possibly modified) termination decision the kernel
-    should finalize with.  ``committed`` is True when a candidate branch was
-    promoted to the real workspace during preparation.
-    """
-
-    def __init__(
-        self,
-        *,
-        decision: TerminationDecision,
-        committed: bool = False,
-        branch_id: str | None = None,
-        certificate: dict | None = None,
-        error: str | None = None,
-    ) -> None:
-        self.decision = decision
-        self.committed = committed
-        self.branch_id = branch_id
-        self.certificate = certificate
-        self.error = error
-
-    @property
-    def status(self) -> TaskStatus | None:
-        return self.decision.status
 
 
 class CandidateVerifier(Protocol):
@@ -147,9 +117,14 @@ class RealityCoordinator:
         self._planner = self._candidate_verification.planner
         self._event_sink = event_sink
         state_root = getattr(shadow_engine, "_state_root", None)
-        self._completion = completion_journal or CompletionJournal(
-            state_root or "/tmp/athena-reality"
-        )
+        if completion_journal is not None:
+            self._completion = completion_journal
+        elif state_root:
+            self._completion = CompletionJournal(state_root)
+        else:
+            raise ValueError(
+                "reality completion journaling requires a state root"
+            )
 
     @property
     def _plans(self) -> dict[str, dict[str, Any]]:
@@ -200,244 +175,7 @@ class RealityCoordinator:
         branch: Any,
     ) -> RealityCompletionResult:
         """Verify and promote one durable task-local candidate."""
-
-        changed_resources: tuple[str, ...] = ()
-        impact: dict[str, Any] = {}
-        try:
-            diff = getattr(self._shadow, "_diff_trees_async", None)
-            changes = await diff(branch) if callable(diff) else {}
-            changed_resources = tuple(
-                sorted(
-                    set(changes.get("modified", ()))
-                    | set(changes.get("added", ()))
-                    | set(changes.get("deleted", ()))
-                )
-            )
-            impact = await self._candidate_verification.impact_for(
-                branch.base_workspace.root, changed_resources
-            )
-        except (OSError, RuntimeError, TypeError, ValueError, AttributeError) as exc:
-            _logger.warning("candidate impact analysis failed: %s", exc)
-
-        # A mutation objective must have an actual candidate diff. Passing
-        # tests on an unchanged clone are not proof that requested work was
-        # performed; admitting that state would let a malformed write batch
-        # produce a false COMPLETE and an empty commit.
-        if resolve_turn_intent(task.objective).kind == MUTATION and not changed_resources:
-            await self._gate.deactivate_branch(task.id)
-            await self._discard_branch(
-                branch,
-                reason="mutation objective produced no candidate changes",
-            )
-            return RealityCompletionResult(
-                decision=TerminationDecision(
-                    terminal=True,
-                    status=TaskStatus.PARTIAL,
-                    reason="mutation objective produced no candidate changes",
-                    unresolved=("mutation_changes",),
-                ),
-                branch_id=branch.id,
-            )
-
-        criteria = await self._criteria_for(
-            task,
-            workspace=branch.shadow_workspace,
-            changed_resources=changed_resources,
-            impact=impact,
-            profile_workspace=branch.base_workspace,
-        )
-
-        # Detach the branch from the gate's routing map up front.  This lets
-        # verification dispatch directly against the shadow workspace (DIRECT)
-        # without the gate rejecting the workspace mismatch, and ensures the
-        # subsequent commit routes to the real base workspace.
-        await self._gate.deactivate_branch(task.id)
-
-        # The policy profile is part of the environment proof. Bind it before
-        # recording verification so the certificate and the later commit use
-        # exactly the same policy identity.
-        if branch.policy_profile is None and task.metadata:
-            branch.policy_profile = resolve_autonomy_value(task.metadata.get("autonomy"))
-
-        await self._emit(
-            EV["VERIFICATION_STARTED"],
-            {
-                "branch_id": branch.id,
-                "criteria": [criterion.id for criterion in criteria],
-                "workspace": branch.shadow_workspace.root,
-            },
-            task,
-        )
-
-        results = await self._verify_or_fail(task, criteria, branch.shadow_workspace)
-        for index, result in enumerate(results, start=1):
-            await self._emit(
-                EV["VERIFICATION_CHECK_COMPLETED"],
-                {
-                    "branch_id": branch.id,
-                    "criterion": result.get("id"),
-                    "status": "passed" if result.get("passed") else "failed",
-                    "passed": bool(result.get("passed")),
-                },
-                task,
-            )
-            await self._emit(
-                EV["CAPABILITY_PROGRESS"],
-                {
-                    "capability_id": "verification",
-                    "value": index,
-                    "total": len(results),
-                    "unit": "checks",
-                    "determinate": True,
-                    "message": f"verification checks {index}/{len(results)}",
-                },
-                task,
-            )
-        await self._emit(
-            EV["VERIFICATION_COMPLETED"],
-            {
-                "branch_id": branch.id,
-                "status": "passed" if all(item.get("passed") for item in results) else "failed",
-                "passed": all(item.get("passed") for item in results),
-            },
-            task,
-        )
-        await self._shadow.record_verification(
-            branch,
-            results,
-            verification_plan=self._candidate_verification.plan_for(task.id),
-            proof_authority=(task.metadata or {}).get("_athena_gate_bundle"),
-        )
-
-        # Reliability telemetry (review item 31).
-        await self._candidate_verification.record_reliability(
-            task.id,
-            event_sink=self._event_sink,
-            phase="candidate_verification",
-            branch_id=branch.id,
-            criteria_count=len(criteria),
-            passed_count=sum(1 for r in results if r.get("passed")),
-            failed_count=sum(1 for r in results if not r.get("passed")),
-            required_strength=(
-                (self._candidate_verification.plan_for(task.id) or {}).get("required_strength")
-                or "standard"
-            ),
-            work_class=(task.metadata or {}).get("_athena_work_class"),
-        )
-
-        if branch.status == "VERIFIED":
-            self._mark_runtime_late_escalation(task.id)
-
-        if branch.status != "VERIFIED":
-            # Known unsupported resource types are rejected before commit and
-            # remain retained for an explicit future implementation/discard.
-            if not branch.unsupported_resources:
-                await self._discard_branch(
-                    branch, reason="candidate did not satisfy acceptance criteria"
-                )
-            return RealityCompletionResult(
-                decision=TerminationDecision(
-                    terminal=True,
-                    status=TaskStatus.PARTIAL,
-                    reason=branch.error or "candidate cannot be represented safely",
-                ),
-                branch_id=branch.id,
-            )
-
-        unresolved: list[str] = [str(r["id"]) for r in results if not r.get("passed")]
-        if unresolved:
-            await self._discard_branch(
-                branch, reason="candidate did not satisfy acceptance criteria"
-            )
-            return RealityCompletionResult(
-                decision=TerminationDecision(
-                    terminal=True,
-                    status=TaskStatus.PARTIAL,
-                    reason="acceptance criteria not satisfied against candidate",
-                    unresolved=tuple(unresolved),
-                ),
-                branch_id=branch.id,
-            )
-
-        if bool((task.metadata or {}).get("_athena_review_before_commit")):
-            # Verification is complete, but self-hosted work has an explicit
-            # human gate. Reattach the verified branch so Git/execute and the
-            # restart path continue to resolve the candidate workspace.
-            activate = getattr(self._gate, "activate_branch", None)
-            if callable(activate):
-                activate(branch)
-            certificate = branch.verification_certificate
-            await self._emit(
-                EV["CANDIDATE_READY_FOR_REVIEW"],
-                {
-                    "branch_id": branch.id,
-                    "base_fingerprint": certificate.get("base_fingerprint"),
-                    "candidate_fingerprint": certificate.get("candidate_fingerprint"),
-                    "certificate_hash": certificate.get("certificate_hash"),
-                    "changed_resources": list(certificate.get("changed_resources") or []),
-                },
-                task,
-            )
-            return RealityCompletionResult(
-                decision=decision,
-                branch_id=branch.id,
-                certificate=certificate.to_record()
-                if hasattr(certificate, "to_record")
-                else dict(certificate),
-            )
-
-        self._completion.begin_verified(
-            task_id=task.id,
-            branch_id=branch.id,
-            decision=decision,
-            certificate=branch.verification_certificate,
-        )
-
-        commit = await self._shadow.commit(branch, defer_cleanup=True)
-        if commit.get("status") == "committed":
-            self._completion.mark_commit_proven(
-                task.id,
-                final_fingerprint=commit.get("final_fingerprint"),
-            )
-            return RealityCompletionResult(
-                decision=decision,
-                committed=True,
-                branch_id=branch.id,
-                certificate=branch.verification_certificate or None,
-            )
-
-        error = commit.get("error") or "candidate commit failed"
-        status = {
-            "CONFLICT": TaskStatus.RECOVERY_REQUIRED,
-            "RECOVERY_REQUIRED": TaskStatus.RECOVERY_REQUIRED,
-            "STALE_CERTIFICATE": TaskStatus.RECOVERY_REQUIRED,
-            "FAILED": TaskStatus.PARTIAL,
-        }.get(str(commit.get("status")), TaskStatus.PARTIAL)
-        if status is TaskStatus.PARTIAL:
-            # No real mutation is in flight for an ordinary failed commit and
-            # the shadow cleanup has already completed.  Close the journal so
-            # restart recovery does not treat a safely aborted candidate as a
-            # proven completion.
-            self._completion.mark_aborted(task.id, reason=error)
-        else:
-            self._completion.mark_recovery_required(
-                task.id,
-                error=error,
-                unresolved=tuple(
-                    str(item.get("resource"))
-                    for item in commit.get("conflicts", ())
-                    if isinstance(item, dict) and item.get("resource")
-                ),
-            )
-        return RealityCompletionResult(
-            decision=TerminationDecision(
-                terminal=True,
-                status=status,
-                reason=error,
-            ),
-            branch_id=branch.id,
-            error=error,
-        )
+        return await prepare_speculative_completion(self, task, decision, branch)
 
     async def _prepare_transactional_completion(
         self,
@@ -466,7 +204,7 @@ class RealityCoordinator:
         workspace = task.workspace
         verified_owned_fingerprint: str | None = None
         if workspace is not None and criteria:
-            checkpoints = getattr(self._gate, "_checkpoints", None)
+            checkpoints = self._gate.checkpoints
             owned_fingerprint = getattr(self._gate, "transaction_fingerprint", None)
             owned = owned_fingerprint(task.id) if callable(owned_fingerprint) else None
             if checkpoints is None or not owned:
@@ -588,7 +326,7 @@ class RealityCoordinator:
                 task,
                 "transaction verification completed without an exact owned fingerprint",
             )
-        checkpoints = getattr(self._gate, "_checkpoints", None)
+        checkpoints = self._gate.checkpoints
         if checkpoints is None:
             return await self._transaction_recovery_result(
                 task, "transaction checkpoint backend disappeared during verification"
@@ -723,10 +461,7 @@ class RealityCoordinator:
                     if callable(marker):
                         marker(task_id, error=error)
                 if branch is not None:
-                    branch.status = "RECOVERY_REQUIRED"
-                    branch.commit_state = "RECOVERY_REQUIRED"
-                    branch.error = error
-                    self._shadow._persist_branches()
+                    self._shadow.mark_recovery_required(branch, error=error)
                 continue
             if status != TaskStatus.COMPLETE.value:
                 await task_manager.finalize(
@@ -769,7 +504,7 @@ class RealityCoordinator:
         # the journal record rather than comparing unlike representations.
         actual_branch_id = getattr(branch, "id", "") if branch is not None else branch_id
         if actual_branch_id.startswith("transaction:"):
-            checkpoint_manager = getattr(self._gate, "_checkpoints", None)
+            checkpoint_manager = self._gate.checkpoints
             fingerprint = getattr(checkpoint_manager, "fingerprint", None)
             if fingerprint is not None:
                 try:
@@ -841,9 +576,8 @@ class RealityCoordinator:
         pretending the original route had been speculative.
         """
         dispatcher = getattr(self._gate, "dispatcher", None)
-        escalations = getattr(dispatcher, "_late_complexity_escalations", None)
-        if isinstance(escalations, set):
-            escalations.add(task_id)
+        if dispatcher is not None and hasattr(dispatcher, "mark_late_complexity_escalation"):
+            dispatcher.mark_late_complexity_escalation(task_id)
 
     async def _discard_branch(self, branch: Any, *, reason: str) -> None:
         try:
@@ -870,12 +604,9 @@ class RealityCoordinator:
             # fail-closed and are discarded below.
             if terminal_status is TaskStatus.RECOVERY_REQUIRED:
                 try:
-                    from athena.shadow.engine import BranchStatus
-
-                    branch.status = BranchStatus.RECOVERY_REQUIRED
-                    branch.commit_state = "RECOVERY_REQUIRED"
-                    branch.error = f"task {task_id} requires candidate recovery"
-                    self._shadow._persist_branches()
+                    self._shadow.mark_recovery_required(
+                        branch, error=f"task {task_id} requires candidate recovery"
+                    )
                     await self._gate.deactivate_branch(task_id)
                 except Exception as exc:  # noqa: BLE001
                     _logger.warning("retain recovery branch %s failed: %s", branch.id, exc)

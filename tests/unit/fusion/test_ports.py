@@ -25,14 +25,13 @@ class _Gate:
         return None
 
 
-def test_typed_ports_are_stored_and_service_is_not_required():
-    shadow = SimpleNamespace(_state_root="")
+def test_typed_ports_are_stored_and_service_is_not_required(tmp_path):
+    shadow = SimpleNamespace(_state_root=str(tmp_path))
     checkpoints = SimpleNamespace()
     task_store = SimpleNamespace()
     verifier = _Verifier()
     gate = _Gate()
-    orchestrator = FusionOrchestrator(
-        typed_ports=FusionPorts(
+    orchestrator = FusionOrchestrator(FusionPorts(
             shadow=shadow,
             checkpoints=checkpoints,
             task_store=task_store,
@@ -72,8 +71,7 @@ def test_typed_ports_supply_semantic_snapshot_resources(tmp_path):
     shadow = SimpleNamespace(_state_root=str(tmp_path), list_branches=lambda: ())
     task_store = SimpleNamespace()
     event_store = SimpleNamespace()
-    orchestrator = FusionOrchestrator(
-        typed_ports=FusionPorts(
+    orchestrator = FusionOrchestrator(FusionPorts(
             shadow=shadow,
             checkpoints=SimpleNamespace(),
             task_store=task_store,

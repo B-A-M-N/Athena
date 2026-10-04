@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from athena.protocol.errors import ConfigurationError
 from athena.protocol.tasks import AutonomyLevel
 from athena.protocol.hermes import HermesSupervisionMode
 from athena.protocol.policy import DEFAULT_PRINCIPAL_ID
@@ -301,6 +302,10 @@ class AthenaConfig:
     # semantic index or query is requested.
     memory_embedding_model: str = DEFAULT_FASTEMBED_MODEL
     memory_embedding_cache_dir: str | None = None
+    # Explicit semantic-memory outage policy. ``none`` keeps memory absent;
+    # ``relevance`` permits one bounded lexical fallback. Silent behavior
+    # changes are forbidden because memory can influence model context.
+    memory_retrieval_fallback: str = "none"
     # ``max_parallel_tasks`` is the canonical concurrency setting.  The
     # legacy constructor/key remains accepted so old configs migrate without
     # silently changing their limit.
@@ -439,6 +444,11 @@ class AthenaConfig:
         if self.memory_embedding_cache_dir is not None:
             cache_dir = str(self.memory_embedding_cache_dir).strip()
             self.memory_embedding_cache_dir = cache_dir or None
+        self.memory_retrieval_fallback = (
+            str(self.memory_retrieval_fallback or "none").strip().lower()
+        )
+        if self.memory_retrieval_fallback not in {"none", "relevance"}:
+            raise ConfigurationError("memory_retrieval_fallback must be none or relevance")
         endpoints = tuple(
             str(value).strip() for value in self.research_discovery_endpoints if str(value).strip()
         )
@@ -695,6 +705,8 @@ def config_to_dict(config: AthenaConfig) -> dict[str, Any]:
         d["memory_embedding_model"] = config.memory_embedding_model
     if config.memory_embedding_cache_dir is not None:
         d["memory_embedding_cache_dir"] = config.memory_embedding_cache_dir
+    if config.memory_retrieval_fallback != "none":
+        d["memory_retrieval_fallback"] = config.memory_retrieval_fallback
     if config.max_parallel_tasks != 4:
         d["max_parallel_tasks"] = config.max_parallel_tasks
     if config.parked_slot_wait_s != 300.0:
@@ -972,6 +984,7 @@ def config_from_dict(data: dict[str, Any]) -> AthenaConfig:
             if data.get("memory_embedding_cache_dir")
             else None
         ),
+        memory_retrieval_fallback=data.get("memory_retrieval_fallback", "none"),
         max_parallel_tasks=int(data.get("max_parallel_tasks", data.get("worker_max_parallel", 4))),
         parked_slot_wait_s=float(data.get("parked_slot_wait_s", 300.0)),
         parked_resource_retention_mode=str(data.get("parked_resource_retention_mode", "release")),

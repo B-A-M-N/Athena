@@ -88,7 +88,7 @@ async def test_failed_shadow_commit_compensates_completed_mutations(tmp_path):
     service = _Service()
     service.undone = []
     engine = ShadowEngine(state_root=str(tmp_path))
-    engine.bind_service(service)
+    engine.bind_approval_ports(service)
     successful = CapabilityResult(
         "call-a",
         "fs",
@@ -109,7 +109,7 @@ async def test_failed_shadow_commit_compensates_completed_mutations(tmp_path):
 
 
 async def test_fusion_branch_controls_are_task_owned():
-    capability = FusionCapability(_Service())
+    capability = FusionCapability(_Service().fusion_orchestrator())
 
     own = await capability.invoke(_request("task-a", "status", branch_id="branch-a"))
     foreign = await capability.invoke(_request("task-b", "status", branch_id="branch-a"))
@@ -120,7 +120,7 @@ async def test_fusion_branch_controls_are_task_owned():
 
 
 async def test_fusion_compare_routes_bounded_candidates():
-    capability = FusionCapability(_Service())
+    capability = FusionCapability(_Service().fusion_orchestrator())
     result = await capability.invoke(
         _request(
             "task-a",
@@ -138,7 +138,7 @@ async def test_fusion_compare_routes_bounded_candidates():
 
 
 async def test_fusion_inspects_semantic_checkpoint_through_capability():
-    capability = FusionCapability(_Service())
+    capability = FusionCapability(_Service().fusion_orchestrator())
     result = await capability.invoke(
         _request(
             "task-a",
@@ -152,7 +152,7 @@ async def test_fusion_inspects_semantic_checkpoint_through_capability():
 
 
 async def test_fusion_releases_only_task_owned_checkpoint():
-    capability = FusionCapability(_Service())
+    capability = FusionCapability(_Service().fusion_orchestrator())
 
     own = await capability.invoke(
         _request(
@@ -243,3 +243,30 @@ async def test_model_valid_fusion_schema_covers_every_advertised_operation():
                     matched = True
                     break
         assert matched, f"operation {operation!r} does not satisfy any oneOf branch"
+
+
+async def test_fusion_capability_uses_port_not_service():
+    """Audit item 4: FusionCapability accepts a FusionOperationsPort, not AthenaService."""
+
+    class _FusionPort:
+        def __init__(self):
+            self.shadow = _Shadow()
+
+        async def compare(self, **kwargs):
+            return {"status": "COMPLETED", "candidate_count": len(kwargs["proposals"])}
+
+        async def fork_from_event(self, **kwargs):
+            raise AssertionError("not called in this test")
+
+        async def capture_checkpoint(self, **kwargs):
+            raise AssertionError("not called in this test")
+
+        async def select_candidate(self, **kwargs):
+            raise AssertionError("not called in this test")
+
+    capability = FusionCapability(_FusionPort())
+    result = await capability.invoke(
+        _request("task-a", "compare", proposals=[[{"capability_id": "fs"}], [{"capability_id": "fs"}]])
+    )
+    assert result.status is CapabilityResultStatus.OK
+    assert '"candidate_count": 2' in result.output

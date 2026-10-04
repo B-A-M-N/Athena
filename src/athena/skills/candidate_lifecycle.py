@@ -8,7 +8,8 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Mapping
 
 from athena.protocol.messages import TrustClass, utcnow
-from athena.skills.models import Skill, SkillCandidate
+from athena.skills.candidate_model import SkillCandidate
+from athena.skills.models import Skill
 from athena.state.database import Database
 
 logger = logging.getLogger(__name__)

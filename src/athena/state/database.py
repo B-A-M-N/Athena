@@ -72,6 +72,9 @@ class _AsyncSQLiteConnection:
     loop while preserving one-connection transaction affinity.
     """
 
+    #: Maximum queued SQLite operations before backpressure applies.
+    MAX_PENDING = 128
+
     def __init__(
         self,
         path: str,
@@ -81,6 +84,7 @@ class _AsyncSQLiteConnection:
     ) -> None:
         self._path = path
         self._on_close = on_close
+        self._pending_slots: asyncio.Semaphore | None = None
         self._connection: sqlite3.Connection | None = None
         self._queue: queue.Queue[tuple[Callable[[], Any], asyncio.Future[Any]] | None] = (
             queue.Queue()
@@ -108,6 +112,7 @@ class _AsyncSQLiteConnection:
         if self._started:
             return
         self._started = True
+        self._pending_slots = asyncio.Semaphore(self.MAX_PENDING)
         await self._call(self._open)
 
     def _open(self) -> None:
@@ -142,7 +147,15 @@ class _AsyncSQLiteConnection:
                 return
 
         future.add_done_callback(observe_late_exception)
-        self._queue.put((operation, future))
+        if self._pending_slots is not None:
+            await self._pending_slots.acquire()
+
+        def release_slot(_: asyncio.Future[Any]) -> None:
+            if self._pending_slots is not None:
+                self._pending_slots.release()
+
+        future.add_done_callback(release_slot)
+        self._queue.put_nowait((operation, future))
         # ``call_soon_threadsafe`` completes the loop-owned Future. The pipe
         # is a second wakeup path because embedded/sandboxed event loops may
         # deny writes to asyncio's private socketpair.
@@ -341,6 +354,8 @@ class Database:
         self._migration_fault_injector = migration_fault_injector
         self._startup_fault_injector = startup_fault_injector
         self._conn: _AsyncSQLiteConnection | None = None
+        self._read_pool: list[_AsyncSQLiteConnection] = []
+        self._read_pool_index: int = 0
         self._closed = False
         self._poisoned = False
         self._migrated = False
@@ -386,6 +401,18 @@ class Database:
                         raise DatabaseRecoveryRequired(
                             f"SQLite WAL mode could not be established for {self._path}"
                         )
+                    # WAL read pool: separate query-only readers for ordinary
+                    # fetches outside a transaction. :memory: is excluded
+                    # because independent in-memory connections are separate
+                    # databases.
+                    for _ in range(2):
+                        reader = _AsyncSQLiteConnection(
+                            self._path,
+                            poll_fallback=self._sqlite_poll_fallback,
+                        )
+                        await reader.start()
+                        await reader.execute("PRAGMA query_only=ON")
+                        self._read_pool.append(reader)
                 startup_phase = "foreign_keys"
                 self._inject_startup_fault("foreign_keys")
                 await self._conn.execute("PRAGMA foreign_keys=ON")
@@ -743,9 +770,32 @@ class Database:
             if acquired:
                 self._release()
 
+    def _reader(self) -> _AsyncSQLiteConnection | None:
+        """Return the next pooled query-only reader (round-robin), if available."""
+        if not self._read_pool:
+            return None
+        reader = self._read_pool[self._read_pool_index % len(self._read_pool)]
+        self._read_pool_index += 1
+        return reader
+
     async def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> dict | None:
         await self._ensure_ready()
         assert self._conn is not None
+        # Transaction-owner reads stay on the writer connection.
+        if self._txn_owner is None:
+            reader = self._reader()
+            if reader is not None:
+                try:
+                    cur = await reader.execute(sql, params)
+                    try:
+                        row = await cur.fetchone()
+                        if row is None:
+                            return None
+                        return {key: row[key] for key in row.keys()}
+                    finally:
+                        await cur.close()
+                except (sqlite3.Error, RuntimeError):
+                    pass  # fall back to the canonical writer path
         if await self._acquire():
             try:
                 return await self._fetch_one_locked(sql, params)
@@ -756,6 +806,18 @@ class Database:
     async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[dict]:
         await self._ensure_ready()
         assert self._conn is not None
+        if self._txn_owner is None:
+            reader = self._reader()
+            if reader is not None:
+                try:
+                    cur = await reader.execute(sql, params)
+                    try:
+                        rows = await cur.fetchall()
+                        return [{key: r[key] for key in r.keys()} for r in rows]
+                    finally:
+                        await cur.close()
+                except (sqlite3.Error, RuntimeError):
+                    pass  # fall back to the canonical writer path
         if await self._acquire():
             try:
                 return await self._fetch_all_locked(sql, params)

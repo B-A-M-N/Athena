@@ -24,3 +24,14 @@ This package coordinates speculative branches, claims, checkpoints, forks, and p
 - `semantic_snapshot.py` owns bounded descriptive checkpoint evidence; `CheckpointManager` remains the file/retention authority and `FusionOrchestrator` only delegates this projection.
 - `branch_synthesis.py` owns exact branch-bound generated-capability identity, workspace-fingerprint, environment, provenance, and admission checks; `FusionOrchestrator` only coordinates the operation and does not promote or commit.
 - `invariants.py` owns declarative invariant-probe construction and canonical shadow dispatch; the orchestrator decides when the resulting set is checked.
+
+- `reality_ports.py` declares the candidate-verification and reality-routing
+  port protocols; `ports.py` assembles the dependency bundle and re-exports them.
+- `comparison_evidence.py` normalizes experiment outcomes into candidate
+  records and classifies branches by certificate presence; a branch without a
+  certificate is failed, never trusted.
+- `experiment_planning.py` owns experiment-set validation (duplicate proposals
+  and hypotheses are refused) and diagnostic ranking order.
+- `candidate_selection.py` owns the integrity-gated act of selecting a stored
+  choice: branch exists, belongs to the task, is VERIFIED, and still carries
+  the certified fingerprint. Losers are discarded only after the winner passes.

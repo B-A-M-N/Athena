@@ -19,6 +19,7 @@ import tempfile
 from typing import Any
 
 from athena.protocol.ids import new_id
+from athena.causal.fork_prefix import clone_session_prefix
 from athena.protocol.tasks import WorkspaceSpec
 
 _logger = logging.getLogger(__name__)
@@ -235,96 +236,19 @@ class TaskForker:
         principal_id: str | None = None,
         project_id: str | None = None,
     ) -> str | None:
-        """Create a session containing only messages at the causal boundary.
-
-        Messages are append-only and are not keyed to event sequences. The
-        durable event timestamp is therefore the conservative join boundary:
-        a message created after the chosen event is never copied. The copied
-        message IDs and session metadata make the reconstruction auditable.
-        """
-        sessions = self._dependency("session_store") or (
-            self._service._sessions if self._service is not None else None
+        return await clone_session_prefix(
+            sessions=self._dependency("session_store")
+            or (self._service._sessions if self._service is not None else None),
+            messages=self._dependency("message_store")
+            or (self._service._store_messages if self._service is not None else None),
+            session_id=session_id,
+            boundary_timestamp=boundary_timestamp,
+            message_watermark=message_watermark,
+            parent_task_id=parent_task_id,
+            after_event_sequence=after_event_sequence,
+            principal_id=principal_id,
+            project_id=project_id,
         )
-        messages = self._dependency("message_store") or (
-            self._service._store_messages if self._service is not None else None
-        )
-        if session_id is None or sessions is None or messages is None:
-            return None
-
-        if hasattr(messages, "list_session_messages_through_ordinal"):
-            selected = await messages.list_session_messages_through_ordinal(
-                session_id, message_watermark
-            )
-        else:
-            count = await messages.count_session_messages(session_id)
-            source = await messages.list_session_messages(
-                session_id,
-                limit=max(count, 1),
-                offset=0,
-            )
-            selected = [
-                message
-                for message in source
-                if boundary_timestamp is None or message.created_at <= boundary_timestamp
-            ]
-        fork_session_id = new_id("session")
-        from dataclasses import replace
-
-        cloned = [
-            replace(
-                message,
-                id=new_id("msg"),
-                metadata={
-                    **dict(message.metadata or {}),
-                    "causal_fork_source_message": message.id,
-                    "causal_fork_source_session": session_id,
-                },
-            )
-            for message in selected
-        ]
-        # State owns this transaction: an exception or process crash cannot
-        # expose a session with a partially copied transcript.
-        if hasattr(sessions, "create_with_messages"):
-            await sessions.create_with_messages(
-                fork_session_id,
-                cloned,
-                parent_id=session_id,
-                principal_id=principal_id,
-                project_id=project_id,
-                metadata={
-                    "causal_fork_of_task": parent_task_id,
-                    "causal_fork_after_event": after_event_sequence,
-                    "causal_source_session": session_id,
-                    "causal_message_count": len(cloned),
-                    "causal_message_watermark": int(message_watermark),
-                },
-            )
-        else:
-            # Compatibility for older embedders: retain the old behavior only
-            # when the state port does not yet expose the atomic seam.
-            try:
-                await sessions.create(
-                    fork_session_id,
-                    parent_id=session_id,
-                    principal_id=principal_id,
-                    project_id=project_id,
-                    metadata={
-                        "causal_fork_of_task": parent_task_id,
-                        "causal_fork_after_event": after_event_sequence,
-                        "causal_source_session": session_id,
-                        "causal_message_count": len(cloned),
-                        "causal_message_watermark": int(message_watermark),
-                    },
-                )
-                for message in cloned:
-                    await messages.append_to_session(fork_session_id, message)
-            except Exception:
-                try:
-                    await sessions.delete_if_orphaned(fork_session_id)
-                except Exception:
-                    _logger.exception("failed to remove partial fork session %s", fork_session_id)
-                raise
-        return fork_session_id
 
     async def timeline(self, task_id: str) -> list[dict]:
         """Summarize a task's events so an operator can pick a fork point."""

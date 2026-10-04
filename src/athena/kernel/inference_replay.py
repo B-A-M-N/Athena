@@ -50,7 +50,7 @@ async def replay_cached_attempt(
     if cached_cost is None:
         state.cost_known = False
     state.cost += cached_cost or Decimal("0")
-    await broker._k._emit(
+    await broker._emit(
         "ModelResponseReplayed",
         {
             "provider": response.provider,

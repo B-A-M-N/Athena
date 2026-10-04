@@ -60,6 +60,8 @@ class VerificationSupport:
 
     def resolve_verification_environment(self, task: Any) -> VerificationEnvironment | None:
         """Validate persisted self-host proof authority against the current checkout."""
+        if isinstance(task, str):
+            return None  # Task ID without spec: no self-host metadata available.
         metadata = task.metadata or {}
         if not bool(metadata.get("_athena_self_host")):
             return None

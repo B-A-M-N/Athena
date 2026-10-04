@@ -2,46 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, TypedDict
 
-from athena.protocol.failure import FailureInfo
+from athena.protocol.failure import FailureInfo  # noqa: F401 (re-exported)
+from athena.presentation.failure_schema import (  # noqa: F401 (re-exported)
+    ProjectionFailure,
+    ProjectionFailurePayload,
+    failure_envelope,
+)
 
 # Keep this value aligned with the Rust read-only decoder in
 # ``native/src/main.rs``.  The bridge is a transport seam, not a second event
 # schema: unsupported versions must fail visibly at that seam.
 NATIVE_BRIDGE_SCHEMA_VERSION = 6
 LEGACY_NATIVE_BRIDGE_SCHEMA_VERSION = 2
-
-
-@dataclass(frozen=True)
-class ProjectionFailure:
-    """Structured failure envelope carried by a projection frame."""
-
-    reason: str = ""
-    stage: str = ""
-    kind: str = ""
-    code: str = ""
-    fatal: bool = False
-
-    def as_dict(self) -> ProjectionFailurePayload:
-        return {
-            "reason": self.reason,
-            "stage": self.stage,
-            "kind": self.kind,
-            "code": self.code,
-            "fatal": self.fatal,
-        }
-
-
-class ProjectionFailurePayload(TypedDict):
-    """JSON shape of the structured failure envelope in a bridge frame."""
-
-    reason: str
-    stage: str
-    kind: str
-    code: str
-    fatal: bool
 
 
 class ProjectionFrame(TypedDict, total=False):
@@ -86,37 +60,12 @@ class ProjectionFrame(TypedDict, total=False):
     navigation: dict[str, Any]
 
 
-def failure_envelope(
-    reason: object = "",
-    stage: object = "",
-    *,
-    kind: object = "",
-    code: object = "",
-    fatal: bool = False,
-) -> ProjectionFailure:
-    """Serialize explicit failure facts without classifying message text."""
-    info = FailureInfo(
-        message=str(reason or ""),
-        stage=str(stage or ""),
-        kind=str(kind or ""),
-        code=str(code or ""),
-        fatal=fatal,
-    )
-    return ProjectionFailure(
-        reason=info.message,
-        stage=info.stage,
-        kind=info.kind,
-        code=info.code,
-        fatal=info.fatal,
-    )
-
-
 __all__ = [
     "LEGACY_NATIVE_BRIDGE_SCHEMA_VERSION",
     "NATIVE_BRIDGE_SCHEMA_VERSION",
+    "FailureInfo",
+    "ProjectionFailure",
     "ProjectionFailurePayload",
     "ProjectionFrame",
-    "ProjectionFailure",
-    "FailureInfo",
     "failure_envelope",
 ]

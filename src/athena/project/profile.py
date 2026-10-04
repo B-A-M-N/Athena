@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from athena.project.markers import ENTRYPOINT_FILENAMES, PROFILE_FILES, SOURCE_EXTENSIONS
 
 _IGNORED_DIRS = {
     ".git",
@@ -28,45 +29,6 @@ _IGNORED_DIRS = {
     "dist",
     "build",
     ".tox",
-}
-_SOURCE_EXTENSIONS = {
-    ".py": "Python",
-    ".pyi": "Python",
-    ".js": "JavaScript",
-    ".jsx": "JavaScript",
-    ".ts": "TypeScript",
-    ".tsx": "TypeScript",
-    ".go": "Go",
-    ".rs": "Rust",
-    ".java": "Java",
-    ".kt": "Kotlin",
-    ".rb": "Ruby",
-    ".php": "PHP",
-    ".c": "C",
-    ".h": "C",
-    ".cpp": "C++",
-    ".cc": "C++",
-    ".cs": "C#",
-    ".swift": "Swift",
-    ".sh": "Shell",
-    ".ps1": "PowerShell",
-}
-_PROFILE_FILES = {
-    "pyproject.toml": ("Python", "pyproject"),
-    "setup.py": ("Python", "setuptools"),
-    "requirements.txt": ("Python", "pip"),
-    "package.json": ("JavaScript", "npm"),
-    "pnpm-lock.yaml": ("JavaScript", "pnpm"),
-    "yarn.lock": ("JavaScript", "yarn"),
-    "package-lock.json": ("JavaScript", "npm"),
-    "Cargo.toml": ("Rust", "cargo"),
-    "Cargo.lock": ("Rust", "cargo"),
-    "go.mod": ("Go", "go"),
-    "go.sum": ("Go", "go"),
-    "pom.xml": ("Java", "maven"),
-    "build.gradle": ("Java", "gradle"),
-    "Gemfile": ("Ruby", "bundler"),
-    "composer.json": ("PHP", "composer"),
 }
 _IMPORT_PATTERNS = (
     re.compile(r"\bfrom\s+([A-Za-z0-9_./-]+)\s+import\b"),
@@ -180,14 +142,14 @@ class ProjectInspector:
             else list(self._files(root_path))
         )
         languages = {
-            _SOURCE_EXTENSIONS[path.suffix.lower()]
+            SOURCE_EXTENSIONS[path.suffix.lower()]
             for path in files
-            if path.suffix.lower() in _SOURCE_EXTENSIONS
+            if path.suffix.lower() in SOURCE_EXTENSIONS
         }
         systems: set[str] = set()
         lockfiles: list[str] = []
         for path in files:
-            marker = _PROFILE_FILES.get(path.name)
+            marker = PROFILE_FILES.get(path.name)
             if marker:
                 languages.add(marker[0])
                 systems.add(marker[1])
@@ -207,17 +169,7 @@ class ProjectInspector:
         entrypoints = [
             relative
             for relative in relative_files
-            if Path(relative).name
-            in {
-                "main.py",
-                "__main__.py",
-                "main.go",
-                "main.rs",
-                "index.js",
-                "index.ts",
-                "app.py",
-                "manage.py",
-            }
+            if Path(relative).name in ENTRYPOINT_FILENAMES
         ][:100]
         dependency_free_runners = tuple(
             sorted(
@@ -281,7 +233,7 @@ class ProjectInspector:
         impacted: dict[str, dict[str, Any]] = {}
         for candidate in self._files(root_path):
             relative = self._relative(candidate, root_path)
-            if relative in changed or candidate.suffix.lower() not in _SOURCE_EXTENSIONS:
+            if relative in changed or candidate.suffix.lower() not in SOURCE_EXTENSIONS:
                 continue
             try:
                 if candidate.stat().st_size > self.max_file_bytes:

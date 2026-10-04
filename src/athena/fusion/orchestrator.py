@@ -36,12 +36,10 @@ durable and auditable through the canonical event log.
 from __future__ import annotations
 
 import logging
-import os
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from athena.causal.checkpoint import CheckpointManager
 from athena.fusion.comparison import ComparisonLifecycle
 from athena.fusion.semantic_snapshot import SemanticSnapshot
 from athena.fusion.branch_synthesis import BranchSynthesisMechanism
@@ -83,104 +81,40 @@ class FusionOrchestrator:
     it removes the runtime coupling between Fusion and the whole service.
     """
 
-    def __init__(
-        self,
-        service: Any = None,
-        *,
-        ports: dict[str, Any] | None = None,
-        typed_ports: FusionPorts | None = None,
-    ) -> None:
-        self.ports: FusionPorts | None = typed_ports
-        if typed_ports is not None:
-            self.service = None
-            self.shadow = typed_ports.shadow
-            self.checkpoints = typed_ports.checkpoints
-            self._store_tasks = typed_ports.task_store
-            self._store_events = typed_ports.event_store
-            self._store_runtime_sessions = typed_ports.runtime_session_store
-            self._context_block_store = typed_ports.context_block_store
-            self._fabric = typed_ports.fabric
-            self._workflow_store = typed_ports.workflow_store
-            self._synthesis = typed_ports.synthesis
-            self._dispatcher = typed_ports.dispatcher
-            self._verification_environment = typed_ports.verification_environment
-            self._verification_environment_resolver = typed_ports.verification_environment_resolver
-            self._budgets = typed_ports.budget_provider
-            self._world_state_store = typed_ports.world_state_store
-            self._default_workspace = typed_ports.default_workspace
-            self._world_state_factory = (
-                typed_ports.world_state_provider or typed_ports.world_state_factory
+    def __init__(self, ports: FusionPorts) -> None:
+        self.ports: FusionPorts = ports
+        self.service = None
+        self.shadow = ports.shadow
+        self.checkpoints = ports.checkpoints
+        self._store_tasks = ports.task_store
+        self._store_events = ports.event_store
+        self._store_runtime_sessions = ports.runtime_session_store
+        self._context_block_store = ports.context_block_store
+        self._fabric = ports.fabric
+        self._workflow_store = ports.workflow_store
+        self._synthesis = ports.synthesis
+        self._dispatcher = ports.dispatcher
+        self._verification_environment = ports.verification_environment
+        self._verification_environment_resolver = ports.verification_environment_resolver
+        self._budgets = ports.budget_provider
+        self._world_state_store = ports.world_state_store
+        self._default_workspace = ports.default_workspace
+        self._world_state_factory = (
+            ports.world_state_provider or ports.world_state_factory
+        )
+        self._synthesis_ref = ports.synthesis_ref
+        fork_ports = ports.fork
+        self.forker = TaskForker(ports=fork_ports, checkpoint_manager=self.checkpoints)
+        self._reality_coordinator = ports.reality_coordinator
+        self._reality_gate = ports.reality_gate
+        state_root = str(
+            getattr(ports, "state_root", None)
+            or getattr(self.shadow, "_state_root", "")
+        )
+        if not state_root:
+            raise ValueError(
+                "fusion selection persistence requires a state root"
             )
-            self._synthesis_ref = typed_ports.synthesis_ref
-            fork_ports = typed_ports.fork
-            self.forker = TaskForker(ports=fork_ports, checkpoint_manager=self.checkpoints)
-        elif ports is not None:
-            self.service = None
-            self.shadow = ports["shadow"]
-            self.checkpoints = ports["checkpoints"]
-            self.forker = TaskForker(
-                service=ports.get("service"), checkpoint_manager=self.checkpoints
-            )
-            self._store_tasks = ports.get("store_tasks")
-            self._default_workspace = ports.get("default_workspace")
-            self._world_state_factory = ports.get("world_state_factory")
-            self._synthesis = ports.get("synthesis")
-            self._synthesis_ref = ports.get("synthesis_ref")
-            self._dispatcher = ports.get("dispatcher")
-            self._verification_environment = ports.get("verification_environment")
-            self._verification_environment_resolver = ports.get("verification_environment_resolver")
-            self._budgets = ports.get("budget_provider")
-            self._world_state_store = ports.get("world_state_store")
-            self._fabric = ports.get("fabric")
-            self._workflow_store = ports.get("workflow_store")
-            self._store_events = ports.get("event_store")
-            self._store_runtime_sessions = ports.get("runtime_session_store")
-            self._context_block_store = ports.get("context_block_store")
-        else:
-            if service is None:
-                raise ValueError("FusionOrchestrator requires service or ports")
-            self.ports = None
-            self.service = service
-            self.shadow = service.shadow_engine()
-            state_root = getattr(service, "_runtime_state_root", None)
-            service_checkpoints = getattr(service, "_checkpoints", None)
-            if service_checkpoints is not None:
-                self.checkpoints = service_checkpoints
-            else:
-                self.checkpoints = CheckpointManager(
-                    root=(
-                        os.path.join(state_root, "checkpoints")
-                        if state_root
-                        else "/tmp/athena-checkpoints"
-                    )
-                )
-            self.forker = TaskForker(service=service, checkpoint_manager=self.checkpoints)
-            self._store_tasks = getattr(service, "_store_tasks", None)
-            self._default_workspace = getattr(service, "_default_workspace", None)
-            self._world_state_factory = None
-            self._synthesis = getattr(service, "_synthesis", None)
-            self._synthesis_ref = None
-            self._dispatcher = getattr(service, "_dispatcher", None)
-            self._verification_environment = getattr(service, "_verification_environment", None)
-            self._verification_environment_resolver = None
-            self._budgets = getattr(service, "_budgets", None)
-            self._world_state_store = getattr(service, "_world_state_store", None)
-            self._fabric = getattr(service, "_fabric", None)
-            self._workflow_store = getattr(service, "_workflow_store", None)
-            self._store_events = getattr(service, "_store_events", None)
-            self._store_runtime_sessions = getattr(service, "_store_runtime_sessions", None)
-            self._context_block_store = getattr(service, "_context_block_store", None)
-        if typed_ports is None and ports is None:
-            self._reality_coordinator = getattr(service, "_reality_coordinator", None)
-            self._reality_gate = getattr(service, "_reality_gate", None)
-        elif typed_ports is not None:
-            self._reality_coordinator = typed_ports.reality_coordinator
-            self._reality_gate = typed_ports.reality_gate
-        else:
-            port_map = ports or {}
-            self._reality_coordinator = port_map.get("reality_coordinator")
-            self._reality_gate = port_map.get("reality_gate")
-        state_root = str(getattr(self.shadow, "_state_root", "") or "/tmp/athena-fusion-selection")
         self.selection_store = CandidateSelectionStore(state_root)
         self._task_resolver = self._resolve_task
         self._world_state_provider = self._resolve_world_state
@@ -196,7 +130,7 @@ class FusionOrchestrator:
             workflow_store=self._workflow_store,
             world_state_store=self._world_state_store,
             world_state_provider=(
-                self._world_state_factory if self.service is None else self.service.world_state
+                self._world_state_factory
             ),
         )
         self._branch_synthesis = BranchSynthesisMechanism(
@@ -228,8 +162,8 @@ class FusionOrchestrator:
     def _resolve_world_state(self, task_id: str):
         if self._world_state_factory is not None:
             return self._world_state_factory(task_id)
-        if self.service is not None:
-            return self.service.world_state(task_id)
+        if self._world_state_factory is not None:
+            return self._world_state_factory(task_id)
         raise RuntimeError("FusionOrchestrator has no world-state provider")
 
     def _fallback_workspace(self, _task_id: str | None = None):
@@ -359,8 +293,7 @@ class FusionOrchestrator:
                 and gate.active_branch(task_id) is branch
             ):
                 await deactivate(task_id)
-            diff = getattr(self.shadow, "_diff_trees_async", None)
-            changes = await diff(branch) if callable(diff) else {}
+            changes = await self.shadow.diff(branch)
             changed_resources = tuple(
                 sorted(
                     set(changes.get("modified", ()))

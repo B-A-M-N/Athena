@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from athena.models.router import ModelRouter
 from athena.models.inventory import normalize_model
-from athena.kernel.kernel import _escalated_quality_floor
+from athena.kernel.inference_policy import escalated_quality_floor as _escalated_quality_floor
 from athena.protocol.models import ModelInfo, ModelQualityTier
 from athena.protocol.tasks import ModelPolicy
 

@@ -12,6 +12,23 @@ from athena.tasks.work_graph import (
 )
 
 
+class _AuthoritativeResolver:
+    """Test resolver that confirms a fixed set of receipts."""
+
+    def __init__(self, verified_ids: set[str] | None = None):
+        self._verified = verified_ids or set()
+
+    def resolve(self, ref: EvidenceRef) -> str:
+        if ref.source_id in self._verified:
+            return "VERIFIED"
+        return "UNVERIFIED"
+
+
+class _AcceptAllResolver:
+    def resolve(self, ref: EvidenceRef) -> str:
+        return "VERIFIED"
+
+
 def _graph_with_verified_milestone() -> TaskWorkGraph:
     graph = TaskWorkGraph("task_1")
     graph.initialize(objective="test objective", acceptance_criteria=("criterion",))
@@ -25,6 +42,7 @@ def _graph_with_verified_milestone() -> TaskWorkGraph:
         task_id="task_1",
         verification_status="VERIFIED",
     )
+    graph.evidence_resolver = _AcceptAllResolver()
     graph.update("m1", status=WorkNodeStatus.VERIFIED, evidence_refs=(ref,))
     return graph
 
@@ -39,7 +57,7 @@ def test_typed_status_and_evidence_refs():
 
 def test_round_trip_preserves_typed_refs():
     graph = _graph_with_verified_milestone()
-    restored = TaskWorkGraph.from_record(graph.to_record())
+    restored = TaskWorkGraph.from_record(graph.to_record(), evidence_resolver=_AcceptAllResolver())
     node = restored.nodes["m1"]
     assert node.status == WorkNodeStatus.VERIFIED
     assert len(node.evidence_refs) == 1
@@ -95,7 +113,9 @@ def test_verified_without_refs_rejected():
 
 def test_stale_transition_on_evidence_revision_change():
     graph = _graph_with_verified_milestone()
-    # The cited receipt changes revision after verification.
+    # The cited receipt changes revision after verification: no authority
+    # confirms it anymore, so the resolver fails closed to UNVERIFIED.
+    graph.evidence_resolver = _AuthoritativeResolver()
     newly_stale = graph.stale_for_evidence_revision(("receipt_1",))
     assert newly_stale == ("m1",)
     assert graph.nodes["m1"].status == WorkNodeStatus.STALE
@@ -115,6 +135,7 @@ def test_stale_is_transitive_over_dependents():
     )
     graph.update("m2", status=WorkNodeStatus.VERIFIED, evidence_refs=(ref2,))
     # Only m1's receipt goes stale, but m2 depends on m1.
+    graph.evidence_resolver = _AuthoritativeResolver()
     newly_stale = graph.stale_for_evidence_revision(("receipt_1",))
     assert set(newly_stale) == {"m1", "m2"}
     assert graph.nodes["m1"].status == WorkNodeStatus.STALE
@@ -123,6 +144,7 @@ def test_stale_is_transitive_over_dependents():
 
 def test_stale_node_reopens_via_in_progress():
     graph = _graph_with_verified_milestone()
+    graph.evidence_resolver = _AuthoritativeResolver()
     graph.stale_for_evidence_revision(("receipt_1",))
     # A stale node can re-enter execution.
     updated = graph.update(
@@ -174,8 +196,6 @@ def test_from_record_without_resolver_requires_resolver_for_verified_semantics()
     documents that resolver-backed production graphs must re-resolve.
     """
     record = _graph_with_verified_milestone().to_record()
-    restored = TaskWorkGraph.from_record(record)
-    assert restored.nodes["m1"].evidence_refs[0].digest == "digest_1"
-    # The graph cannot silently claim resolver authority from a serialized
-    # status when no resolver is present.
-    assert restored.evidence_resolver is None
+    # Current-schema VERIFIED without a resolver must fail closed.
+    with pytest.raises(WorkGraphError, match="requires evidence resolver"):
+        TaskWorkGraph.from_record(record)

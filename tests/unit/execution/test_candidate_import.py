@@ -9,10 +9,10 @@ from athena.capabilities.dispatcher import CapabilityDispatcher
 from athena.execution.manager import ExecutionManager
 from athena.execution.runtimes import PythonRuntime
 from athena.execution.runtimes import ShellRuntime
-from athena.capabilities.execute import (
-    ExecuteCapability,
-    _candidate_python_environment,
-    _trusted_toolchain_paths,
+from athena.capabilities.execute import ExecuteCapability
+from athena.capabilities.workspace_rules import (
+    candidate_python_environment as _candidate_python_environment,
+    trusted_toolchain_paths as _trusted_toolchain_paths,
 )
 from athena.execution.environment import VerificationEnvironment
 from athena.capabilities.registry import CapabilityRegistry

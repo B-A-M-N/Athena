@@ -68,25 +68,42 @@ async def test_completion_walks_dependent_milestones_with_canonical_proof(tmp_pa
     graph.add_milestone("second", title="second", dependencies=("first",))
     graph.add_milestone("third", title="third", dependencies=("second",))
     graph.activate("first", evidence=("kernel",))
-    captured = []
     updates = []
     events = []
 
     class Checkpoints:
+        def __init__(self):
+            self.captured_labels = []
+            self.manifests = {}
+
         async def capture(self, **kwargs):
-            captured.append(kwargs["label"])
-            return {
-                "id": f"checkpoint-{len(captured)}",
-                "workspace_fingerprint": f"digest-{len(captured)}",
-                "timestamp": f"rev-{len(captured)}",
+            self.captured_labels.append(kwargs["label"])
+            manifest = {
+                "manifest_version": 2,
+                "id": f"checkpoint-{len(self.captured_labels)}",
+                "task_id": kwargs.get("task_id"),
+                "workspace_fingerprint": f"digest-{len(self.captured_labels)}",
+                "metadata": {"kind": "verified_work_milestone", "task_id": kwargs.get("task_id")},
             }
+            from athena.causal.checkpoint import checkpoint_evidence_digest
+
+            manifest["manifest_digest"] = checkpoint_evidence_digest(manifest)
+            self.manifests[manifest["id"]] = manifest
+            return manifest
+
+        def _inspect_sync(self, checkpoint_id: str):
+            if checkpoint_id not in self.manifests:
+                raise KeyError(checkpoint_id)
+            return self.manifests[checkpoint_id]
 
     class Tasks:
         async def update_metadata(self, task_id, values):
             updates.append(values)
 
+    checkpoints = Checkpoints()
+
     class Kernel:
-        _checkpoint_manager = Checkpoints()
+        _checkpoint_manager = checkpoints
         _task_store = Tasks()
 
         async def _emit(self, type_, payload, task):
@@ -113,7 +130,7 @@ async def test_completion_walks_dependent_milestones_with_canonical_proof(tmp_pa
         "VERIFIED",
         "VERIFIED",
     ]
-    assert len(captured) == 3
+    assert len(checkpoints.captured_labels) == 3
     assert all(
         any("objective-complete" in evidence for evidence in node.evidence)
         for node in graph.nodes.values()

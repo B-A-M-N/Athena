@@ -37,7 +37,7 @@ from athena.protocol.capabilities import (
     EffectClass,
 )
 from athena.capabilities.runtime_escalation import RuntimeEscalation
-from athena.protocol.errors import CapabilityUnavailable, PersistenceError
+from athena.protocol.errors import CapabilityUnavailable, ConfigurationError, PersistenceError
 from athena.protocol.ids import new_id
 from athena.protocol.events import EV
 from athena.protocol.reality import ExecutionDisposition
@@ -59,11 +59,11 @@ from athena.capabilities.dispatch_helpers import (
     HIGH_RISK_EFFECTS,
     ReferenceCountedKeyedLocks,
     is_execution as _is_execution,
-    is_ordering_sensitive as _is_ordering_sensitive,
     primary_effect as _primary_effect,
     resource_key as _resource_key,
     _STRICTNESS,
 )
+from athena.capabilities.batch_ordering import batch_order_lanes
 
 __all__ = ["DispatchOrdering", "DispatchRepair", "PolicyGate", "DispatchProvenance"]
 
@@ -72,6 +72,31 @@ _logger = logging.getLogger("athena.capabilities")
 
 def _high_risk_effects():
     return HIGH_RISK_EFFECTS
+
+
+class PolicyRevisionUnavailable(ConfigurationError):
+    """Policy replay metadata cannot be obtained from the policy authority."""
+
+
+class EvaluatedCallPolicy:
+    """The exact policy decision made once by the canonical dispatch path."""
+
+    __slots__ = ("decision", "verdict", "reason", "effective_effects", "failure")
+
+    def __init__(
+        self,
+        *,
+        decision: PolicyDecision,
+        verdict: PolicyVerdict,
+        reason: str,
+        effective_effects: frozenset[EffectClass],
+        failure: CapabilityResult | None = None,
+    ) -> None:
+        self.decision = decision
+        self.verdict = verdict
+        self.reason = reason
+        self.effective_effects = effective_effects
+        self.failure = failure
 
 
 class _RealityBoundaryDenied(Exception):
@@ -101,76 +126,19 @@ class DispatchOrdering(_Mechanism):
         descriptor: Any | None = None,
         executor: Any | None = None,
     ) -> list[tuple[asyncio.Lock, ReferenceCountedKeyedLocks]]:
-        """Ordering for one call, or [] when it may parallelize.
-
-        Resource-ambiguous dependency-bearing calls — a write/delete/child/
-        external with no concrete named resource — cannot prove independence
-        from siblings mutating ambient state, so they serialize on a
-        dispatcher-owned lane keyed by the workspace/reality boundary and the
-        governed resource class (item 5). Two concurrent batches therefore
-        share one lane instead of each building an unrelated per-batch lock.
-        Named-path calls (already per-resource-locked) and pure reads bypass
-        the lane.  Workflow run/trial calls use a separate envelope lane:
-        their implementation awaits child dispatches, and holding the child
-        operation lane across that await is not reentrant.
-        """
-        if getattr(executor, "mediates_nested_dispatch", False):
-            return []
-        if not _is_ordering_sensitive(effects):
-            return []
-        # A trusted reality route has already selected an isolated execution
-        # domain.  Keeping it on the workspace-wide ambient lane would erase
-        # that isolation's concurrency benefit and recreate head-of-line
-        # blocking between unrelated operations.
-        if directives is not None and directives.reality_tier == "isolated":
-            return []
-        reality_gate = self._d._reality_gate
-        if (
-            reality_gate is not None
-            and descriptor is not None
-            and not (
-                request.task_id
-                and (
-                    reality_gate.active_branch(request.task_id) is not None
-                    or reality_gate.checkpoint_id(request.task_id) is not None
-                )
-            )
-        ):
-            classification = reality_gate.classify(
-                request,
-                directives.reality_tier if directives is not None else None,
-                effects,
-                descriptor,
-                workspace=workspace,
-            )
-            if classification.disposition is ExecutionDisposition.ISOLATED:
-                return []
-        if self.resource_keys_for(request, workspace, effects):
-            return []
-        boundary = workspace.id or workspace.root
-        arguments = request.arguments or {}
-        if request.capability_id == "workflow" and arguments.get("operation") in {
-            "run",
-            "trial",
-        }:
-            envelope_identity = (
-                arguments.get("run_id") or request.call_id or arguments.get("workflow_id")
-            )
-            if envelope_identity:
-                envelope_key = (boundary, "workflow-envelope", str(envelope_identity))
-                return [
-                    (
-                        self._d._workflow_lanes.acquire_reference(envelope_key),
-                        self._d._workflow_lanes,
-                    )
-                ]
-        lane_key = (boundary, "ambient-order-lane")
-        return [
-            (
-                self._d._order_lanes.acquire_reference(lane_key),
-                self._d._order_lanes,
-            )
-        ]
+        """Ordering for one call, or [] when it may parallelize."""
+        return batch_order_lanes(
+            request=request,
+            workspace=workspace,
+            effects=effects,
+            reality_gate_obj=self._d._reality_gate,
+            has_resource_keys=lambda r, w, e: self.resource_keys_for(r, w, e),
+            order_lanes=self._d._order_lanes,
+            workflow_lanes=self._d._workflow_lanes,
+            directives=directives,
+            descriptor=descriptor,
+            executor=executor,
+        )
 
     async def _dispatch_with_controls(
         self,
@@ -920,29 +888,20 @@ class PolicyGate(_Mechanism):
         workspace: WorkspaceSpec,
         executor,
         effects,
+        evaluated: EvaluatedCallPolicy,
         profile: str | None,
         receipt,
         directives: DispatchDirectives | None,
         provenance: DispatchProvenance | None,
     ):
-        """Park the call for approval and register its durable continuation."""
+        """Park the call for approval and register its durable continuation.
+
+        ``evaluated`` is the exact policy result made by the canonical policy
+        path. The approval path must not create a second authorization decision.
+        """
         from athena.protocol.continuations import SuspendedCall
 
-        decision = self._d.policy.evaluate(
-            PolicyRequest(
-                principal=self._d._principal,
-                task_id=request.task_id,
-                capability_id=request.capability_id,
-                arguments=dict(request.arguments or {}),
-                workspace=workspace,
-                execution_backend=workspace.execution_backend or "local",
-                effects=frozenset(effects),
-                resources=executor.descriptor.resolve_resources(),
-                session_id=getattr(request, "session_id", None),
-                call_id=request.call_id,
-            ),
-            autonomy=profile,
-        )
+        decision = evaluated.decision
         approval_id = await self._park_for_approval(
             request,
             decision=decision,
@@ -956,21 +915,7 @@ class PolicyGate(_Mechanism):
         suspended = SuspendedCall(
             request.call_id,
             request,
-            self._d.policy.evaluate(
-                PolicyRequest(
-                    principal=self._d._principal,
-                    task_id=request.task_id,
-                    capability_id=request.capability_id,
-                    arguments=dict(request.arguments or {}),
-                    workspace=workspace,
-                    execution_backend=workspace.execution_backend or "local",
-                    effects=frozenset(effects),
-                    resources=executor.descriptor.resolve_resources(),
-                    session_id=getattr(request, "session_id", None),
-                    call_id=request.call_id,
-                ),
-                autonomy=profile,
-            ),
+            decision,
             approval_id,
             directives,
         )
@@ -999,7 +944,6 @@ class PolicyGate(_Mechanism):
     ) -> tuple[WorkspaceSpec, dict[Any, Any], Any | None, bool]:
         """Route through the reality boundary; return workspace/metadata/route/isolated."""
         from athena.protocol.capabilities import CapabilityResultStatus
-        from athena.protocol.reality import ExecutionDisposition
 
         if self._d._reality_gate is None:
             return workspace, {}, None, False
@@ -1033,6 +977,13 @@ class PolicyGate(_Mechanism):
             raise _RealityBoundaryDenied(result) from exc
         isolated = route.disposition is ExecutionDisposition.ISOLATED
         return route.workspace, route.metadata(), route, isolated
+
+    def _policy_revision(self) -> str:
+        """Return the policy authority's exact replay revision or fail closed."""
+        revision = getattr(self._d.policy, "revision", None)
+        if not isinstance(revision, str) or not revision:
+            raise PolicyRevisionUnavailable("policy engine does not expose a replay-safe revision")
+        return revision
 
     async def _park_for_approval(
         self,
@@ -1095,9 +1046,7 @@ class PolicyGate(_Mechanism):
                 )
                 if key in request.metadata
             },
-            "policy_revision": str(
-                getattr(getattr(self._d, "policy", None), "_policy_revision", "1")
-            ),
+            "policy_revision": self._policy_revision(),
         }
 
         if self._d._approval_store is not None:
@@ -1194,8 +1143,8 @@ class PolicyGate(_Mechanism):
         profile: str | None,
         task_policy: CapabilityPolicy | None,
         directives: DispatchDirectives | None,
-    ) -> tuple[PolicyVerdict, str, CapabilityResult | None, frozenset[EffectClass]]:
-        """Evaluate global, task, verifier, external, and orchestration policy."""
+    ) -> EvaluatedCallPolicy:
+        """Evaluate global, task, verifier, external, and orchestration policy once."""
         policy_request = PolicyRequest(
             principal=self._d._principal,
             task_id=request.task_id,
@@ -1238,10 +1187,15 @@ class PolicyGate(_Mechanism):
                 request.task_id,
                 causal_id=request.call_id,
             )
-            return (
-                PolicyVerdict.DENY,
-                "verification call requires effects outside the bounded verification envelope",
-                CapabilityResult(
+            return EvaluatedCallPolicy(
+                decision=PolicyDecision(
+                    PolicyVerdict.DENY,
+                    "verification call requires effects outside the bounded verification envelope",
+                ),
+                verdict=PolicyVerdict.DENY,
+                reason="verification call requires effects outside the bounded verification envelope",
+                effective_effects=frozenset(),
+                failure=CapabilityResult(
                     request.call_id,
                     request.capability_id,
                     CapabilityResultStatus.FAILED,
@@ -1249,7 +1203,6 @@ class PolicyGate(_Mechanism):
                         "verification call requires effects outside the bounded verification envelope"
                     ),
                 ),
-                frozenset(),
             )
         task_verdict = (
             None
@@ -1333,4 +1286,10 @@ class PolicyGate(_Mechanism):
             request.task_id,
             causal_id=request.call_id,
         )
-        return combined, reason, None, inherited_effects
+        return EvaluatedCallPolicy(
+            decision=decision,
+            verdict=combined,
+            reason=reason,
+            effective_effects=inherited_effects,
+            failure=None,
+        )

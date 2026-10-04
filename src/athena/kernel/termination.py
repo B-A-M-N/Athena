@@ -23,15 +23,17 @@ from athena.protocol.tasks import MutationMode
 from athena.protocol.termination import TerminationDecision
 from athena.kernel.response_summary import response_summary
 from athena.strategy import (
-    EXECUTION,
-    EXTERNAL_ACTION,
-    MUTATION,
     OBSERVABLE_WORK_REQUIRED,
     OBSERVATION,
     RESPONSE,
     RESPONSE_ONLY,
     resolve_turn_intent,
 )
+from athena.kernel.evidence_satisfaction import (  # noqa: F401 (re-exported)
+    criterion_research_evidence_satisfied,
+    work_evidence_satisfies,
+)
+
 
 __all__ = [
     "TerminationDecision",
@@ -43,49 +45,6 @@ __all__ = [
 ]
 
 
-def work_evidence_satisfies(
-    evidence: Sequence[WorkEvidence],
-    *,
-    task: TaskSpec,
-    completion_mode: str,
-) -> bool:
-    # Typed obligations outrank strategy hints.  A strategy-classification
-    # mistake cannot nullify a nonempty proof contract.
-    plan = getattr(task, "execution_plan", None)
-    obligation = getattr(plan, "evidence_obligation", None) if plan is not None else None
-    if obligation is not None and obligation.requires_evidence:
-        return obligation.satisfied_by(evidence)
-    if completion_mode != OBSERVABLE_WORK_REQUIRED:
-        return True
-    expected = resolve_turn_intent(task.objective).kind
-    if expected == MUTATION:
-        return any(item.kind == MUTATION and item.mutation_ref for item in evidence)
-    if expected == EXTERNAL_ACTION:
-        return any(item.kind == EXTERNAL_ACTION and item.external_receipt for item in evidence)
-    if expected == EXECUTION:
-        return any(item.kind == EXECUTION for item in evidence)
-    if expected == OBSERVATION:
-        return any(item.kind in {OBSERVATION, "artifact"} for item in evidence)
-    return bool(evidence)
-
-
-def _criterion_research_evidence_satisfied(
-    criterion: Criterion,
-    evidence: Sequence[WorkEvidence],
-    *,
-    total_required: int,
-) -> bool:
-    requirement_id = str(criterion.evidence_requirement_id or criterion.id)
-    for item in evidence:
-        if not item.research_ready:
-            continue
-        if requirement_id in item.research_requirement_ids:
-            return True
-        # Legacy single-bundle criterion has no requirement id; fail closed
-        # when multiple evidence criteria could cross-confuse.
-        if total_required == 1 and not item.research_requirement_ids:
-            return True
-    return False
 
 
 class AcceptanceVerifier(Protocol):
@@ -235,7 +194,7 @@ class TerminationEvaluator:
         evidence_unresolved = tuple(
             criterion.id
             for criterion in evidence_criteria
-            if not _criterion_research_evidence_satisfied(
+            if not criterion_research_evidence_satisfied(
                 criterion, work_evidence, total_required=len(evidence_criteria)
             )
         )

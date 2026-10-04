@@ -8,25 +8,14 @@ all newly composed systems should supply :class:`FusionPorts`.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, Protocol
+from typing import Any, Callable
+
+from athena.fusion.reality_ports import (  # noqa: F401 (re-exported)
+    CandidateVerifierPort,
+    RealityGatePort,
+)
 
 __all__ = ["CandidateVerifierPort", "FusionPorts", "RealityGatePort", "TaskForkPorts"]
-
-
-class CandidateVerifierPort(Protocol):
-    """Protocol for the canonical candidate verifier service."""
-
-    async def verify_candidate(self, *args: Any, **kwargs: Any) -> list[dict]: ...
-
-    async def impact_for(self, root: str, changed_resources: tuple[str, ...]) -> dict: ...
-
-
-class RealityGatePort(Protocol):
-    """Protocol for the execution authority's candidate routing boundary."""
-
-    def active_branch(self, task_id: str) -> Any | None: ...
-
-    async def deactivate_branch(self, task_id: str) -> None: ...
 
 
 @dataclass

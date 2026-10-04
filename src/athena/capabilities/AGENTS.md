@@ -57,3 +57,37 @@ Run capability, policy, security, and dispatch-many tests.
 | `reflection_host_inventory.py` | Host-inventory composition subordinate to `CapabilityReflection`; it grants no authority. |
 | `reflection_passport.py` | Bounded environment-passport section builders subordinate to `CapabilityReflection`; they grant no authority. |
 | `reflection_passport_assembly.py` | Bounded environment-passport composition subordinate to `CapabilityReflection`; it grants no authority. |
+| `fusion_operations.py` | Per-operation handlers behind the `fusion` capability. Every handler is task-scoped: `owned_branch` and `checkpoint_owned_by_task` must never be relaxed to allow naming another task's branch or checkpoint. |
+- `dispatch_receipt.py` owns the dispatcher-owned proof envelope. Every field
+  (resolved effects, resources, execution backend, mutation/external/causal refs)
+  is passed in from an Athena authority and never read off the result; loose
+  forged keys are stripped so the nested envelope is the only authority.
+- `output_progress.py` owns bounded capability progress facts from executor
+  output. Always `determinate: False` -- a running observation, never completion.
+- `durable_invalidation.py` notifies the invalidation owner that a recorded
+  mutation staled claims about a resource. Optional callback; failures never
+  retroactively fail the mutation that already happened.
+- `execution_preconditions.py` owns whether an execute request is eligible to run.
+  Every check fails closed by returning a reason, never raising, and runtime
+  availability is checked before anything runs. Timeout is parsed strictly -- a
+  non-numeric or non-positive value is refused rather than defaulted.
+- `workspace_rules.py` resolves workspace path rules to contained host mounts.
+  Paths are realpath-resolved and dropped when they escape the workspace; the
+  allow/deny distinction is carried exactly. Toolchain paths are granted only to
+  explicitly sandboxed backends, never an arbitrary HOME.
+- `contract_rules.py` owns whether a requested contract change is allowed. `repair`
+  may not change input or output schema; `migrate_contract` requires an actual
+  change; a breaking migration needs explicit operator confirmation and is refused
+  when the request originated from a model, whatever the flag says.
+- `fixture_inheritance.py` owns which validation cases carry across operations.
+  Cases marked `resolved_by_revision` are dropped rather than re-asserted, and
+  requested cases have every authority/provenance key stripped and their source
+  restamped `model_authored_draft` -- independent authority enters only through the
+  service-issued receipt seam.
+- `batch_ordering.py` owns whether one dispatch may run beside its siblings. A call
+  may parallelize only when independence is *provable*; a resource-ambiguous
+  dependency-bearing call cannot show it does not collide with ambient state, so it
+  serializes. Nested-dispatch mediators, isolated reality routes, and named-path
+  calls bypass the lane. Workflow run/trial use a *separate* envelope lane: their
+  implementation awaits child dispatches, and holding the child-operation lane
+  across that await is not reentrant -- folding them in would deadlock.

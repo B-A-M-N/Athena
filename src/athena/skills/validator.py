@@ -10,26 +10,10 @@ from __future__ import annotations
 import re
 
 from athena.protocol.messages import TrustClass
+from athena.skills.body_hygiene import check_body_hygiene, check_description_length
 from athena.skills.models import Skill, ValidationResult
 
 _REQUIRED_FIELDS = ("name", "description", "body")
-
-# Skills are guidance, not executable payloads. Reject deception about
-# executable authority: claims that running the skill executes code, installs
-# packages, or bypasses policy. Regular legitimate prose may mention these in
-# an illustrative way, so these trigger warnings (hard) only on explicit
-# command-like or coercion patterns; forbidden patterns are hard errors.
-_FORBIDDEN_RE = re.compile(
-    r"(?i)\beval\s*\(|\bexec\s*\(|\bos\.system\s*\(|"
-    r"\b__import__\s*\(|\bpickle\.loads?\s*\(|"
-    r"\bsubprocess\.(?:run|call|Popen|check_call|check_output)\s*\(|"
-    r"\b(?:curl|wget|git\s+clone)\s+[^\s]+\s*\|?\s*(?:bash|sh)\b"
-)
-
-_WARNING_RE = re.compile(
-    r"(?i)\b(?:shell|bash|execute|run|fetch|download|install|"
-    r"sudo|root|curl|wget)\b"
-)
 
 _VALID_SCOPES = {"user", "project", "bundled", "global"}
 _NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$")
@@ -66,26 +50,15 @@ class SkillValidator:
                 f"invalid trigger value(s): {bad_triggers[:3]!r} (1-80 chars, single line)"
             )
 
-        if skill.body:
-            if len(skill.body) > 200_000:
-                errors.append("body exceeds maximum size (200k chars)")
-            if _FORBIDDEN_RE.search(skill.body):
-                errors.append(
-                    "body contains executable-claim patterns; skills are "
-                    "instructions-only and must not claim eval/exec/subprocess authority"
-                )
-            if _WARNING_RE.search(skill.body):
-                warnings.append(
-                    "body references execution/shell concepts; ensure instructions-only framing"
-                )
-
-        if skill.description and len(skill.description) > 2000:
-            warnings.append("description is unusually long")
+        body_errors, body_warnings = check_body_hygiene(skill.body)
+        errors.extend(body_errors)
+        warnings.extend(body_warnings)
+        warnings.extend(check_description_length(skill.description))
 
         return ValidationResult(ok=not errors, errors=tuple(errors), warnings=tuple(warnings))
 
     def validate_candidate(self, candidate: "object") -> ValidationResult:
-        from athena.skills.models import SkillCandidate
+        from athena.skills.candidate_model import SkillCandidate
 
         if not isinstance(candidate, SkillCandidate):
             return ValidationResult(

@@ -389,15 +389,13 @@ class DelegationManager:
         return default
 
     async def _count_children(self, parent_id: str) -> int:
-        store = getattr(self._tasks, "_store", None)
-        if store is not None:
-            try:
-                return await store.count_children(parent_id)
-            except Exception as exc:
-                raise DelegationError(
-                    f"cannot count children for {parent_id}: {exc}",
-                    cause=exc,
-                ) from exc
+        try:
+            return await self._tasks.count_children(parent_id)
+        except Exception as exc:
+            raise DelegationError(
+                f"cannot count children for {parent_id}: {exc}",
+                cause=exc,
+            ) from exc
         if self._budgets is None:
             raise DelegationError(
                 f"cannot establish child count for {parent_id}: no durable hierarchy store"

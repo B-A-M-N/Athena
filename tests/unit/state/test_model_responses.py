@@ -13,6 +13,7 @@ from athena.protocol.models import ModelInfo, ModelResponse, UsageInfo
 from athena.protocol.models import ModelRequest
 from athena.protocol.tasks import TaskSpec, TaskStatus
 from athena.kernel.inference_broker import InferenceBroker
+from athena.kernel.inference_ports import InferencePorts
 from athena.models.router import ModelSelection
 from athena.state.database import Database
 from athena.state.model_responses import ModelResponseStore
@@ -322,12 +323,13 @@ async def test_replayed_receipt_charges_budget_and_provider_usage_once():
         provider="fixture",
         model="fixture-model",
     )
-    kernel = SimpleNamespace(
-        _budgets=budgets,
-        _provider_usage_store=usage,
-        _model_response_store=store,
+    ports = InferencePorts(
+        router=SimpleNamespace(),
+        budgets=budgets,
+        provider_usage=usage,
+        responses=store,
     )
-    broker = InferenceBroker(kernel)
+    broker = InferenceBroker(ports)
     request = ModelRequest(
         messages=(),
         model="fixture-model",
@@ -408,12 +410,13 @@ async def test_replayed_receipt_recovers_missing_provider_usage_row():
         provider="fixture",
         model="fixture-model",
     )
-    kernel = SimpleNamespace(
-        _budgets=budgets,
-        _provider_usage_store=usage,
-        _model_response_store=store,
+    ports = InferencePorts(
+        router=SimpleNamespace(),
+        budgets=budgets,
+        provider_usage=usage,
+        responses=store,
     )
-    broker = InferenceBroker(kernel)
+    broker = InferenceBroker(ports)
     request = ModelRequest(
         messages=(),
         model="fixture-model",

@@ -92,6 +92,9 @@ class ScheduleStore:
                     job_id,
                 ),
             )
+        if trigger_spec is not None and str(trigger_spec.get("type") or "") == "event":
+            event_name = str(trigger_spec.get("event_name") or "*")
+            await self.sync_event_subscriptions(job_id, [event_name])
         return await self.get_job(job_id) or {}
 
     async def get_job(self, job_id: str) -> dict | None:
@@ -102,6 +105,37 @@ class ScheduleStore:
         if row is None:
             return None
         return _decode_job(row)
+
+    async def list_matching_event_jobs(self, event_type: str) -> list[dict]:
+        """Return enabled jobs subscribed to this event (or wildcard).
+
+        Uses the indexed schedule_event_subscriptions table when populated;
+        falls back to the unbounded scan when the index has no entries yet.
+        """
+        rows = await self._db.fetch_all(
+            "SELECT j.* FROM scheduled_jobs j"
+            " JOIN schedule_event_subscriptions s ON s.job_id = j.id"
+            " WHERE j.enabled = 1 AND (s.event_name = ? OR s.event_name = '*')"
+            " ORDER BY j.next_run ASC",
+            (event_type,),
+        )
+        if rows:
+            return [_decode_job(r) for r in rows]
+        # Index not yet populated: conservative full scan.
+        return await self.list_jobs(enabled_only=True)
+
+    async def sync_event_subscriptions(self, job_id: str, event_names: list[str]) -> None:
+        """Replace the durable event-subscription index for a job."""
+        await self._db.execute(
+            "DELETE FROM schedule_event_subscriptions WHERE job_id = ?",
+            (job_id,),
+        )
+        for name in event_names:
+            await self._db.execute(
+                "INSERT OR IGNORE INTO schedule_event_subscriptions (job_id, event_name)"
+                " VALUES (?, ?)",
+                (job_id, name),
+            )
 
     async def list_jobs(self, enabled_only: bool = True) -> list[dict]:
         if enabled_only:
@@ -396,7 +430,7 @@ class ScheduleStore:
                 await self._db.execute_raw("DELETE FROM job_runs WHERE job_id = ?", (job_id,))
                 await self._db.execute_raw("DELETE FROM scheduled_jobs WHERE id = ?", (job_id,))
                 return True
-        except Exception:
+        except Exception:  # rationale: delete job is best-effort cleanup; callers own failure reporting
             return False
 
 

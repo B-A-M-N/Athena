@@ -23,6 +23,25 @@ _MAX_REPRESENTATIVE_ROWS = 8
 _REPRESENTATIVE_MAX_TOKEN_LENGTH = 128
 
 
+def _dependency_tokens(dependencies: Sequence[Any]) -> frozenset[str]:
+    """Normalize dependency requirements without indexing dataclass reprs."""
+    values: list[Any] = []
+    for dep in dependencies:
+        if isinstance(dep, str):
+            values.append(dep)
+        elif isinstance(dep, Mapping):
+            values.extend((dep.get("name"), dep.get("manager"), dep.get("version")))
+        else:
+            values.extend(
+                (
+                    getattr(dep, "name", None),
+                    getattr(dep, "manager", None),
+                    getattr(dep, "version", None),
+                )
+            )
+    return capability_search_tokens(value for value in values if value)
+
+
 def _representative_input_tokens(value: Any) -> frozenset[str]:
     """Index field names and bounded enum-like scalar values only.
 
@@ -137,18 +156,9 @@ class CapabilitySearch:
             required_cap_tokens = capability_search_tokens(
                 tuple(getattr(record, "required_capabilities", ()) or ())
             )
-            required_dep_tokens = capability_search_tokens(
+            required_dep_tokens = _dependency_tokens(
                 tuple(getattr(record, "required_dependencies", ()) or ())
             )
-            # DependencyRequirement-like records expose a name field.
-            if not required_dep_tokens:
-                required_dep_tokens = capability_search_tokens(
-                    tuple(
-                        getattr(dep, "name", "")
-                        for dep in (getattr(record, "required_dependencies", ()) or ())
-                        if isinstance(dep, object) and getattr(dep, "name", None)
-                    )
-                )
             representative_tokens = (
                 _representative_input_tokens(
                     (getattr(record, "proof_record", None) or {}).get("representative_inputs")

@@ -504,6 +504,11 @@ async def test_startup_reconcile_releases_proven_transaction_checkpoint(tmp_path
     class _Gate:
         def __init__(self):
             self.finalized = []
+            self._checkpoints = None
+
+        @property
+        def checkpoints(self):
+            return self._checkpoints
 
         async def finalize_transaction(self, task_id):
             self.finalized.append(task_id)

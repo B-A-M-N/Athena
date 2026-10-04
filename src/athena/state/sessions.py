@@ -6,26 +6,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from athena.protocol.artifacts import ArtifactRef
 from athena.protocol.events import Event
 from athena.protocol.messages import (
-    ArtifactRefBlock,
-    AudioBlock,
-    CapabilityCallBlock,
-    CapabilityResultBlock,
-    ContentBlock,
-    FileRefBlock,
-    ImageBlock,
     Message,
     Provenance,
-    ReasoningBlock,
     Role,
     SourceType,
-    TextBlock,
-    TrustClass,
     utcnow,
 )
-from athena.protocol.models import ToolCallCandidate
 from athena.protocol.task_codec import (
     encode_budget,
     encode_capability_policy,
@@ -44,6 +32,26 @@ from athena.protocol.tasks import (
     TaskStatus,
     WorkspaceSpec,
 )
+# The block codec is owned by `state.block_codec`; the underscored aliases keep
+# the historical private import paths working for existing consumers.
+
+# The block codec is owned by `state.block_codec`; the underscored aliases keep
+# the historical private import paths working for existing consumers.
+from athena.state.block_codec import (  # noqa: F401 (compatibility re-export)
+    deserialize_block,
+    deserialize_block as _deserialize_block,
+    deserialize_candidate as _deserialize_candidate,
+    deserialize_provenance,
+    deserialize_provenance as _deserialize_provenance,
+    extract_text,
+    extract_text as _extract_text,
+    serialize_block,
+    serialize_block as _serialize_block,
+    serialize_candidate as _serialize_candidate,
+    serialize_provenance,
+    serialize_provenance as _serialize_provenance,
+)
+
 from athena.state.database import Database
 
 
@@ -55,189 +63,13 @@ class SessionSpec:
     created_at: datetime = field(default_factory=utcnow)
 
 
-def _serialize_block(block: ContentBlock) -> dict[str, Any]:
-    if isinstance(block, TextBlock):
-        return {
-            "type": "text",
-            "text": block.text,
-            "provenance": _serialize_provenance(block.provenance) if block.provenance else None,
-        }
-    if isinstance(block, ReasoningBlock):
-        return {"type": "reasoning", "text": block.text}
-    if isinstance(block, ImageBlock):
-        return {"type": "image", "data_path": block.data_path, "mime_type": block.mime_type}
-    if isinstance(block, AudioBlock):
-        return {"type": "audio", "data_path": block.data_path, "mime_type": block.mime_type}
-    if FileRefBlock is not None and isinstance(block, FileRefBlock):
-        return {"type": "file_ref", "uri": block.uri, "mime_type": block.mime_type}
-    if isinstance(block, ArtifactRefBlock):
-        ref = block.ref
-        return {
-            "type": "artifact_ref",
-            "uri": block.uri,
-            "ref": {
-                "id": ref.id,
-                "uri": ref.uri,
-                "hash": ref.hash,
-                "mime_type": ref.mime_type,
-                "size": ref.size,
-                "storage_path": ref.storage_path,
-                "producer": ref.producer,
-                "task_id": ref.task_id,
-                "metadata": dict(ref.metadata),
-            }
-            if ref is not None
-            else None,
-        }
-    if isinstance(block, CapabilityCallBlock):
-        data = {
-            "type": "capability_call",
-            "call_id": block.call_id,
-            "capability_id": block.capability_id,
-            "arguments": dict(block.arguments),
-        }
-        if block.candidate is not None:
-            data["candidate"] = _serialize_candidate(block.candidate)
-        return data
-    if isinstance(block, CapabilityResultBlock):
-        return {
-            "type": "capability_result",
-            "call_id": block.call_id,
-            "capability_id": block.capability_id,
-            "ok": block.ok,
-            "output": block.output,
-            "error": block.error,
-            "metadata": dict(block.metadata),
-            "ref_uri": block.ref_uri,
-        }
-    return {"type": getattr(block, "type", "unknown")}
 
 
-serialize_block = _serialize_block
 
 
-def _deserialize_block(data: dict[str, Any]) -> ContentBlock:
-    btype = data.get("type")
-    if btype == "text":
-        prov = data.get("provenance")
-        return TextBlock(
-            text=data.get("text", ""),
-            provenance=_deserialize_provenance(prov) if prov else None,
-        )
-    if btype == "reasoning":
-        return ReasoningBlock(text=data.get("text", ""))
-    if btype == "image":
-        return ImageBlock(data_path=data.get("data_path"), mime_type=data.get("mime_type"))
-    if btype == "audio":
-        return AudioBlock(data_path=data.get("data_path"), mime_type=data.get("mime_type"))
-    if btype == "file_ref":
-        return FileRefBlock(uri=data.get("uri", ""), mime_type=data.get("mime_type"))
-    if btype == "artifact_ref":
-        ref_data = data.get("ref")
-        ref = None
-        if ref_data:
-            ref = ArtifactRef(
-                id=ref_data.get("id", ""),
-                uri=ref_data.get("uri", ""),
-                hash=ref_data.get("hash"),
-                mime_type=ref_data.get("mime_type"),
-                size=ref_data.get("size"),
-                storage_path=ref_data.get("storage_path"),
-                producer=ref_data.get("producer"),
-                task_id=ref_data.get("task_id"),
-                metadata=ref_data.get("metadata") or {},
-            )
-        return ArtifactRefBlock(uri=data.get("uri", ""), ref=ref)
-    if btype == "capability_call":
-        return CapabilityCallBlock(
-            call_id=data.get("call_id", ""),
-            capability_id=data.get("capability_id", ""),
-            arguments=data.get("arguments") or {},
-            candidate=_deserialize_candidate(data.get("candidate")),
-        )
-    if btype == "capability_result":
-        return CapabilityResultBlock(
-            call_id=data.get("call_id", ""),
-            capability_id=data.get("capability_id", ""),
-            ok=data.get("ok", True),
-            output=data.get("output", ""),
-            error=data.get("error"),
-            metadata=data.get("metadata") or {},
-            ref_uri=data.get("ref_uri"),
-        )
-    raise ValueError(f"Unknown block type: {btype!r}")
 
 
-def _serialize_candidate(candidate: Any) -> dict[str, Any]:
-    if isinstance(candidate, ToolCallCandidate):
-        return {
-            "call_id": candidate.call_id,
-            "capability_id": candidate.capability_id,
-            "raw_arguments": candidate.raw_arguments,
-            "parsed_arguments": candidate.parsed_arguments,
-            "completion_state": candidate.completion_state,
-            "provider_profile_id": candidate.provider_profile_id,
-            "model_id": candidate.model_id,
-            "provider_metadata": dict(candidate.provider_metadata),
-        }
-    if isinstance(candidate, dict):
-        return dict(candidate)
-    raise TypeError(f"unsupported tool-call candidate: {type(candidate)!r}")
 
-
-def _deserialize_candidate(data: Any) -> ToolCallCandidate | None:
-    if not isinstance(data, dict):
-        return None
-    parsed = data.get("parsed_arguments")
-    return ToolCallCandidate(
-        call_id=str(data.get("call_id") or ""),
-        capability_id=str(data.get("capability_id") or ""),
-        raw_arguments=str(data.get("raw_arguments") or ""),
-        parsed_arguments=parsed if isinstance(parsed, dict) else None,
-        completion_state=str(data.get("completion_state") or "CLEAN"),
-        provider_profile_id=data.get("provider_profile_id"),
-        model_id=data.get("model_id"),
-        provider_metadata=dict(data.get("provider_metadata") or {}),
-    )
-
-
-def _serialize_provenance(prov: Provenance) -> dict[str, Any]:
-    return {
-        "source_type": prov.source_type.value,
-        "source_id": prov.source_id,
-        "trust": prov.trust.value,
-        "scope": prov.scope,
-        "created_at": prov.created_at.isoformat() if prov.created_at else None,
-    }
-
-
-def _deserialize_provenance(data: dict[str, Any]) -> Provenance:
-    # ``trust`` must come back as a TrustClass member: JSON round-trips lose
-    # the enum, and the serializer calls ``.value`` on it. Fork transcript
-    # cloning re-appends deserialized messages, so a plain str here made any
-    # fork of a session with persisted messages crash on append.
-    trust = data.get("trust", "agent_curated")
-    return Provenance(
-        source_type=SourceType(data.get("source_type", "runtime")),
-        source_id=data.get("source_id"),
-        trust=TrustClass(trust),
-        scope=data.get("scope"),
-        created_at=datetime.fromisoformat(data["created_at"]) if data.get("created_at") else None,
-    )
-
-
-def _extract_text(blocks: tuple[ContentBlock, ...]) -> str:
-    parts: list[str] = []
-    for b in blocks:
-        if isinstance(b, (TextBlock, ReasoningBlock)):
-            if b.text:
-                parts.append(b.text)
-        elif isinstance(b, CapabilityResultBlock):
-            if b.output:
-                parts.append(b.output)
-        elif isinstance(b, CapabilityCallBlock) and b.capability_id:
-            parts.append(b.capability_id)
-    return "\n".join(parts)
 
 
 class SessionRepository:
@@ -298,10 +130,10 @@ class SessionRepository:
                 (session_id, parent_id, now, now, json.dumps(meta), principal_id, project_id),
             )
             for ordinal, message in enumerate(messages, start=1):
-                blocks_json = json.dumps([_serialize_block(b) for b in message.blocks])
-                prov_json = json.dumps(_serialize_provenance(message.provenance))
+                blocks_json = json.dumps([serialize_block(b) for b in message.blocks])
+                prov_json = json.dumps(serialize_provenance(message.provenance))
                 meta_json = json.dumps(dict(message.metadata))
-                text_content = _extract_text(message.blocks)
+                text_content = extract_text(message.blocks)
                 await db.execute_raw(
                     "INSERT INTO messages(id, session_id, role, blocks, text_content, "
                     "created_at, provenance, metadata, session_ordinal) "
@@ -415,10 +247,10 @@ class SessionRepository:
                 "append_message requires a session_id in metadata or a current session"
             )
         self._current_session_id = session_id
-        blocks_json = json.dumps([_serialize_block(b) for b in message.blocks])
-        prov_json = json.dumps(_serialize_provenance(message.provenance))
+        blocks_json = json.dumps([serialize_block(b) for b in message.blocks])
+        prov_json = json.dumps(serialize_provenance(message.provenance))
         meta_json = json.dumps(dict(message.metadata))
-        text_content = _extract_text(message.blocks)
+        text_content = extract_text(message.blocks)
         await self._db.execute(
             "INSERT INTO messages(id, session_id, role, blocks, text_content, created_at, provenance, metadata) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -455,10 +287,10 @@ class SessionRepository:
 def _message_from_row(row: dict[str, Any]) -> Message:
     """Decode one persisted message for both chronological list APIs."""
     blocks_data = json.loads(row["blocks"]) if row.get("blocks") else []
-    blocks = tuple(_deserialize_block(b) for b in blocks_data)
+    blocks = tuple(deserialize_block(b) for b in blocks_data)
     prov_data = json.loads(row["provenance"]) if row.get("provenance") else None
     prov = (
-        _deserialize_provenance(prov_data)
+        deserialize_provenance(prov_data)
         if prov_data
         else Provenance(source_type=SourceType.RUNTIME)
     )

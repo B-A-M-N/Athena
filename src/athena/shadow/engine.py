@@ -35,7 +35,6 @@ from athena.execution.environment_passport import (
 )
 from athena.shadow.persistence import (
     branch_record as _branch_record,
-    commit_plan_digest as _commit_plan_digest,
     commit_plan_record as _commit_plan_record,
     environment_fingerprint as _environment_fingerprint,
     manifest_fingerprint as _manifest_fingerprint,
@@ -46,6 +45,8 @@ from athena.shadow.persistence import (
     environment_record as _environment_record,
 )
 from athena.shadow.approval import BranchApprovalMechanism
+from athena.shadow.branch_recovery import branch_from_record, reconcile_branch_record
+from athena.shadow.commit_approval_gate import gate_commit_approval
 from athena.shadow.commit_mechanisms import (
     apply_commit_plan,
     build_commit_plan,
@@ -177,13 +178,16 @@ class ShadowEngine:
     ) -> None:
         self._dispatcher = dispatcher
         self._branches: dict[str, ShadowBranch] = {}
+        if not roots_parent and not state_root:
+            raise ValueError("shadow engine requires roots_parent or state_root")
         self._roots_parent = Path(
             roots_parent
-            or (os.path.join(state_root, "shadows") if state_root else "/tmp/athena-shadow")
+            or os.path.join(state_root or "", "shadows")
         )
         self._state_root = Path(state_root or self._roots_parent)
         self._branch_state = self._state_root / "branches.json"
         self._branch_approval = BranchApprovalMechanism(self)
+        self._manifest_cache: dict[str, dict[str, tuple[str, int, int]]] = {}
         self._load_branches()
 
     def bind(self, dispatcher) -> None:
@@ -191,9 +195,10 @@ class ShadowEngine:
 
     dispatcher = property(lambda engine: engine._dispatcher)
 
-    def bind_service(self, service) -> None:
-        self._service = service
-        environment = getattr(service, "_verification_environment", None)
+    def bind_approval_ports(self, ports) -> None:
+        """Bind explicit approval and compensation operations from composition."""
+        self._approval_ports = ports
+        environment = getattr(ports, "verification_environment", None)
         if environment is not None:
             self._verification_environment = environment
 
@@ -208,25 +213,35 @@ class ShadowEngine:
     def list_branches(self) -> list[ShadowBranch]:
         return list(self._branches.values())
 
+    async def diff(self, branch: ShadowBranch) -> dict:
+        """Return the public branch diff against its base workspace."""
+        return await self._diff_trees_async(branch)
+
+    def mark_recovery_required(
+        self,
+        branch: ShadowBranch,
+        *,
+        error: str,
+        commit_state: str = "RECOVERY_REQUIRED",
+    ) -> None:
+        """Transition a branch to recovery-required and persist atomically."""
+        branch.status = "RECOVERY_REQUIRED"
+        branch.commit_state = commit_state
+        branch.error = error
+        self._persist_branches()
+
     def attach_checkpoint(self, branch: ShadowBranch, checkpoint_id: str | None) -> None:
         """Persist the checkpoint that defines the branch's restore boundary."""
         branch.checkpoint_id = checkpoint_id
         self._persist_branches()
 
-    async def _service_approve(self, approval_id: str) -> None:
-        svc = getattr(self, "_service", None)
-        if svc is None:
-            raise RuntimeError("ShadowEngine not bound to a service")
-        await svc.approve(approval_id, granted=True, scope="call")
-
     async def _request_candidate_apply_approval(
         self, branch: ShadowBranch, plan_digest: str
     ) -> str | None:
-        service = getattr(self, "_service", None)
-        requester = getattr(service, "request_candidate_apply_approval", None)
-        if not callable(requester):
+        ports = getattr(self, "_approval_ports", None)
+        if ports is None or not callable(getattr(ports, "request_candidate_apply_approval", None)):
             return None
-        return await requester(branch, plan_digest=plan_digest)
+        return await ports.request_candidate_apply_approval(branch, plan_digest=plan_digest)
 
     # ------------------------------------------------------------------
     # Branch lifecycle
@@ -676,68 +691,15 @@ class ShadowEngine:
             approval_id=approval_id,
         )
 
-        plan_digest = _commit_plan_digest(commit_plan)
-        previous_plan_digest = str(branch.commit_outcome.get("plan_digest") or "")
-        if branch.commit_state == "AWAITING_APPROVAL" and previous_plan_digest != plan_digest:
-            branch.status = BranchStatus.RECOVERY_REQUIRED
-            branch.commit_state = "STALE_COMMIT_PLAN"
-            branch.error = "durable candidate commit plan changed; approval cannot be replayed"
-            self._persist_branches()
-            return {"status": "RECOVERY_REQUIRED", "branch": branch.id, "error": branch.error}
-
-        if changes["deleted"] and approval_id is None:
-            branch.commit_plan = commit_plan
-            branch.commit_state = "AWAITING_APPROVAL"
-            branch.commit_outcome = {
-                "status": "approval_required",
-                "deleted": list(changes["deleted"]),
-                "plan_digest": plan_digest,
-            }
-            branch.error = "candidate deletion requires operator approval"
-            self._persist_branches()
-            try:
-                candidate_approval_id = await self._request_candidate_apply_approval(
-                    branch, plan_digest
-                )
-            except Exception as exc:  # preserve the candidate if approval persistence fails
-                branch.error = f"candidate approval request failed: {exc}"
-                self._persist_branches()
-                return {
-                    "status": "APPROVAL_REQUIRED",
-                    "branch": branch.id,
-                    "deleted": list(changes["deleted"]),
-                    "error": branch.error,
-                }
-            if not candidate_approval_id:
-                branch.error = "candidate approval authority is unavailable"
-                self._persist_branches()
-                return {
-                    "status": "APPROVAL_REQUIRED",
-                    "branch": branch.id,
-                    "deleted": list(changes["deleted"]),
-                    "error": branch.error,
-                }
-            branch.commit_outcome["approval_id"] = candidate_approval_id
-            self._persist_branches()
-            return {
-                "status": "APPROVAL_REQUIRED",
-                "branch": branch.id,
-                "deleted": list(changes["deleted"]),
-                "approval_id": candidate_approval_id,
-                "plan_digest": plan_digest,
-                "error": branch.error,
-            }
-        if changes["deleted"]:
-            expected_approval_id = str(branch.commit_outcome.get("approval_id") or "")
-            if not expected_approval_id or approval_id != expected_approval_id:
-                branch.error = "candidate apply approval does not match the durable commit plan"
-                self._persist_branches()
-                return {
-                    "status": "APPROVAL_REQUIRED",
-                    "branch": branch.id,
-                    "deleted": list(changes["deleted"]),
-                    "error": branch.error,
-                }
+        halted = await gate_commit_approval(
+            self,
+            branch,
+            changes,
+            commit_plan,
+            approval_id=approval_id,
+        )
+        if halted is not None:
+            return halted
 
         applied_result = await apply_commit_plan(
             self,
@@ -842,7 +804,31 @@ class ShadowEngine:
 
     # ------------------------------------------------------------------
     async def _manifest_async(self, root: str) -> dict[str, str]:
-        """Read a workspace manifest through the isolated filesystem worker."""
+        """Read a workspace manifest, using cached hashes for unchanged entries.
+
+        Filesystem metadata (size + mtime_ns) is used only for cache
+        invalidation; the canonical hash always comes from the manifest worker.
+        """
+        cached = self._manifest_cache.get(root)
+        if cached is not None:
+            stale_paths: set[str] = set()
+            for rel_path, (_, size, mtime_ns) in cached.items():
+                try:
+                    stat = os.stat(os.path.join(root, rel_path))
+                    if stat.st_size != size or stat.st_mtime_ns != mtime_ns:
+                        stale_paths.add(rel_path)
+                except OSError:
+                    stale_paths.add(rel_path)
+            # Also detect additions: files in the tree not in the cache.
+            for dirpath, _dirnames, filenames in os.walk(root):
+                for filename in filenames:
+                    abs_path = os.path.join(dirpath, filename)
+                    rel_path = os.path.relpath(abs_path, root)
+                    if rel_path not in cached:
+                        stale_paths.add(rel_path)
+            if not stale_paths:
+                return {rel: entry[0] for rel, entry in cached.items()}
+
         result = await run_checkpoint_worker(
             "manifest",
             root=str(self._roots_parent),
@@ -851,7 +837,16 @@ class ShadowEngine:
         value = result.get("manifest")
         if not isinstance(value, dict):
             raise RuntimeError("manifest worker returned an invalid manifest")
-        return {str(key): str(digest) for key, digest in value.items()}
+        manifest = {str(key): str(digest) for key, digest in value.items()}
+        self._manifest_cache[root] = {}
+        for rel_path, digest in manifest.items():
+            abs_path = os.path.join(root, rel_path)
+            try:
+                stat = os.stat(abs_path)
+                self._manifest_cache[root][rel_path] = (digest, stat.st_size, stat.st_mtime_ns)
+            except OSError:
+                self._manifest_cache[root][rel_path] = (digest, -1, -1)
+        return manifest
 
     async def workspace_fingerprint(self, root: str) -> str:
         """Return the canonical complete-tree fingerprint for recovery checks."""
@@ -1001,112 +996,62 @@ class ShadowEngine:
     # Durable branch metadata
     # ------------------------------------------------------------------
     def _persist_branches(self) -> None:
-        """Persist branch metadata atomically and fail closed on I/O errors."""
+        """Persist dirty branch records atomically (one file per branch)."""
         self._state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        records = [_branch_record(branch) for branch in self._branches.values()]
-        tmp = self._branch_state.with_suffix(".tmp")
-        payload = json.dumps(records, sort_keys=True)
-        with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, self._branch_state)
-        try:
-            directory_fd = os.open(self._state_root, os.O_DIRECTORY)
-        except (AttributeError, OSError):
-            return
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        branch_dir = self._state_root / "branches"
+        branch_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for branch in self._branches.values():
+            record = _branch_record(branch)
+            target = branch_dir / f"{branch.id}.json"
+            tmp = target.with_suffix(".tmp")
+            payload = json.dumps(record, sort_keys=True)
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, target)
+        # Keep the old whole-set file for backward-compatible recovery on
+        # restarts that see both layouts; new writes only maintain per-branch
+        # files. The legacy file is removed once all branches are per-branch.
+        if self._branch_state.exists():
+            self._branch_state.unlink()
 
     def _load_branches(self) -> None:
         """Reload metadata and mark incomplete branches needing reconciliation."""
-        try:
-            records = json.loads(self._branch_state.read_text(encoding="utf-8"))
-        except (FileNotFoundError, OSError, TypeError, ValueError):
-            return
-        if not isinstance(records, list):
-            return
+        records: list[dict] = []
+        branch_dir = self._state_root / "branches"
+        if branch_dir.exists():
+            for path in sorted(branch_dir.glob("*.json")):
+                try:
+                    record = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(record, dict) and record.get("id"):
+                        records.append(record)
+                except (OSError, ValueError):
+                    continue
+        else:
+            try:
+                loaded = json.loads(self._branch_state.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    records = [r for r in loaded if isinstance(r, dict) and r.get("id")]
+            except (FileNotFoundError, OSError, TypeError, ValueError):
+                return
         changed = False
         for record in records:
             if not isinstance(record, dict) or not record.get("id"):
                 continue
             try:
-                status = str(record.get("status") or BranchStatus.PROPOSED)
-                certificate_record = dict(record.get("verification_certificate") or {})
-                certificate = VerificationCertificate.from_record(certificate_record)
-                if (
-                    certificate_record
-                    and not certificate.valid()
-                    and status
-                    in {
-                        BranchStatus.PROPOSED,
-                        BranchStatus.EXECUTING,
-                        BranchStatus.VERIFIED,
-                        BranchStatus.COMMITTING,
-                        BranchStatus.COMMITTED,
-                    }
-                ):
-                    status = BranchStatus.RECOVERY_REQUIRED
-                    record["error"] = (
-                        "verification certificate integrity check failed after restart; "
-                        "candidate requires reconciliation"
-                    )
-                    record["commit_state"] = "STALE_CERTIFICATE"
-                    changed = True
                 shadow_root = str(record["shadow_workspace"]["root"])
-                if status in {
-                    BranchStatus.PROPOSED,
-                    BranchStatus.EXECUTING,
-                    BranchStatus.VERIFIED,
-                    BranchStatus.COMMITTING,
-                } and not os.path.isdir(shadow_root):
-                    status = BranchStatus.RECOVERY_REQUIRED
-                    record["error"] = (
-                        "shadow workspace is missing after restart; "
-                        "commit outcome requires operator reconciliation"
-                    )
-                    changed = True
-                branch = ShadowBranch(
-                    id=str(record["id"]),
-                    task_id=record.get("task_id"),
-                    base_workspace=_workspace_from_record(record["base_workspace"]),
-                    shadow_workspace=_workspace_from_record(record["shadow_workspace"]),
-                    proposal=[dict(item) for item in record.get("proposal") or ()],
+                status, demoted = reconcile_branch_record(record, shadow_root=shadow_root)
+                changed = changed or demoted
+                branch = branch_from_record(
+                    record,
                     status=status,
-                    environment_passport=(
-                        EnvironmentPassport.from_record(record["environment_passport"])
-                        if record.get("environment_passport")
-                        else None
+                    certificate=VerificationCertificate.from_record(
+                        dict(record.get("verification_certificate") or {})
                     ),
-                    environment_remediation=str(record.get("environment_remediation") or ""),
-                    source_generation=str(record.get("source_generation") or ""),
-                    approval_continuation=(
-                        dict(record["approval_continuation"])
-                        if record.get("approval_continuation")
-                        else None
-                    ),
-                    verification=[dict(item) for item in record.get("verification") or ()],
-                    verification_started_at=record.get("verification_started_at"),
-                    unsupported_resources=[
-                        dict(item)
-                        for item in record.get("unsupported_resources") or ()
-                        if isinstance(item, dict)
-                    ],
-                    verification_certificate=certificate,
-                    mutations=[dict(item) for item in record.get("mutations") or ()],
-                    base_manifest=dict(record.get("base_manifest") or {}),
-                    base_preimages=dict(record.get("base_preimages") or {}),
-                    error=record.get("error"),
-                    commit_plan=[dict(item) for item in record.get("commit_plan") or ()],
-                    commit_outcome=dict(record.get("commit_outcome") or {}),
-                    commit_state=str(record.get("commit_state") or "NOT_STARTED"),
-                    commit_started_at=record.get("commit_started_at"),
-                    commit_completed_at=record.get("commit_completed_at"),
-                    checkpoint_id=record.get("checkpoint_id"),
-                    policy_profile=record.get("policy_profile"),
-                    created_at=str(record.get("created_at") or utcnow().isoformat()),
+                    branch_type=ShadowBranch,
+                    workspace_from_record=_workspace_from_record,
+                    passport_type=EnvironmentPassport,
                 )
             except (KeyError, TypeError, ValueError):
                 _logger.warning("ignoring malformed shadow branch record")

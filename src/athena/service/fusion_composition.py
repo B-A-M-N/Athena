@@ -38,8 +38,7 @@ class FusionComposition:
         """Build the single typed Fusion orchestrator for these resources."""
         from athena.fusion.orchestrator import FusionOrchestrator
 
-        return FusionOrchestrator(
-            typed_ports=FusionPorts(
+        return FusionOrchestrator(FusionPorts(
                 shadow=self.shadow,
                 checkpoints=self.checkpoints,
                 task_store=self.task_store,

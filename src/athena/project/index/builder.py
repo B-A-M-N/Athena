@@ -13,9 +13,8 @@ from typing import Any
 from athena.project.index.models import ProjectIndex
 from athena.project.index.lexical import extract_imports, extract_symbols
 from athena.project.index.semantic import SemanticProjectAnalyzer
+from athena.project.markers import PROFILE_FILES, SOURCE_EXTENSIONS
 from athena.project.profile import (
-    _PROFILE_FILES,
-    _SOURCE_EXTENSIONS,
     _is_environment_directory,
     ProjectInspector,
 )
@@ -92,7 +91,7 @@ class ProjectIndexBuilder:
             relative = path.relative_to(root_path).as_posix()
             record: dict[str, Any] = {
                 "path": relative,
-                "language": _SOURCE_EXTENSIONS.get(path.suffix.lower()),
+                "language": SOURCE_EXTENSIONS.get(path.suffix.lower()),
                 "size": 0,
                 "sha256": None,
             }
@@ -235,7 +234,7 @@ class ProjectIndexBuilder:
                 if old is not None and not changed
                 else {
                     "path": relative,
-                    "language": _SOURCE_EXTENSIONS.get(path.suffix.lower()),
+                    "language": SOURCE_EXTENSIONS.get(path.suffix.lower()),
                     "size": 0,
                     "sha256": None,
                 }
@@ -243,7 +242,7 @@ class ProjectIndexBuilder:
             record.update(
                 {
                     "path": relative,
-                    "language": _SOURCE_EXTENSIONS.get(path.suffix.lower()),
+                    "language": SOURCE_EXTENSIONS.get(path.suffix.lower()),
                     "size": int(stat.st_size) if stat is not None else 0,
                     "mtime_ns": int(stat.st_mtime_ns) if stat is not None else 0,
                 }
@@ -470,7 +469,7 @@ class ProjectIndexBuilder:
         )
         configs = tuple(
             sorted(
-                record["path"] for record in records if Path(record["path"]).name in _PROFILE_FILES
+                record["path"] for record in records if Path(record["path"]).name in PROFILE_FILES
             )
         )
         revision_payload = "\n".join(
@@ -611,7 +610,7 @@ class ProjectIndexBuilder:
         for record in records:
             relative = str(record["path"])
             path = Path(relative)
-            if path.suffix.lower() not in _SOURCE_EXTENSIONS:
+            if path.suffix.lower() not in SOURCE_EXTENSIONS:
                 continue
             without_suffix = relative[: -len(path.suffix)]
             dotted = without_suffix.replace("/", ".")

@@ -21,6 +21,7 @@ from athena.protocol.capabilities import (
 )
 from athena.protocol.reality_semantics import RealitySemantics
 from athena.schema import validate_schema
+from athena.synthesis.dependency_binding import dependency_paths
 from athena.synthesis.models import SyntheticCapability
 
 _logger = logging.getLogger("athena.synthesis.runtime")
@@ -45,10 +46,12 @@ class GeneratedExecutor:
         proof_sink: Any = None,
         candidate_sink: Any = None,
     ) -> None:
-        if set(runtime_effects) & {"WRITE_LOCAL", "DELETE"} and workspace_binding is None:
-            raise ValueError(
-                "generated mutating capability requires host-derived workspace binding"
-            )
+        resolved_effects = frozenset(EffectClass(effect) for effect in runtime_effects)
+        if resolved_effects & {EffectClass.WRITE_LOCAL, EffectClass.DELETE}:
+            if workspace_binding is None:
+                raise ValueError(
+                    "generated mutating capability requires host-derived workspace binding"
+                )
         self.engine = engine
         self.cap = cap
         self.child = child
@@ -67,19 +70,22 @@ class GeneratedExecutor:
             output_schema=cap.output_schema,
             # The executable is sandboxed with this effective authority; the
             # generated declaration remains audit metadata only.
-            effects=frozenset(EffectClass(effect) for effect in runtime_effects),
+            effects=resolved_effects,
             # Generated calls have no operation argument from which the legacy
             # dispatcher heuristic could recover their complete envelope.
-            effect_resolver=lambda _arguments: frozenset(
-                EffectClass(effect) for effect in runtime_effects
-            ),
+            effect_resolver=lambda _arguments: resolved_effects,
             reality_semantics=RealitySemantics(
                 workspace_binding=workspace_binding or "process",
                 opaque_execution=True,
                 reversible=False,
                 environment_mutation=bool(
-                    set(runtime_effects)
-                    & {"network_write", "external_message", "external_publish", "privileged"}
+                    resolved_effects
+                    & {
+                        EffectClass.NETWORK_WRITE,
+                        EffectClass.EXTERNAL_MESSAGE,
+                        EffectClass.EXTERNAL_PUBLISH,
+                        EffectClass.PRIVILEGED,
+                    }
                 ),
                 verification_floor="standard",
             ),
@@ -184,7 +190,7 @@ class GeneratedExecutor:
     async def _run(self, request, context):
         payload = json.dumps(dict(request.arguments or {}))
         workspace_root = context.workspace.root if context is not None else None
-        dependency_paths = self.engine._dependency_paths(
+        resolved_dependency_paths = dependency_paths(
             self.cap.required_dependencies,
             workspace_root,
             expected_fingerprint=(
@@ -200,7 +206,7 @@ class GeneratedExecutor:
             timeout=30,
             workspace_root=workspace_root,
             effects=self.engine._authority_values(self.cap),
-            python_paths=dependency_paths,
+            python_paths=resolved_dependency_paths,
             context=context,
             request=request,
         )

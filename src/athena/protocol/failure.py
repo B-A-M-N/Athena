@@ -6,15 +6,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from athena.protocol.errors import (
-    AthenaError,
-    CapabilityError,
-    ExecutionError,
-    ModelUnavailable,
-    PolicyDenied,
-    ProviderError,
-    RequestCancelled,
-    TaskError,
+from athena.protocol.failure_classes import (
+    classify_exception,
+    failure_code,
+    failure_message,
 )
 
 
@@ -120,78 +115,13 @@ def failure_from_exception(exc: BaseException) -> FailureInfo:
     exception becomes a durable task outcome, so error strings must never be
     used to infer the stage or severity of that outcome.
     """
-    message = str(exc) or type(exc).__name__
-    code = str(getattr(exc, "code", "") or "worker_failure")
-    if isinstance(exc, ModelUnavailable):
-        return FailureInfo(
-            message=message,
-            code=code,
-            stage="model_admission",
-            kind="model_routing",
-            fatal=True,
-        )
-    if isinstance(exc, ProviderError):
-        return FailureInfo(
-            message=message,
-            code=code,
-            stage="model_provider",
-            kind="model_provider",
-            fatal=True,
-        )
-    if isinstance(exc, CapabilityError):
-        return FailureInfo(
-            message=message,
-            code=code,
-            stage="capability",
-            kind="capability",
-            fatal=True,
-        )
-    if isinstance(exc, ExecutionError):
-        return FailureInfo(
-            message=message,
-            code=code,
-            stage="execution",
-            kind="execution",
-            fatal=True,
-        )
-    if isinstance(exc, PolicyDenied):
-        return FailureInfo(
-            message=message,
-            code=code,
-            stage="policy",
-            kind="policy",
-            fatal=True,
-        )
-    if isinstance(exc, RequestCancelled):
-        return FailureInfo(
-            message=message,
-            code=code,
-            stage="task",
-            kind="task",
-            fatal=False,
-        )
-    if isinstance(exc, TaskError):
-        return FailureInfo(
-            message=message,
-            code=code,
-            stage="task",
-            kind="task",
-            fatal=True,
-        )
-    if isinstance(exc, AthenaError):
-        return FailureInfo(
-            message=message,
-            code=code,
-            stage="task",
-            kind="task",
-            fatal=True,
-        )
+    stage, kind, fatal = classify_exception(exc)
     return FailureInfo(
-        message=message,
-        code=code,
-        stage="task",
-        kind="task",
-        fatal=True,
+        message=failure_message(exc),
+        code=failure_code(exc),
+        stage=stage,
+        kind=kind,
+        fatal=fatal,
     )
 
 

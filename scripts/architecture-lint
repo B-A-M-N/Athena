@@ -195,9 +195,9 @@ def _domain_host_hits(root: Path, path: Path, rel: str, text: str) -> list[Hit]:
             return False
         base = node.value
         if isinstance(base, ast.Attribute):
-            return base.attr in {"_host", "service", "_service", "host", "_ports"}
+            return base.attr in {"_host", "service", "_service", "host", "_ports", "runtime"}
         if isinstance(base, ast.Name):
-            return base.id in {"_host", "service", "_service", "host", "_ports"}
+            return base.id in {"_host", "service", "_service", "host", "_ports", "runtime"}
         return False
 
     def _hit(node: ast.AST, detail: str) -> None:
@@ -232,11 +232,11 @@ def _domain_host_hits(root: Path, path: Path, rel: str, text: str) -> list[Hit]:
                         (
                             isinstance(receiver, ast.Attribute)
                             and receiver.attr
-                            in {"_host", "service", "_service", "host", "_ports"}
+                            in {"_host", "service", "_service", "host", "_ports", "runtime"}
                         )
                         or (
                             isinstance(receiver, ast.Name)
-                            and receiver.id in {"_host", "service", "_service", "host", "_ports"}
+                            and receiver.id in {"_host", "service", "_service", "host", "_ports", "runtime"}
                         )
                     )
                     if receiver_is_host:

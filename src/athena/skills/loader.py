@@ -12,13 +12,25 @@ Precedence for a duplicated name+version (highest wins):
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
-import re
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from athena.protocol.messages import Provenance, SourceType, TrustClass
+from athena.skills.discovery import (
+    SCOPE_ORDER as _SCOPE_ORDER,
+    iter_skill_roots as _iter_skill_roots,
+    scope_for as _scope_for,
+    skill_filename as _skill_filename,
+)
+from athena.skills.frontmatter import (
+    FRONTMATTER_RE as _FRONTMATTER_RE,
+    int_version as _int_version,
+    json_safe as _json_safe,
+    parse_frontmatter_minimal as _parse_frontmatter_minimal,
+    trust_from as _trust_from,
+    triggers_from as _triggers_from,
+)
 from athena.skills.models import Skill
 from athena.skills.validator import SkillValidator
 
@@ -39,15 +51,6 @@ except Exception:  # pragma: no cover - exercised only when pyyaml is absent.
         return _parse_frontmatter_minimal(text)
 
 
-_FRONTMATTER_RE = re.compile(r"\A\s*---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n", re.DOTALL)
-_SKILL_FILENAMES = frozenset({"SKILL.md", "skill.md"})
-_SCOPE_ORDER = {"bundled": 0, "user": 1, "project": 2}
-_DEFAULT_SCOPE_TRUST = {
-    "bundled": TrustClass.AUTHORITY,
-    "project": TrustClass.CONFIGURED_INSTRUCTION,
-    "user": TrustClass.USER_CONTENT,
-}
-
 logger = logging.getLogger(__name__)
 
 
@@ -62,64 +65,6 @@ def _content_hash(skill: Skill) -> str:
         )
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
-
-
-def _parse_frontmatter_minimal(text: str) -> dict | None:
-    """Fallback front-matter parser for environments without pyyaml.
-
-    Accepts either the full text (with ``---`` delimiters) or just the
-    inner front-matter content between the delimiters.
-    """
-    match = _FRONTMATTER_RE.match(text)
-    if match:
-        inner = match.group(1)
-    else:
-        inner = text
-    result: dict = {}
-    for line in inner.splitlines():
-        line = line.strip()
-        if not line or ":" not in line:
-            continue
-        key, _, value = line.partition(":")
-        result[key.strip()] = value.strip().strip("'\"")
-    return result
-
-
-def _triggers_from(raw: object) -> tuple[str, ...]:
-    if isinstance(raw, str):
-        return tuple(p.strip() for p in raw.split(",") if p.strip())
-    if isinstance(raw, (list, tuple)):
-        return tuple(str(i).strip() for i in raw if str(i).strip())
-    return ()
-
-
-def _int_version(raw: object, fallback: int = 1) -> int:
-    if isinstance(raw, bool):
-        return fallback
-    if isinstance(raw, int):
-        return max(1, raw)
-    if isinstance(raw, str) and raw.isdigit():
-        return max(1, int(raw))
-    return fallback
-
-
-def _trust_from(meta: dict, scope: str, explicit: TrustClass | None) -> TrustClass:
-    if explicit is not None:
-        return explicit
-    trust_raw = (meta.get("trust") or "").lower()
-    if trust_raw:
-        try:
-            return TrustClass(trust_raw)
-        except ValueError:
-            pass
-    return _DEFAULT_SCOPE_TRUST.get(scope, TrustClass.USER_CONTENT)
-
-
-def _json_safe(raw: object) -> dict:
-    try:
-        return json.loads(json.dumps(raw or {}))
-    except Exception:
-        return {}
 
 
 class SkillLoader:
@@ -366,37 +311,6 @@ class SkillLoader:
     def _record_error(self, message: str) -> None:
         logger.warning("skill loader: %s", message)
         self.errors.append(message)
-
-
-def _scope_for(pth, project_dir, user_dir, bundled_dir) -> str:
-    def under(cfg) -> bool:
-        try:
-            return cfg is not None and Path(pth).resolve().is_relative_to(Path(cfg).resolve())
-        except Exception:
-            return False
-
-    if under(project_dir):
-        return "project"
-    if under(user_dir):
-        return "user"
-    if under(bundled_dir):
-        return "bundled"
-    return "local"
-
-
-def _iter_skill_roots(root: Path) -> Iterator[Path]:
-    if not root.is_dir():
-        return
-    for candidate in root.rglob("*"):
-        if candidate.is_file() and candidate.name in _SKILL_FILENAMES:
-            yield candidate.parent
-
-
-def _skill_filename(skill_root: Path) -> str:
-    for name in ("SKILL.md", "skill.md"):
-        if (skill_root / name).is_file():
-            return name
-    return "SKILL.md"
 
 
 def _read_text(path: Path) -> str | None:

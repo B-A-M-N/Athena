@@ -549,6 +549,16 @@ class EventStore:
         )
         return [_row_to_event(r) for r in rows]
 
+    async def list_trigger_observations(self, task_id: str, *, limit: int = 20) -> list[Event]:
+        """Return the most recent events carrying a trigger observation for a task."""
+        await self.flush_fast_events(task_id)
+        rows = await self._db.fetch_all(
+            "SELECT * FROM events WHERE task_id = ? AND payload LIKE '%trigger_event%'"
+            " ORDER BY sequence DESC LIMIT ?",
+            (task_id, int(limit)),
+        )
+        return [_row_to_event(r) for r in reversed(rows)]
+
     async def list_recent(
         self,
         *,

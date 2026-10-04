@@ -64,18 +64,21 @@ class DurableClaimMixin:
         )
         if self._scope_task_id is not None and claim.task_id != self._scope_task_id:
             raise ValueError("record_durable task_id does not match registry scope")
-        if claim.task_id is not None:
-            await store.save_claim(
-                {
-                    "id": claim.id,
-                    "task_id": claim.task_id,
-                    "text": claim.text,
-                    "status": claim.status,
-                    "evidence": claim.evidence,
-                    "depends_on_paths": list(claim.depends_on_paths),
-                    "depends_on": [ref.to_record() for ref in claim.depends_on],
-                }
-            )
+        effective_task_id = claim.task_id or self._scope_task_id
+        if effective_task_id is None:
+            raise ValueError("durable claim requires an explicit task scope")
+        claim.task_id = effective_task_id
+        await store.save_claim(
+            {
+                "id": claim.id,
+                "task_id": claim.task_id,
+                "text": claim.text,
+                "status": claim.status,
+                "evidence": claim.evidence,
+                "depends_on_paths": list(claim.depends_on_paths),
+                "depends_on": [ref.to_record() for ref in claim.depends_on],
+            }
+        )
         self._claims[claim.id] = claim
         return claim
 

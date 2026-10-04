@@ -6,7 +6,44 @@ import enum
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-__all__ = ["DispatchReceipt", "EvidenceObligation", "WorkIntent"]
+__all__ = [
+    "CompletionProofMode",
+    "DispatchReceipt",
+    "EvidenceObligation",
+    "WorkIntent",
+    "stricter_completion_mode",
+]
+
+
+class CompletionProofMode(str, enum.Enum):
+    """Explicit completion-proof authority for a typed task plan."""
+
+    STATE_OR_EVIDENCE = "STATE_OR_EVIDENCE"
+    EVIDENCE_REQUIRED = "EVIDENCE_REQUIRED"
+
+
+def stricter_completion_mode(
+    persisted: "CompletionProofMode | str | None",
+    derived: "CompletionProofMode | str | None",
+) -> CompletionProofMode:
+    """Return the stricter of two completion-proof modes."""
+
+    def _mode(value: "CompletionProofMode | str | None") -> CompletionProofMode:
+        if value is None:
+            return CompletionProofMode.EVIDENCE_REQUIRED
+        if isinstance(value, CompletionProofMode):
+            return value
+        try:
+            return CompletionProofMode(str(value))
+        except ValueError:
+            return CompletionProofMode.EVIDENCE_REQUIRED
+
+    a, b = _mode(persisted), _mode(derived)
+    order = {
+        CompletionProofMode.STATE_OR_EVIDENCE: 0,
+        CompletionProofMode.EVIDENCE_REQUIRED: 1,
+    }
+    return a if order[a] >= order[b] else b
 
 
 class WorkIntent(str, enum.Enum):
@@ -38,7 +75,7 @@ class EvidenceObligation:
     causal_proof_required: bool = False
     external_receipt_required: bool = False
     unsatisfiable: bool = False
-    completion_proof_mode: str = "EVIDENCE_REQUIRED"
+    completion_proof_mode: CompletionProofMode = CompletionProofMode.EVIDENCE_REQUIRED
 
     @classmethod
     def from_record(cls, raw: dict) -> "EvidenceObligation":
@@ -50,7 +87,9 @@ class EvidenceObligation:
             causal_proof_required=bool(raw.get("causal_proof_required", False)),
             external_receipt_required=bool(raw.get("external_receipt_required", False)),
             unsatisfiable=bool(raw.get("unsatisfiable", False)),
-            completion_proof_mode=str(raw.get("completion_proof_mode") or "EVIDENCE_REQUIRED"),
+            completion_proof_mode=CompletionProofMode(
+                str(raw.get("completion_proof_mode") or "EVIDENCE_REQUIRED")
+            ),
         )
 
     @property

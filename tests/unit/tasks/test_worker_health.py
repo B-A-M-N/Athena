@@ -24,6 +24,9 @@ class _Tasks:
             raise self.finalize_error
         raise AssertionError("test task manager should not finalize")
 
+    async def claim_with_lease(self, *args, **kwargs):
+        return await self._store.claim_with_lease(*args, **kwargs)
+
 
 async def _never_run(_task_id):
     raise AssertionError("kernel should not run")

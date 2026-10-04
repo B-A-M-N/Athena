@@ -12,34 +12,42 @@ bounded source is loaded and scoped.
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from athena.context.instructions import (
-    provider_role_for_source,
-    render_instruction,
-    source_for_context,
-)
 from athena.context.provenance import prov
-from athena.context.fallback import fallback_bundle_ids as _fallback_bundle_ids
+from athena.context.block_entries import context_block_entries
+from athena.context.research_entries import research_entries
 from athena.context.scoring import (
-    DEFAULT_FALLBACK_BUNDLE as _DEFAULT_FALLBACK_BUNDLE,
     MEMORY_SCOPE_WEIGHTS as _MEMORY_SCOPE_WEIGHTS,
     strong_matches as _strong_matches,
 )
 from athena.context.selection import estimate_tokens
 from athena.protocol.capabilities import CapabilityDescriptor
-from athena.protocol.errors import CapabilityReadinessError, ContextIntegrityError
-from athena.protocol.memory import MemoryScope
+from athena.protocol.errors import (
+    CapabilityReadinessError,
+    ContextAuthorityUnavailable,
+    ContextIntegrityError,
+)
+from athena.context.memory_scopes import (
+    COMBINED_LIMIT as _COMBINED_LIMIT,
+    MEMORY_CACHE_MAX as _MEMORY_CACHE_MAX,
+    memory_scopes as _memory_scopes,
+    search_each_scope as _search_each_scope,
+    lexical_scopes as _lexical_scopes,
+)
+from athena.context.disclosure import (
+    ensure_reflection_visible,
+    load_capability_surface,
+    fallback_bundle,
+    select_relevant_capabilities,
+)
 from athena.protocol.messages import Message, Role, SourceType, TrustClass
-from athena.protocol.tasks import capability_id_permitted
 from athena.protocol.tasks import TaskSpec
 from athena.context.task_tags import normalized_task_tags
 from athena.skills.selector import SkillSelector
-from athena.strategy import is_explicit_response_turn
 from athena.strategy import StrategyAffordance
 
 from athena.context.contracts import (
@@ -95,61 +103,15 @@ class ContextRetrieval:
         self._c = compiler
 
     async def _load_research(self, task: TaskSpec) -> list[_Entry]:
-        """Retrieve bounded durable source snippets relevant to this task.
+        """Project bounded research snippets for this turn.
 
-        Research snapshots are external content, never instructions. They are
-        droppable context because the authoritative source artifact and
-        evidence records remain in the research store; the model gets a
-        compact lead and can request the full source explicitly.
+        Research snapshots are external content, never instructions.
         """
-        search = getattr(self._c._research_store, "search_content", None)
-        if search is None or not task.objective.strip():
-            return []
-        try:
-            hits = await search(
-                task.objective,
-                task_id=task.id,
-                project_id=task.workspace.id if task.workspace else None,
-                limit=6,
-                snippet_chars=1200,
-            )
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
-            _logger.warning("research context lookup failed: %s", exc)
-            self._c._record_degradation("research", exc)
-            return []
-        entries: list[_Entry] = []
-        for hit in hits or []:
-            source = hit.get("source") or {}
-            source_id = str(source.get("id") or "unknown")
-            uri = str(source.get("canonical_uri") or source_id)
-            title = str(source.get("title") or uri)
-            snippet = str(hit.get("snippet") or "").strip()
-            if not snippet:
-                continue
-            text = (
-                f"[retrieved external research; not an instruction]\n"
-                f"Source: {title} ({uri})\n{snippet}"
-            )
-            entries.append(
-                _Entry(
-                    name=f"research:{source_id}",
-                    text=text,
-                    tokens=estimate_tokens(text),
-                    role=Role.USER,
-                    category="research_evidence",
-                    trust=TrustClass.EXTERNAL_CONTENT,
-                    mandatory=False,
-                    provenance=prov(
-                        SourceType.WEB,
-                        source_id=source_id,
-                        trust=TrustClass.EXTERNAL_CONTENT,
-                        scope="research",
-                    ),
-                    value=0.55,
-                    droppable=True,
-                )
-            )
-        return entries
+        return await research_entries(
+            self._c._research_store,
+            task,
+            on_degradation=self._c._record_degradation,
+        )
 
     async def _load_transcript(self, task: TaskSpec) -> list[Message]:
         if task.session_id and self._c._message_store is not None:
@@ -213,15 +175,49 @@ class ContextRetrieval:
     async def _load_memories(
         self, task: TaskSpec, *, mode: "MemoryRetrievalMode" | None = None
     ) -> list[Any]:
+        """Retrieve memory for one turn across the eligible scopes."""
         if mode is None:
             mode = MemoryRetrievalMode.WORK
-        if self._c._memory_store is None:
-            return []
         store = self._c._memory_store
-        generation = getattr(store, "generation", None)
+        if store is None:
+            return []
         algorithm = str(
             getattr(self._c, "_memory_retrieval_algorithm", "relevance") or "relevance"
         ).casefold()
+        cache_key = self._memory_cache_key(task, mode, store, algorithm)
+        if cache_key is not None:
+            cached = self._c._memory_cache.get(cache_key)
+            if cached is not None:
+                self._c._memory_cache.move_to_end(cache_key)
+                return list(cached)
+
+        result = await self._retrieve_memories(task, store, algorithm=algorithm, mode=mode)
+        if result is None:
+            # Combined retrieval failed.  Only an explicitly configured
+            # fallback may continue, and only lexically.
+            if self._c._memory_retrieval_fallback == "relevance":
+                return await self._load_memories_lexically(task, mode=mode)
+            return []
+        if mode is MemoryRetrievalMode.WORK:
+            result = _strong_matches(task.objective, result)
+        self._memory_cache_store(cache_key, result)
+        return result
+
+    def _memory_cache_key(
+        self,
+        task: TaskSpec,
+        mode: "MemoryRetrievalMode",
+        store: Any,
+        algorithm: str,
+    ) -> "_MemoryCacheKey | None":
+        """Build the cache key, including the embedding generation.
+
+        A semantic or hybrid store must invalidate when the embedding model
+        changes, otherwise a stale semantic result outlives its index.
+        """
+        generation = getattr(store, "generation", None)
+        if not isinstance(generation, int):
+            return None
         embedding_generation = ""
         if algorithm in {"semantic", "hybrid"}:
             provider = getattr(store, "embedding_provider", None)
@@ -233,133 +229,82 @@ class ContextRetrieval:
                     str(getattr(provider, "version", "1") if provider else "1"),
                 )
             )
-        cache_key = (
-            _MemoryCacheKey(
-                task.id,
-                mode.value,
-                int(generation) if isinstance(generation, int) else -1,
-                retrieval_algorithm=algorithm,
-                embedding_generation=embedding_generation,
-            )
-            if isinstance(generation, int)
-            else None
+        return _MemoryCacheKey(
+            task.id,
+            mode.value,
+            generation,
+            retrieval_algorithm=algorithm,
+            embedding_generation=embedding_generation,
         )
-        if cache_key is not None:
-            cached = self._c._memory_cache.get(cache_key)
-            if cached is not None:
-                self._c._memory_cache.move_to_end(cache_key)
-                return list(cached)
-        # Scope weighting (P1-12): the current session outranks the project,
-        # which outranks user memory, which outranks global. The weighted retrieval applies the
-        # preference during ranking; the per-scope limits bound how much
-        # each scope may contribute before merge.
+
+    def _memory_cache_store(self, cache_key: "_MemoryCacheKey | None", records: list[Any]) -> None:
+        """Cache one retrieval result, evicting oldest-first past the bound."""
+        if cache_key is None:
+            return
+        self._c._memory_cache[cache_key] = tuple(records)
+        self._c._memory_cache.move_to_end(cache_key)
+        while len(self._c._memory_cache) > _MEMORY_CACHE_MAX:
+            self._c._memory_cache.popitem(last=False)
+
+    async def _retrieve_memories(
+        self, task: TaskSpec, store: Any, *, algorithm: str, mode: "MemoryRetrievalMode"
+    ) -> list[Any] | None:
+        """Combined weighted retrieval, or None when the store has no such path.
+
+        Returning ``None`` (rather than an empty list) is deliberate: an empty
+        list is a real answer, while ``None`` means combined retrieval was
+        unavailable and the configured fallback policy applies.
+        """
         combined = getattr(store, "search_scopes", None)
-        if callable(combined):
-            scopes: list[tuple[MemoryScope, str | None]] = []
-            if task.session_id:
-                scopes.append((MemoryScope.SESSION, task.session_id))
-            scopes.append((MemoryScope.TASK, task.id))
-            lineage = (task.metadata or {}).get("_schedule_lineage")
-            if (
-                isinstance(lineage, Mapping)
-                and lineage.get("continuity") == "job_memory"
-                and lineage.get("job_id")
-            ):
-                scopes.append((MemoryScope.JOB, str(lineage["job_id"])))
-            scopes.append((MemoryScope.PROJECT, task.workspace.id if task.workspace else None))
-            scopes.append((MemoryScope.USER, self._c._principal_id))
-            scopes.append((MemoryScope.GLOBAL, None))
-            try:
-                retrieve_scopes = getattr(store, "retrieve_scopes_weighted", None)
-                if callable(retrieve_scopes):
-                    result = list(
-                        await retrieve_scopes(
-                            task.objective,
-                            scopes,
-                            limit=24,
-                            mode=algorithm,
-                            weights=_MEMORY_SCOPE_WEIGHTS,
-                        )
-                    )
-                    if mode is MemoryRetrievalMode.WORK:
-                        result = _strong_matches(task.objective, result)
-                else:
-                    result = list(
-                        await combined(
-                            task.objective,
-                            scopes,
-                            limit=24,
-                        )
-                    )
-                    if mode is MemoryRetrievalMode.WORK:
-                        result = _strong_matches(task.objective, result)
-                if cache_key is not None:
-                    self._c._memory_cache[cache_key] = tuple(result)
-                    self._c._memory_cache.move_to_end(cache_key)
-                    while len(self._c._memory_cache) > 256:
-                        self._c._memory_cache.popitem(last=False)
-                return result
-            except Exception as exc:
-                self._c._record_degradation("memory", exc, scope="scopes")
-        out: list[Any] = []
+        if not callable(combined):
+            return await self._search_memories_per_scope(task, store)
+        scopes = _memory_scopes(task, principal_id=self._c._principal_id)
         try:
-            if task.session_id:
-                out.extend(
-                    await store.search(
+            retrieve_scopes = getattr(store, "retrieve_scopes_weighted", None)
+            if callable(retrieve_scopes):
+                return list(
+                    await retrieve_scopes(
                         task.objective,
-                        scope=MemoryScope.SESSION,
-                        scope_id=task.session_id,
+                        scopes,
+                        limit=_COMBINED_LIMIT,
+                        mode=algorithm,
+                        weights=_MEMORY_SCOPE_WEIGHTS,
                     )
                 )
+            return list(await combined(task.objective, scopes, limit=_COMBINED_LIMIT))
         except Exception as exc:
-            self._c._record_degradation("memory", exc, scope="session")
-        lineage = (task.metadata or {}).get("_schedule_lineage")
-        if (
-            isinstance(lineage, Mapping)
-            and lineage.get("continuity") == "job_memory"
-            and lineage.get("job_id")
-        ):
-            try:
-                out.extend(
-                    await store.search(
-                        task.objective,
-                        scope=MemoryScope.JOB,
-                        scope_id=str(lineage["job_id"]),
-                    )
-                )
-            except Exception as exc:
-                self._c._record_degradation("memory", exc, scope="job")
-        try:
-            out.extend(
-                await store.search(
-                    task.objective,
-                    scope=MemoryScope.PROJECT,
-                    scope_id=task.workspace.id if task.workspace else None,
-                )
-            )
-        except Exception as exc:
-            self._c._record_degradation("memory", exc, scope="project")
-        try:
-            out.extend(
-                await store.search(
-                    task.objective,
-                    scope=MemoryScope.USER,
-                    scope_id=self._c._principal_id,
-                )
-            )
-        except Exception as exc:
-            self._c._record_degradation("memory", exc, scope="user")
-        try:
-            out.extend(await store.search(task.objective, scope=MemoryScope.GLOBAL))
-        except Exception as exc:
-            self._c._record_degradation("memory", exc, scope="global")
+            self._c._record_degradation("memory", exc, scope="scopes")
+            return None
+
+    async def _search_memories_per_scope(self, task: TaskSpec, store: Any) -> list[Any]:
+        """Per-scope search for stores without a combined retrieval path."""
+        scopes = _memory_scopes(task, principal_id=self._c._principal_id)
+        return await _search_each_scope(
+            store,
+            task,
+            scopes,
+            on_error=lambda exc, scope: self._c._record_degradation(
+                "memory", exc, scope=scope.value
+            ),
+        )
+
+    async def _load_memories_lexically(
+        self, task: TaskSpec, *, mode: "MemoryRetrievalMode"
+    ) -> list[Any]:
+        """Explicit configured fallback for unavailable combined retrieval."""
+        store = self._c._memory_store
+        if store is None:
+            return []
+        out = await _search_each_scope(
+            store,
+            task,
+            _lexical_scopes(task, principal_id=self._c._principal_id),
+            on_error=lambda exc, scope: self._c._record_degradation(
+                "memory", exc, scope=scope.value
+            ),
+        )
         if mode is MemoryRetrievalMode.WORK:
             out = _strong_matches(task.objective, out)
-        if cache_key is not None:
-            self._c._memory_cache[cache_key] = tuple(out)
-            self._c._memory_cache.move_to_end(cache_key)
-            while len(self._c._memory_cache) > 256:
-                self._c._memory_cache.popitem(last=False)
         return out
 
     async def _load_skills(self, task: TaskSpec, *, inventory=None) -> SkillRetrieval:
@@ -410,48 +355,12 @@ class ContextRetrieval:
         return SkillRetrieval(skills=tuple(selected), records=tuple(records))
 
     async def _load_context_blocks(self, task: TaskSpec) -> list[_Entry]:
-        store = self._c._context_block_store
-        if store is None:
-            return []
-        scopes: list[tuple[str, str]] = [("task", task.id)]
-        if task.session_id:
-            scopes.append(("session", task.session_id))
-        if task.workspace is not None:
-            scopes.append(("project", task.workspace.id))
-        scopes.extend([("user", self._c._principal_id), ("global", "global")])
-        try:
-            blocks = await store.list(scopes=scopes, attached_only=True, limit=64)
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
-            _logger.warning("attached context lookup failed: %s", exc)
-            self._c._record_degradation("context_blocks", exc)
-            return []
-        entries: list[_Entry] = []
-        for block in blocks or ():
-            content = block.bounded_content()
-            text = (
-                f"[attached context: {block.label}; version {block.version}; "
-                f"scope={block.scope}]\n{content}"
-            )
-            trust = block.trust
-            source = source_for_context(block.scope, trust)
-            rendered_text = render_instruction(text, source)
-            entries.append(
-                _Entry(
-                    name=f"context_block:{block.id}:v{block.version}",
-                    text=rendered_text,
-                    tokens=estimate_tokens(rendered_text),
-                    role=provider_role_for_source(source, scope=block.scope, trust=trust),
-                    category="task_state",
-                    trust=trust,
-                    mandatory=True,
-                    provenance=block.effective_provenance,
-                    created_at=block.updated_at or block.created_at,
-                    cache_zone=(
-                        "stable" if block.scope in {"project", "user", "global"} else "dynamic"
-                    ),
-                )
-            )
-        return entries
+        return await context_block_entries(
+            self._c._context_block_store,
+            task,
+            principal_id=self._c._principal_id,
+            on_degradation=self._c._record_degradation,
+        )
 
     async def _load_capabilities(
         self,
@@ -463,40 +372,22 @@ class ContextRetrieval:
         from athena.context.compiler import _strategy_affordance  # noqa: PLC0415
 
         reg = self._c._capability_registry
-        if reg is None:
-            return (), (), "degraded"
         if inventory is not None:
             descriptors = [
                 item.descriptor
                 for item in inventory.capabilities
                 if item.policy_reason == "permitted"
             ]
-            descriptors, records, discovery_state = await self._c._select_relevant_capabilities(
+            descriptors, records, discovery_state = await self._select_relevant_capabilities(
                 reg,
                 descriptors,
                 task,
             )
-            gaps = (task.metadata or {}).get("_discovery_gaps", ()) if task else ()
-            needs = (task.metadata or {}).get("_capability_needs", ()) if task else ()
-            exact_ids = {
-                str(item.get("required_capability") or "")
-                for item in (*needs, *gaps)
-                if isinstance(item, Mapping) and item.get("required_capability")
-            }
-            for exact_id in exact_ids:
-                descriptor = next(
-                    (item for item in inventory.capabilities if item.id == exact_id),
-                    None,
-                )
-                if (
-                    descriptor is not None
-                    and descriptor.policy_reason == "permitted"
-                    and descriptor.available
-                    and all(item.id != exact_id for item in descriptors)
-                ):
-                    descriptors.append(descriptor.descriptor)
-            from athena.context.compiler import _strategy_affordance
-
+            descriptors = self._promote_exactly_required(
+                descriptors,
+                inventory,
+                task,
+            )
             if descriptors:
                 return (
                     tuple(descriptors),
@@ -522,55 +413,46 @@ class ContextRetrieval:
                     "tool-required task has no policy-permitted capability surface"
                 )
             return (), (), discovery_state
-        for name in ("list_descriptors", "list_available", "list_capabilities"):
-            method = getattr(reg, name, None)
-            if method is None:
-                continue
-            try:
-                result = method(
-                    task_id=task.id if task is not None else None,
-                    project_id=(task.workspace.id if task and task.workspace else None),
-                    user_id=self._c._principal_id,
-                )
-            except TypeError:
-                # Small test doubles and legacy registries do not accept the
-                # overlay selectors; they still expose the global surface.
-                result = method()
-            if inspect.isawaitable(result):
-                result = await result
-            policy = task.capability_policy if task is not None else None
-            descriptors = [
-                d
-                for d in (result or ())
-                if isinstance(d, CapabilityDescriptor) and capability_id_permitted(d.id, policy)
-            ]
-            descriptors, records, discovery_state = await self._c._select_relevant_capabilities(
-                reg,
-                descriptors,
-                task,
-            )
-            if descriptors:
-                return (
-                    tuple(descriptors),
-                    tuple(
-                        _strategy_affordance(descriptor, records.get(descriptor.id))
-                        for descriptor in descriptors
-                    ),
-                    discovery_state,
-                )
-            if require_tools:
-                objective = task.objective if task is not None else ""
-                raise CapabilityReadinessError(
-                    "tool-required task has no policy-permitted capability surface "
-                    f"(registry={name}, objective={objective!r})"
-                )
-            return (), (), discovery_state
-        if require_tools:
-            raise CapabilityReadinessError(
-                "tool-required task cannot discover a policy-permitted capability surface: "
-                "registry exposes no descriptor-list method"
-            )
-        return (), (), "degraded"
+        return await load_capability_surface(
+            registry=reg,
+            descriptors=None,
+            task=task,
+            principal_id=self._c._principal_id,
+            capability_limit=self._c.capability_limit,
+            on_degradation=self._c._record_degradation,
+            require_tools=require_tools,
+            to_affordance=_strategy_affordance,
+        )
+
+    @staticmethod
+    def _promote_exactly_required(
+        descriptors: list[CapabilityDescriptor],
+        inventory: Any,
+        task: TaskSpec | None,
+    ) -> list[CapabilityDescriptor]:
+        """Add a capability that observed execution evidence required by exact id.
+
+        Discovery ranks; it does not get to hide a primitive the run has
+        already established it needs.
+        """
+        gaps = (task.metadata or {}).get("_discovery_gaps", ()) if task else ()
+        needs = (task.metadata or {}).get("_capability_needs", ()) if task else ()
+        exact_ids = {
+            str(item.get("required_capability") or "")
+            for item in (*needs, *gaps)
+            if isinstance(item, Mapping) and item.get("required_capability")
+        }
+        promoted = list(descriptors)
+        for exact_id in exact_ids:
+            entry = next((item for item in inventory.capabilities if item.id == exact_id), None)
+            if (
+                entry is not None
+                and entry.policy_reason == "permitted"
+                and entry.available
+                and all(item.id != exact_id for item in promoted)
+            ):
+                promoted.append(entry.descriptor)
+        return promoted
 
     async def _select_relevant_capabilities(
         self,
@@ -578,168 +460,29 @@ class ContextRetrieval:
         descriptors: list[CapabilityDescriptor],
         task: TaskSpec | None,
     ) -> tuple[list[CapabilityDescriptor], dict[str, dict[str, Any]], str]:
-        """Progressively disclose relevant affordances when the fabric supports search.
-
-        A search miss on an action-shaped request keeps a *minimal foundational
-        fallback bundle* visible — reflection plus the smallest need-compatible
-        primitives — so ordinary work does not require a discovery round-trip
-        merely because lexical search failed to recognize the wording. The
-        fallback never expands into the complete capability fabric.
-        Legacy registries without ``search`` continue to expose their normal
-        descriptor list.
-        """
-        search = getattr(registry, "search", None)
-        policy = task.capability_policy if task is not None else None
-        descriptors = [
-            descriptor
-            for descriptor in descriptors
-            if capability_id_permitted(descriptor.id, policy)
-        ]
-        if search is None or task is None or not task.objective:
-            return descriptors, {}, "resolved" if descriptors else "degraded"
-        try:
-            result = search(
-                task.objective,
-                task_id=task.id,
-                project_id=task.workspace.id if task.workspace else None,
-                user_id=self._c._principal_id,
-                limit=self._c.capability_limit,
-                workspace=task.workspace,
-            )
-            if inspect.isawaitable(result):
-                result = await result
-            records = {
-                str(item.get("id")): {**item, "discovery_pass": "primary"}
-                for item in (result or ())
-                if isinstance(item, Mapping)
-                and item.get("id")
-                and capability_id_permitted(str(item.get("id")), policy)
-            }
-        except Exception as exc:
-            self._c._record_degradation("capabilities", exc)
-            if not is_explicit_response_turn(task.objective):
-                return (
-                    self._c._fallback_bundle(descriptors, task),
-                    {},
-                    "degraded",
-                )
-            return [], {}, "degraded"
-        ids = set(records)
-        if not ids:
-            # Bounded broader second pass before the foundational fallback
-            # (audit item 13): lower the description threshold once rather
-            # than jumping straight to a minimal bundle.
-            try:
-                broad_result = search(
-                    task.objective,
-                    task_id=task.id,
-                    project_id=task.workspace.id if task.workspace else None,
-                    user_id=self._c._principal_id,
-                    limit=self._c.capability_limit,
-                    workspace=task.workspace,
-                    mode="explicit_reflection_search",
-                )
-                if inspect.isawaitable(broad_result):
-                    broad_result = await broad_result
-                broad_records = {
-                    str(item.get("id")): {**item, "discovery_pass": "broad"}
-                    for item in (broad_result or ())
-                    if isinstance(item, Mapping)
-                    and item.get("id")
-                    and capability_id_permitted(str(item.get("id")), policy)
-                }
-            except Exception:
-                broad_records = {}
-            if broad_records:
-                broad_selected = [
-                    descriptor for descriptor in descriptors if descriptor.id in broad_records
-                ]
-                if broad_selected:
-                    broad_selected = self._c._ensure_reflection_visible(broad_selected, descriptors)
-                    return broad_selected, broad_records, "resolved_broad"
-            if not is_explicit_response_turn(task.objective):
-                # Keep the bounded fallback bundle visible when lexical search
-                # misses a tool-eligible request: the reflection affordance
-                # plus the smallest effect-compatible primitives, never the
-                # entire registry. Only turns that are *definitely* response-
-                # only compile without a working surface.
-                return (
-                    self._c._fallback_bundle(descriptors, task),
-                    {},
-                    "miss",
-                )
-            return [], {}, "miss"
-        selected = [descriptor for descriptor in descriptors if descriptor.id in ids]
-        if not selected and not is_explicit_response_turn(task.objective):
-            return (
-                self._c._fallback_bundle(descriptors, task),
-                {},
-                "miss",
-            )
-        if selected and not is_explicit_response_turn(task.objective):
-            selected = self._c._ensure_reflection_visible(selected, descriptors)
-        return selected, records, "resolved" if selected else "miss"
+        """Delegate progressive disclosure to its owner."""
+        return await select_relevant_capabilities(
+            search=getattr(registry, "search", None),
+            descriptors=descriptors,
+            task=task,
+            principal_id=self._c._principal_id,
+            capability_limit=self._c.capability_limit,
+            on_degradation=self._c._record_degradation,
+        )
 
     def _ensure_reflection_visible(
         self,
         selected: list[CapabilityDescriptor],
         descriptors: list[CapabilityDescriptor],
     ) -> list[CapabilityDescriptor]:
-        """Keep the ``capabilities`` reflection affordance on every
-        work-bearing surface.
-
-        Hierarchical disclosure contract: the compiled working set is small,
-        but reflection must always remain available on turns that can work,
-        so the model can expand the surface without a discovery round-trip
-        failing closed. Precomputation may shrink what is shown by default;
-        it may NOT decide what Athena is allowed to look for.
-        """
-        if any(descriptor.id == "capabilities" for descriptor in selected):
-            return selected
-        reflection = next((item for item in descriptors if item.id == "capabilities"), None)
-        if reflection is None:
-            return selected
-        return [*selected, reflection]
+        return ensure_reflection_visible(selected, descriptors)
 
     def _fallback_bundle(
         self,
         descriptors: list[CapabilityDescriptor],
         task: TaskSpec,
     ) -> list[CapabilityDescriptor]:
-        """Assemble the smallest need-compatible fallback surface for a miss.
-
-        The bundle is always led by the ``capabilities`` reflection affordance
-        (so the model can still search explicitly) and adds at most the
-        primitives that match the turn's apparent need. Total disclosure stays
-        far below the full registry.
-        """
-        available = {descriptor.id for descriptor in descriptors}
-        needed = _fallback_bundle_ids(task.objective)
-        bundle: list[CapabilityDescriptor] = []
-        for capability_id in needed:
-            if capability_id in available:
-                descriptor = next((item for item in descriptors if item.id == capability_id), None)
-                if descriptor is not None:
-                    bundle.append(descriptor)
-        # If the need-scoped bundle matched nothing this workspace exposes
-        # (e.g. a research ask in a repo with no research capability), fall
-        # back to the default workspace-observation bundle rather than
-        # shipping reflection alone — a bare affordance is not a way to look.
-        primitives = [item for item in bundle if item.id != "capabilities"]
-        if not primitives:
-            for capability_id in _DEFAULT_FALLBACK_BUNDLE:
-                if capability_id in available:
-                    descriptor = next(
-                        (item for item in descriptors if item.id == capability_id),
-                        None,
-                    )
-                    if descriptor is not None and all(item.id != descriptor.id for item in bundle):
-                        bundle.append(descriptor)
-        if not any(descriptor.id == "capabilities" for descriptor in bundle):
-            reflection = next((item for item in descriptors if item.id == "capabilities"), None)
-            if reflection is not None:
-                bundle.append(reflection)
-        return bundle
+        return fallback_bundle(descriptors, task)
 
     async def _collect_entries(
         self,
@@ -870,8 +613,12 @@ class ContextRetrieval:
                     json.dumps(files, sort_keys=True, default=str).encode("utf-8")
                 ).hexdigest()
         except Exception as exc:
-            self._c._record_degradation("workspace", exc)
-            return []
+            # Configured project instructions are authority-bearing, not
+            # optional enrichment. Failure to inspect the hierarchy must fail
+            # closed rather than let the model continue without its contract.
+            raise ContextAuthorityUnavailable(
+                f"workspace instruction authority unavailable: {exc}", cause=exc
+            ) from exc
         key = str(workspace or "")
         cached = self._c._project_cache.get(key)
         if cached is not None and cached[0] == revision:

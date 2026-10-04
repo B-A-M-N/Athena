@@ -11,11 +11,16 @@ from athena.capabilities.operations import native_descriptor
 
 import os
 import hashlib
-import shutil
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 
 from athena.execution.diagnostics import normalize_diagnostics
+from athena.capabilities.workspace_rules import (
+    candidate_python_environment,
+    canonical_workspace_rules,
+    trusted_toolchain_paths,
+)
+
 from athena.protocol.capabilities import (
     CapabilityOrigin,
     CapabilityRequest,
@@ -31,6 +36,7 @@ from athena.protocol.execution import (
     RuntimePersistence,
 )
 from athena.protocol.tasks import NetworkPolicy
+from athena.capabilities.execution_preconditions import check_execution_preconditions
 
 _LANGUAGES = ("python", "shell", "bash", "sh", "zsh", "node", "powershell", "py")
 
@@ -111,32 +117,29 @@ class ExecuteCapability:
         context: "InvocationContext | None" = None,
     ) -> CapabilityResult:
         args = request.arguments or {}
-        language = (args.get("language") or "sh").lower()
-        if language not in _LANGUAGES:
-            return CapabilityResult(
-                request.call_id,
-                request.capability_id,
-                CapabilityResultStatus.FAILED,
-                error=f"unsupported language: {language}",
-            )
-        code = args.get("code", "")
-        runtime_name = _map_runtime(language)
-        if runtime_name not in self.execution_manager.available_runtimes():
-            return CapabilityResult(
-                request.call_id,
-                request.capability_id,
-                CapabilityResultStatus.FAILED,
-                error=f"runtime unavailable: {language}",
-            )
-
         ws = context.workspace if context else self.workspace
-        if ws is None:
+        preconditions, refusal = check_execution_preconditions(
+            args=args,
+            available_runtimes=self.execution_manager.available_runtimes,
+            workspace=ws,
+            resolve_cwd=self._resolve_cwd,
+            map_runtime=_map_runtime,
+            languages=_LANGUAGES,
+        )
+        if preconditions is None:
             return CapabilityResult(
                 request.call_id,
                 request.capability_id,
                 CapabilityResultStatus.FAILED,
-                error="no workspace bound",
+                error=refusal,
             )
+        language = (args.get("language") or "sh").lower()
+        code = preconditions.code
+        runtime_name = preconditions.runtime_name
+        cwd = preconditions.cwd
+        timeout = preconditions.timeout
+        if timeout is not None:
+            timeout = timedelta(seconds=timeout)
         execution_task_id = request.task_id or f"direct:{request.call_id}"
         verification_call = bool(getattr(context, "verification_call", False))
         verification_scope = ""
@@ -144,36 +147,6 @@ class ExecuteCapability:
             # Keep the durable task owner unchanged for receipt foreign keys;
             # scope only the internal runtime session identity.
             verification_scope = f"verify:{request.task_id}:{request.call_id}"
-        try:
-            cwd = self._resolve_cwd(ws, args.get("cwd"))
-        except ValueError as exc:
-            return CapabilityResult(
-                request.call_id,
-                request.capability_id,
-                CapabilityResultStatus.FAILED,
-                error=str(exc),
-            )
-
-        # Validate + honor timeout (safety/resource-control promise)
-        timeout = None
-        if args.get("timeout") is not None:
-            try:
-                timeout_sec = float(args["timeout"])
-            except (TypeError, ValueError):
-                return CapabilityResult(
-                    request.call_id,
-                    request.capability_id,
-                    CapabilityResultStatus.FAILED,
-                    error="timeout must be a number (seconds)",
-                )
-            if timeout_sec <= 0:
-                return CapabilityResult(
-                    request.call_id,
-                    request.capability_id,
-                    CapabilityResultStatus.FAILED,
-                    error="timeout must be positive (seconds)",
-                )
-            timeout = timedelta(seconds=timeout_sec)
 
         # A capability call cannot outlive its task.  The kernel supplies the
         # cumulative remaining runtime; direct callers still get an absolute
@@ -251,18 +224,18 @@ class ExecuteCapability:
                 verification_environment.for_workspace(workspace_root)
                 if (verification_environment := getattr(context, "verification_environment", None))
                 is not None
-                else _candidate_python_environment(workspace_root)
+                else candidate_python_environment(workspace_root)
             ),
             writable_paths=(
                 None
                 if not writable_rules
-                else _canonical_workspace_rules(ws, workspace_root, allow=True)
+                else canonical_workspace_rules(ws, workspace_root, allow=True)
             ),
-            read_only_paths=_canonical_workspace_rules(ws, workspace_root, allow=False),
+            read_only_paths=canonical_workspace_rules(ws, workspace_root, allow=False),
             toolchain_paths=(
                 verification_environment.readonly_mounts
                 if verification_environment is not None
-                else _trusted_toolchain_paths(ws)
+                else trusted_toolchain_paths(ws)
             ),
             writable_toolchain_paths=(
                 verification_environment.writable_mounts
@@ -527,41 +500,7 @@ def _language_name(language: str) -> str:
     return _map_runtime(language)
 
 
-def _canonical_workspace_rules(ws, root: str, *, allow: bool) -> tuple[str, ...]:
-    """Convert workspace-relative rules to contained host mount paths."""
-    paths: list[str] = []
-    for rule in tuple(getattr(ws, "writable", ()) or ()):
-        if bool(rule.allow) is not allow:
-            continue
-        raw = os.fspath(rule.path)
-        candidate = os.path.realpath(
-            os.path.abspath(raw if os.path.isabs(raw) else os.path.join(root, raw))
-        )
-        if candidate == root or candidate.startswith(root + os.sep):
-            if candidate not in paths:
-                paths.append(candidate)
-    return tuple(paths)
 
-
-def _candidate_python_environment(workspace_root: str) -> dict[str, str]:
-    """Return the minimal project import environment for a routed workspace."""
-    source_root = os.path.join(workspace_root, "src")
-    env = {"PYTHONDONTWRITEBYTECODE": "1"}
-    if os.path.isdir(source_root):
-        env["PYTHONPATH"] = source_root
-    return env
-
-
-def _trusted_toolchain_paths(workspace) -> tuple[str, ...]:
-    """Select exact read-only verification tools, never an arbitrary HOME."""
-    backend = getattr(workspace, "execution_backend", None) or "local"
-    if backend not in {"shadow", "verification", "sandbox"}:
-        return ()
-    paths: list[str] = []
-    uv = shutil.which("uv")
-    if uv:
-        paths.append(os.path.realpath(uv))
-    return tuple(dict.fromkeys(paths))
 
 
 def _new_id() -> str:
@@ -570,4 +509,9 @@ def _new_id() -> str:
     return new_id("exec")
 
 
-__all__ = ["ExecuteCapability"]
+__all__ = [
+    "ExecuteCapability",
+    "candidate_python_environment",
+    "canonical_workspace_rules",
+    "trusted_toolchain_paths",
+]

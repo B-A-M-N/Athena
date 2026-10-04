@@ -10,6 +10,7 @@ from athena.protocol.capabilities import (
     DispatchDirectives,
 )
 from athena.protocol.continuations import SuspendedCall
+from athena.capabilities.dispatch_mechanisms import PolicyRevisionUnavailable
 from athena.protocol.ids import new_id
 from athena.shadow.persistence import manifest_fingerprint
 
@@ -17,6 +18,16 @@ if TYPE_CHECKING:
     from athena.shadow.engine import ShadowBranch, ShadowEngine
 
 __all__ = ["BranchApprovalMechanism"]
+
+
+def _policy_revision(dispatcher) -> str:
+    policy = getattr(dispatcher, "policy", None)
+    revision = getattr(policy, "revision", None)
+    if not isinstance(revision, str) or not revision:
+        raise PolicyRevisionUnavailable(
+            "shadow dispatcher policy does not expose a replay-safe revision"
+        )
+    return revision
 
 
 class BranchApprovalMechanism:
@@ -55,9 +66,7 @@ class BranchApprovalMechanism:
                 await engine._manifest_async(branch.shadow_workspace.root)
             ),
             "policy_profile": branch.policy_profile,
-            "policy_revision": str(
-                getattr(getattr(engine._dispatcher, "policy", None), "_policy_revision", "1")
-            ),
+            "policy_revision": _policy_revision(engine._dispatcher),
             "environment_fingerprint": (
                 branch.environment_passport.fingerprint if branch.environment_passport else ""
             ),
@@ -147,14 +156,7 @@ class BranchApprovalMechanism:
             and branch.environment_passport.available
             and branch.environment_passport.fingerprint == pending.get("environment_fingerprint")
             and branch.policy_profile == pending.get("policy_profile")
-            and str(
-                getattr(
-                    getattr(self._engine._dispatcher, "policy", None),
-                    "_policy_revision",
-                    "1",
-                )
-            )
-            == str(pending.get("policy_revision"))
+            and _policy_revision(self._engine._dispatcher) == str(pending.get("policy_revision"))
         )
 
     async def _execute_remaining(self, branch: "ShadowBranch", start: int) -> dict[str, Any]:

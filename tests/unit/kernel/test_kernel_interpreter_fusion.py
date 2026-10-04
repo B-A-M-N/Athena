@@ -132,7 +132,7 @@ class _RecordingShim:
         self._fail_count = fail_count
         self._calls = 0
 
-    async def dispatch(self, task, calls):
+    async def dispatch(self, task, calls, *, runtime_remaining_s=None, provenance=None):
         from athena.kernel.dispatch import DispatchResult
 
         self._calls += 1
@@ -227,7 +227,7 @@ async def test_concise_failure_returns_directly():
     dispatched: list = []
 
     class _ConciseShim:
-        async def dispatch(self, task, calls):
+        async def dispatch(self, task, calls, *, runtime_remaining_s=None, provenance=None):
             from athena.kernel.dispatch import DispatchResult
 
             dispatched.extend(calls)
@@ -263,7 +263,7 @@ async def test_repeated_concise_failures_trigger_subturn():
         def __init__(self):
             self.calls = 0
 
-        async def dispatch(self, task, calls):
+        async def dispatch(self, task, calls, *, runtime_remaining_s=None, provenance=None):
             from athena.kernel.dispatch import DispatchResult
 
             self.calls += 1
@@ -418,7 +418,7 @@ async def test_generated_failure_arms_one_canonical_repair_turn():
         def __init__(self):
             self.calls = 0
 
-        async def dispatch(self, task, calls):
+        async def dispatch(self, task, calls, *, runtime_remaining_s=None, provenance=None):
             from athena.kernel.dispatch import DispatchResult
 
             self.calls += 1
@@ -493,7 +493,7 @@ async def test_successful_repair_retries_original_generated_call_once():
     dispatched: list = []
 
     class _Shim:
-        async def dispatch(self, task, calls):
+        async def dispatch(self, task, calls, *, runtime_remaining_s=None, provenance=None):
             dispatched.extend(calls)
             return __import__("athena.kernel.dispatch", fromlist=["DispatchResult"]).DispatchResult(
                 results=()
@@ -613,7 +613,7 @@ async def test_composed_generated_repair_revalidates_and_retries_original_call(t
         def __init__(self):
             self.calls = 0
 
-        async def dispatch(self, task, calls):
+        async def dispatch(self, task, calls, *, runtime_remaining_s=None, provenance=None):
             self.calls += 1
             call = calls[0]
             if self.calls == 1:

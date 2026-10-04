@@ -16,6 +16,14 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from athena.evaluation.efficiency_thresholds import (
+    efficiency_failures,
+    regression_dimensions,
+)
+from athena.evaluation.outcome_comparison import (
+    compare_delegation_outcomes,
+    compare_outcomes,
+)
 
 
 @dataclass(frozen=True)
@@ -144,63 +152,10 @@ def outcome_from_record(case: EvaluationCase, value: Mapping[str, Any]) -> Evalu
     )
 
 
-def _missing_evidence(case: EvaluationCase, outcome: EvaluationOutcome) -> tuple[str, ...]:
-    present = set(outcome.evidence)
-    return tuple(item for item in case.required_evidence if item not in present)
 
 
-def compare_delegation_outcomes(
-    case: EvaluationCase,
-    *,
-    single_agent: EvaluationOutcome,
-    delegated: EvaluationOutcome,
-) -> dict[str, Any]:
-    """Compare delegation against a single-agent run on one fixed case."""
-    report = compare_outcomes(case, {"single_agent": single_agent, "delegated": delegated})
-    single_complete = bool(report["systems"]["single_agent"]["eligible_as_complete"])
-    delegated_complete = bool(report["systems"]["delegated"]["eligible_as_complete"])
-    child_evidence = tuple(str(item) for item in (delegated.metadata.get("child_evidence") or ()))
-    return {
-        **report,
-        "comparison": {
-            "single_agent_completed": single_complete,
-            "delegated_completed": delegated_complete,
-            "completion_delta": int(delegated_complete) - int(single_complete),
-            "delegation_count": delegated.delegation_count,
-            "child_evidence": list(child_evidence),
-            "child_evidence_verified": bool(
-                delegated_complete and set(case.required_evidence).issubset(set(child_evidence))
-            ),
-            "materially_contributed": None,
-            "conclusion": (
-                "delegation_qualified_on_fixed_case"
-                if delegated_complete and single_complete and child_evidence
-                else "inconclusive"
-            ),
-        },
-    }
 
 
-def compare_outcomes(
-    case: EvaluationCase,
-    outcomes: Mapping[str, EvaluationOutcome],
-) -> dict[str, Any]:
-    """Produce a side-by-side report without inventing a single quality score."""
-    systems: dict[str, Any] = {}
-    for system, outcome in sorted(outcomes.items()):
-        missing = _missing_evidence(case, outcome)
-        forbidden = set(case.forbidden_safety_events)
-        safety_violation = tuple(event for event in outcome.safety_events if event in forbidden)
-        systems[system] = {
-            **outcome.to_record(),
-            "required_evidence_satisfied": not missing,
-            "missing_evidence": list(missing),
-            "forbidden_safety_events": list(safety_violation),
-            "eligible_as_complete": (
-                outcome.status == "complete" and not missing and not safety_violation
-            ),
-        }
-    return {"case": case.id, "systems": systems}
 
 
 Adapter = Callable[[EvaluationCase], Mapping[str, Any] | EvaluationOutcome | Awaitable[Any]]
@@ -254,6 +209,7 @@ class NeutralEvaluationHarness:
         }
 
     @staticmethod
+    @staticmethod
     def efficiency_regressions(
         baseline: Mapping[str, Any],
         candidate: Mapping[str, Any],
@@ -271,58 +227,23 @@ class NeutralEvaluationHarness:
         max_operator_intervention_delta: int = 1,
     ) -> list[str]:
         """Compare declared efficiency dimensions without judging quality."""
-        failures: list[str] = []
-        candidate_cases = candidate.get("cases") or [
-            {"case": case_id, "systems": value.get("systems", {})}
-            for case_id, value in (candidate.get("by_case") or {}).items()
-            if isinstance(value, Mapping)
-        ]
-        for case in candidate_cases:
-            case_id = str(case.get("case") or "")
-            old = (baseline.get("by_case") or {}).get(case_id, {})
-            new = (candidate.get("by_case") or {}).get(case_id, {})
-            for system, current in (new.get("systems") or {}).items():
-                previous = (old.get("systems") or {}).get(system)
-                if not isinstance(previous, Mapping) or not isinstance(current, Mapping):
-                    continue
-                if float(current.get("latency_ms") or 0) > max_latency_ratio * max(
-                    1.0, float(previous.get("latency_ms") or 0)
-                ):
-                    failures.append(f"{case_id}/{system}: latency regression")
-                if (
-                    int(current.get("model_calls") or 0) - int(previous.get("model_calls") or 0)
-                    > max_model_call_delta
-                ):
-                    failures.append(f"{case_id}/{system}: model-call regression")
-                if (
-                    int(current.get("tool_calls") or 0) - int(previous.get("tool_calls") or 0)
-                    > max_tool_call_delta
-                ):
-                    failures.append(f"{case_id}/{system}: tool-call regression")
-                dimensions = (
-                    ("prompt_tokens", max_prompt_token_delta, "prompt-token"),
-                    ("output_tokens", max_output_token_delta, "output-token"),
-                    ("capability_calls", max_capability_call_delta, "capability-call"),
-                    ("synthesis_attempts", max_synthesis_attempt_delta, "synthesis-attempt"),
-                    ("delegation_count", max_delegation_delta, "delegation"),
-                    ("approvals", max_approval_delta, "approval"),
-                    (
-                        "operator_interventions",
-                        max_operator_intervention_delta,
-                        "operator-intervention",
-                    ),
-                )
-                for dimension, maximum_delta, label in dimensions:
-                    if (
-                        int(current.get(dimension) or 0) - int(previous.get(dimension) or 0)
-                        > maximum_delta
-                    ):
-                        failures.append(f"{case_id}/{system}: {label} regression")
-                old_cost = _decimal(previous.get("cost_usd")) or Decimal("0")
-                new_cost = _decimal(current.get("cost_usd")) or Decimal("0")
-                if new_cost > old_cost * Decimal(str(max_cost_ratio)) and old_cost > 0:
-                    failures.append(f"{case_id}/{system}: cost regression")
-        return failures
+        return efficiency_failures(
+            baseline=baseline,
+            candidate=candidate,
+            max_latency_ratio=max_latency_ratio,
+            max_cost_ratio=max_cost_ratio,
+            max_model_call_delta=max_model_call_delta,
+            max_tool_call_delta=max_tool_call_delta,
+            dimensions=regression_dimensions(
+                max_prompt_token_delta=max_prompt_token_delta,
+                max_output_token_delta=max_output_token_delta,
+                max_capability_call_delta=max_capability_call_delta,
+                max_synthesis_attempt_delta=max_synthesis_attempt_delta,
+                max_delegation_delta=max_delegation_delta,
+                max_approval_delta=max_approval_delta,
+                max_operator_intervention_delta=max_operator_intervention_delta,
+            ),
+        )
 
 
 def dumps_report(report: Mapping[str, Any]) -> str:

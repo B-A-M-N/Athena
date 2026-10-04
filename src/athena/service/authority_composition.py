@@ -15,7 +15,8 @@ from athena.memory.store import MemoryStore
 from athena.policy.engine import PolicyEngine
 from athena.protocol.policy import Principal
 from athena.service.startup_state import StoreComponents
-from athena.skills.lifecycle import SkillLifecycle, SkillStore
+from athena.skills.lifecycle import SkillLifecycle
+from athena.skills.store import SkillStore
 from athena.skills.loader import SkillLoader
 from athena.tasks.budgets import BudgetTracker
 from athena.tasks.cancellation import CancellationManager

@@ -26,3 +26,4 @@ Run workflow store/executor tests and the architecture lint.
 | `preparation.py` | Stable pre-dispatch step/call identity and durable preparation transaction; subordinate to `WorkflowRunStore`. |
 | `status.py` | Run-level status, output, timestamp, and workspace-baseline persistence; subordinate to `WorkflowRunStore`. |
 | `queries.py` | Read-only complete run projection and receipt decoding; subordinate to `WorkflowRunStore`. |
+| `step_dispatch.py` | The durable prepare -> dispatch -> settle cycle for one step item, plus the declarative reference resolver. **An unknown external outcome is never settled as an ordinary failure** — continuing would let a later retry redispatch a side effect that was never reconciled, so the item stays incomplete and the run is marked recovery-required. |

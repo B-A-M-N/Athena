@@ -37,13 +37,13 @@ async def run_provider_attempt(
     inference_kind: str | None,
 ) -> tuple[Any, Decimal | None]:
     """Invoke one provider and reconcile its durable attempt record."""
-    response_store = getattr(broker._k, "_model_response_store", None)
+    response_store = broker.ports.responses
     provider_started = False
     try:
         provider_started = True
-        if broker._k._budgets is not None:
-            async with broker._k._budgets.model_call_lease(task.id):
-                response = await broker._k._consume(
+        if broker.ports.budgets is not None:
+            async with broker.ports.budgets.model_call_lease(task.id):
+                response = await broker._consume(
                     task,
                     state,
                     provider,
@@ -53,7 +53,7 @@ async def run_provider_attempt(
                     attempt_id=str(receipt.get("attempt_id") or "") or None,
                 )
         else:
-            response = await broker._k._consume(
+            response = await broker._consume(
                 task,
                 state,
                 provider,
@@ -72,7 +72,7 @@ async def run_provider_attempt(
         if inference_kind is not None:
             payload["subturn"] = True
             payload["inference_kind"] = inference_kind
-        await broker._k._emit("ModelResponseCompleted", payload, task)
+        await broker._emit("ModelResponseCompleted", payload, task)
         actual_cost = await account_successful_attempt(
             broker,
             task,
@@ -94,8 +94,8 @@ async def run_provider_attempt(
                 await response_store.fail(attempt_id=str(receipt["attempt_id"]))
             except Exception as receipt_exc:  # rationale: retain failure receipt evidence
                 _bookkeeping_failure("model response failure receipt", task, receipt_exc)
-        if broker._k._budgets is not None and reservation and worst_cost is not None:
-            await broker._k._budgets.release_model_cost(
+        if broker.ports.budgets is not None and reservation and worst_cost is not None:
+            await broker.ports.budgets.release_model_cost(
                 task.id,
                 worst_cost,
                 reservation_id=str(receipt.get("attempt_id") or request.request_id),
@@ -105,14 +105,14 @@ async def run_provider_attempt(
                     attempt_id=str(receipt["attempt_id"])
                 )
         state.request_id = None
-        if broker._k._provider_usage_store is not None and attempt_usage_id is not None:
+        if broker.ports.provider_usage is not None and attempt_usage_id is not None:
             try:
-                await broker._k._provider_usage_store.record_completion(
+                await broker.ports.provider_usage.record_completion(
                     attempt_usage_id,
                     input_tokens=0,
                     output_tokens=0,
                     metadata={
-                        "inference": dict(broker._k._inference_metadata(selection)),
+                        "inference": dict(broker._inference_metadata(selection)),
                         "role": role,
                         "attempt_index": attempt,
                         "state": "failed",
@@ -142,12 +142,12 @@ async def run_provider_attempt(
                     attempt_id=str(receipt["attempt_id"])
                 )
         if (
-            broker._k._budgets is not None
+            broker.ports.budgets is not None
             and reservation
             and worst_cost is not None
             and not outcome_unknown
         ):
-            await broker._k._budgets.release_model_cost(
+            await broker.ports.budgets.release_model_cost(
                 task.id,
                 worst_cost,
                 reservation_id=str(receipt.get("attempt_id") or request.request_id),

@@ -34,3 +34,8 @@ adapters. Shared projection semantics belong to `athena.presentation`.
 - `dual_pane_lifecycle.py` owns terminal open/close and Glass animation
   invalidation through callbacks; it does not own projection or task state.
 - `framebuffer_overlay.py` owns transparent Buddy-layer PNG encoding; `framebuffer.py` retains static scene, motion-layer, and cache ownership.
+- `inspect_render.py` owns the rendering of each already-fetched inspection
+  facet. Pure and total: they print, and never fetch, retry, or decide, so a
+  rendering change cannot alter what `athena inspect` observed. A facet with no
+  evidence says so explicitly -- "no data" and "zero" are different facts to
+  someone reading a post-mortem.

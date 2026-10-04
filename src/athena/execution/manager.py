@@ -37,6 +37,7 @@ from athena.protocol.execution import (
     Runtime,
 )
 from athena.protocol.ids import new_id
+from athena.execution.process_ownership_check import owns_live_runtime_process
 
 _DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 
@@ -80,7 +81,7 @@ class ExecutionManager:
             select_backend=self._selected_backend,
             resolve_runtime=self._resolve,
             lookup_backend=self._routing.backend_for_reattach,
-            persist_session_start=self._persist_session_start,
+            persist_session_start=self._receipts.session_start,
         )
         self._streaming = ExecutionStreamCoordinator(self)
         self._shutdown = ExecutionShutdownCoordinator(
@@ -351,42 +352,12 @@ class ExecutionManager:
         pid: int,
         start_identity: str | None = None,
     ) -> bool:
-        """Return whether *pid* is a currently live Athena runtime process.
-
-        Process control is keyed to the live ``Popen`` object, rather than a
-        bare PID. That makes a recycled PID fail closed after the original
-        runtime exits and keeps host-process control out of the normal
-        ``process`` capability. When supplied, ``start_identity`` is checked
-        against Linux's process-start token as an additional PID-reuse guard.
-        """
-        if not task_id or pid <= 0:
-            return False
-        from athena.execution.process_tree import process_start_identity
-
-        current_identity = process_start_identity(pid)
-        if current_identity is None:
-            return False
-        if start_identity is not None and current_identity != str(start_identity):
-            return False
-        for runtime, known_sid in self._cancellation_registry.task_sessions.get(task_id, ()):
-            session = getattr(runtime, "_sessions", {}).get(known_sid)
-            process = getattr(session, "process", None)
-            if process is not None and process.pid == pid and process.poll() is None:
-                return True
-        for execution_id, (
-            runtime,
-            adopted_sid,
-        ) in self._cancellation_registry.exec_runtimes.items():
-            if (
-                self._cancellation_registry.executions.get(execution_id) != task_id
-                or not adopted_sid
-            ):
-                continue
-            session = getattr(runtime, "_sessions", {}).get(adopted_sid)
-            process = getattr(session, "process", None)
-            if process is not None and process.pid == pid and process.poll() is None:
-                return True
-        return False
+        return owns_live_runtime_process(
+            self._cancellation_registry,
+            task_id=task_id,
+            pid=pid,
+            start_identity=start_identity,
+        )
 
     def _selected_backend(self, name: str) -> ExecutionBackend | None:
         return self._routing.select_backend(name, available_backends=self.available_backends)
@@ -404,25 +375,6 @@ class ExecutionManager:
 
     # ------------------------------------------------------------------ #
     # Persistence (P0-22): runtime_sessions + executions behind the stores.
-    # ------------------------------------------------------------------ #
-    async def _persist_session_start(
-        self,
-        session_id: str,
-        task_id: str,
-        *,
-        backend: str,
-        runtime: str,
-        cwd: str | None = None,
-        metadata: Mapping[str, Any] | None = None,
-    ) -> None:
-        await self._receipts.session_start(
-            session_id,
-            task_id,
-            backend=backend,
-            runtime=runtime,
-            cwd=cwd,
-            metadata=metadata,
-        )
 
     async def _persist_session_closed(self, session_id: str) -> None:
         await self._receipts.session_closed(session_id)
@@ -431,52 +383,6 @@ class ExecutionManager:
         self, execution_id: str, runtime_session_id: str
     ) -> None:
         await self._receipts.update_execution_runtime_session(execution_id, runtime_session_id)
-
-    async def _persist_execution_start(
-        self,
-        execution_id: str,
-        *,
-        task_id: str,
-        runtime_session_id: str | None,
-        source: str,
-        cwd: str | None = None,
-        env=None,
-    ) -> None:
-        await self._receipts.execution_start(
-            execution_id,
-            task_id=task_id,
-            runtime_session_id=runtime_session_id,
-            source=source,
-            cwd=cwd,
-            env=env,
-        )
-
-    async def _persist_execution_finish(
-        self,
-        execution_id: str,
-        *,
-        task_id: str,
-        runtime: str,
-        backend: str,
-        cwd: str | None,
-        exit_status,
-        exit_code: int | None,
-        timed_out: bool = False,
-        interrupted: bool = False,
-        execution_metadata: Mapping[str, Any] | None = None,
-    ) -> None:
-        await self._receipts.execution_finish(
-            execution_id,
-            task_id=task_id,
-            runtime=runtime,
-            backend=backend,
-            cwd=cwd,
-            exit_status=exit_status,
-            exit_code=exit_code,
-            timed_out=timed_out,
-            interrupted=interrupted,
-            execution_metadata=execution_metadata,
-        )
 
 
 __all__ = ["ExecutionManager", "Sink"]

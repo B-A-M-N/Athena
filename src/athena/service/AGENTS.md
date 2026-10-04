@@ -69,10 +69,15 @@ service composition lifecycle.
 - `core_capability_ports.py` exposes the explicit resources and owner handoff
   required by core-capability wiring; registration must not browse the service
   façade's private fields directly.
-- `stop_sequence.py` owns process/transport/store teardown mechanics under the
-  lifecycle's stop ordering; it never restarts work or alters admission.
-  It consumes the public `LifecyclePorts` names and preserves the façade as
-  the sole state owner.
+- `stop_sequence.py` owns only the *order* of shutdown; it never restarts work
+  or alters admission. It calls the phases in `stop_phases.py` and preserves
+  the façade as the sole state owner.
+- `stop_phases.py` owns the individual teardown phases (background
+  collaborators, running-task interruption, watchers, hooks, packs/MCP,
+  execution managers, durable stores, reference release). Every phase
+  isolates its own failures and logs rather than propagates; the resulting
+  `shutdown_status` is what records an unclean stop. Phase results cross the
+  boundary on `shutdown_status`, not by reaching into owner privates.
 - `blocking_shutdown.py` drains the shared short/long blocking worker pools
   after capability teardown; it owns no task or execution state.
 - `resource_finalizer_ports.py` exposes the task-owned resource close facts
@@ -156,4 +161,21 @@ service composition lifecycle.
 - `evidence_obligation.py` owns admission-time completion-evidence derivation and monotonic merge; it does not verify work or own termination.
 - `task_context_refs.py` owns request-attachment to canonical context-ref conversion; it does not admit or classify work.
 - `watch_dependencies.py` owns typed watch-change resolution and durable/ephemeral claim invalidation; it does not poll or authorize effects.
-
+- `isolation_floor.py` owns the one isolation-floor decision at admission and the
+  strictest-first order of reasons (offline > self-host > explicit mode > coding
+  autonomy > complex coding). An unparseable mode is refused, never defaulted.
+- `self_host_intake.py` forces the self-host envelope: coding autonomy, DENY
+  network, SPECULATIVE mutation, and gates written into `acceptance_criteria` so
+  the acceptance evaluator can enforce them.
+- `mutation_mode_reconciliation.py` reconciles the deprecated `mutation_mode`
+  metadata key with the typed field; any conflict is an error, never a preference.
+- `capability_policy_intake.py` reconciles `requested_capabilities` with an
+  explicit `capability_policy`; disagreement is refused rather than resolved.
+- `plan_reconciliation.py` merges a persisted plan with current floors without
+  ever downgrading. `work_intent` absence is not a weak intent to be upgraded.
+- `mechanism_composition.py` binds the composition root's subordinate owners.
+  Every collaborator is reached through a **late-bound accessor**, not a captured
+  value: most owners are constructed before the store they need, because startup
+  opens the database and creates the task manager later. A captured value would
+  bind `None` forever; a lambda re-reads at call time and always sees the live
+  owner. The composition root still decides what exists -- this grants no authority.

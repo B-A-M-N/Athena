@@ -521,7 +521,7 @@ class Scheduler:
             payload.setdefault("session_id", event.session_id)
 
         fired = 0
-        for job in await self._store.list_jobs(enabled_only=True):
+        for job in await self._store.list_matching_event_jobs(event_type):
             trigger = _trigger_from_job(job)
             if trigger is None or trigger.type is not TriggerType.EVENT:
                 continue

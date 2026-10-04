@@ -10,9 +10,16 @@ from __future__ import annotations
 import json
 from typing import List
 
+from athena.affordances.durable_scope import (
+    is_candidate_promotion,
+    validate_canary_revert,
+    validate_durable_scope,
+    validate_ownership,
+)
 from athena.affordances.models import AffordanceScope, GeneratedCapability
 from athena.protocol.messages import utcnow
 from athena.state.database import Database
+from athena.affordances.predecessor_validation import load_predecessors
 
 
 class GeneratedCapabilityStore:
@@ -73,48 +80,16 @@ class GeneratedCapabilityStore:
         self._ready = True
 
     async def save(self, capability: GeneratedCapability, *, owner: str) -> None:
-        if capability.scope not in {
-            AffordanceScope.CANDIDATE,
-            AffordanceScope.PROJECT,
-            AffordanceScope.USER,
-        }:
-            raise ValueError("only candidate/project/user generated capabilities are durable")
-        if not owner:
-            raise ValueError("durable generated capability requires an owner")
-        if capability.scope is AffordanceScope.PROJECT and capability.project_scope not in (
-            None,
-            owner,
-        ):
-            raise ValueError("project capability owner does not match project_scope")
-        if capability.scope is AffordanceScope.USER and capability.user_scope not in (None, owner):
-            raise ValueError("user capability owner does not match user_scope")
-        if capability.scope is AffordanceScope.CANDIDATE and capability.task_scope not in (
-            None,
-            owner,
-        ):
-            raise ValueError("candidate owner does not match task_scope")
+        validate_durable_scope(capability, owner=owner, scope_type=AffordanceScope)
         await self._ensure()
         existing = await self._db.fetch_one(
             "SELECT scope, owner, definition FROM generated_capabilities WHERE id = ?",
             (capability.id,),
         )
-        promoting_candidate = (
-            existing is not None
-            and existing["scope"] == AffordanceScope.CANDIDATE.value
-            and capability.scope
-            in {
-                AffordanceScope.PROJECT,
-                AffordanceScope.USER,
-            }
-            and str(capability.provenance.get("task_id") or capability.task_scope or "")
-            == existing["owner"]
+        validate_ownership(capability, existing, owner=owner, scope_type=AffordanceScope)
+        promoting_candidate = is_candidate_promotion(
+            capability, existing, owner=owner, scope_type=AffordanceScope
         )
-        if (
-            existing is not None
-            and not (existing["scope"] == capability.scope.value and existing["owner"] == owner)
-            and not promoting_candidate
-        ):
-            raise ValueError(f"generated capability {capability.id} is owned by another scope")
 
         now = utcnow().isoformat()
         definition = capability.to_record()
@@ -161,44 +136,12 @@ class GeneratedCapabilityStore:
                 }
             ]
         predecessors: list[tuple[str, dict]] = []
-        for predecessor_id in capability.supersedes:
-            if predecessor_id == capability.id:
-                continue
-            predecessor_row = await self._db.fetch_one(
-                "SELECT scope, owner, definition FROM generated_capabilities WHERE id = ?",
-                (predecessor_id,),
-            )
-            if predecessor_row is None:
-                raise ValueError(
-                    f"generated capability {capability.id} names missing predecessor "
-                    f"{predecessor_id}"
-                )
-            if (
-                predecessor_row["scope"] != capability.scope.value
-                or predecessor_row["owner"] != owner
-            ):
-                raise ValueError(
-                    f"generated capability {capability.id} predecessor {predecessor_id} "
-                    "is outside the owner boundary"
-                )
-            predecessor = json.loads(predecessor_row["definition"])
-            previous_family = str(predecessor.get("family_id") or "")
-            if previous_family and capability.family_id and previous_family != capability.family_id:
-                raise ValueError(
-                    f"generated capability {capability.id} cannot supersede a different family"
-                )
-            previous_revision = int(predecessor.get("revision") or 1)
-            if capability.parent_revision != previous_revision:
-                raise ValueError(
-                    f"generated capability {capability.id} must name predecessor revision "
-                    f"{previous_revision}"
-                )
-            if capability.revision <= previous_revision:
-                raise ValueError(
-                    f"generated capability {capability.id} must advance predecessor revision "
-                    f"{previous_revision}"
-                )
-            predecessors.append((predecessor_id, predecessor))
+        predecessors = await load_predecessors(
+            self._db,
+            capability,
+            owner=owner,
+            fetch=self._db.fetch_one,
+        )
 
         # Activation is one database transaction: the replacement becomes
         # visible in the same commit that removes each predecessor from the
@@ -208,50 +151,12 @@ class GeneratedCapabilityStore:
             # Re-read the predecessor and active family while holding the
             # write lock. The earlier read is only a fast validation; it must
             # not decide a successor after another writer has committed.
-            fresh_predecessors: list[tuple[str, dict]] = []
-            for predecessor_id in capability.supersedes:
-                if predecessor_id == capability.id:
-                    continue
-                predecessor_row = await db.fetch_one_raw(
-                    "SELECT scope, owner, definition FROM generated_capabilities WHERE id = ?",
-                    (predecessor_id,),
-                )
-                if predecessor_row is None:
-                    raise ValueError(
-                        f"generated capability {capability.id} names missing predecessor "
-                        f"{predecessor_id}"
-                    )
-                if (
-                    predecessor_row["scope"] != capability.scope.value
-                    or predecessor_row["owner"] != owner
-                ):
-                    raise ValueError(
-                        f"generated capability {capability.id} predecessor {predecessor_id} "
-                        "is outside the owner boundary"
-                    )
-                predecessor = json.loads(predecessor_row["definition"])
-                previous_family = str(predecessor.get("family_id") or "")
-                if (
-                    previous_family
-                    and capability.family_id
-                    and previous_family != capability.family_id
-                ):
-                    raise ValueError(
-                        f"generated capability {capability.id} cannot supersede a different family"
-                    )
-                previous_revision = int(predecessor.get("revision") or 1)
-                if capability.parent_revision != previous_revision:
-                    raise ValueError(
-                        f"generated capability {capability.id} must name predecessor revision "
-                        f"{previous_revision}"
-                    )
-                if capability.revision <= previous_revision:
-                    raise ValueError(
-                        f"generated capability {capability.id} must advance predecessor revision "
-                        f"{previous_revision}"
-                    )
-                fresh_predecessors.append((predecessor_id, predecessor))
-            predecessors = fresh_predecessors
+            predecessors = await load_predecessors(
+                db,
+                capability,
+                owner=owner,
+                fetch=db.fetch_one_raw,
+            )
 
             active_row = await db.fetch_one_raw(
                 "SELECT capability_id, revision FROM generated_active_families "
@@ -357,20 +262,16 @@ class GeneratedCapabilityStore:
             )
             if canary_row is None or predecessor_row is None:
                 raise KeyError("canary or predecessor is not durably recorded")
-            if (
-                canary_row["scope"] != predecessor_row["scope"]
-                or canary_row["owner"] != predecessor_row["owner"]
-                or canary_row["owner"] != owner
-            ):
-                raise ValueError("canary rollback is outside the durable owner boundary")
             canary = json.loads(canary_row["definition"])
             predecessor = json.loads(predecessor_row["definition"])
-            if canary.get("lifecycle_state") != "CANARY":
-                raise ValueError("only a durable CANARY record can be reverted")
-            if canary.get("family_id") != predecessor.get("family_id"):
-                raise ValueError("canary and predecessor do not belong to one family")
-            if predecessor_id not in (canary.get("supersedes") or ()):
-                raise ValueError("canary does not declare the requested predecessor")
+            validate_canary_revert(
+                canary,
+                predecessor,
+                predecessor_id,
+                owner=owner,
+                canary_row=canary_row,
+                predecessor_row=predecessor_row,
+            )
             now = utcnow().isoformat()
             predecessor["lifecycle_state"] = "PROMOTED"
             predecessor["superseded_by"] = None

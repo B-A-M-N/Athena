@@ -92,6 +92,7 @@ async def build_reasoning_components(
         principal_id=cfg.cache_namespace,
         workspace_reader=ports.workspace_reader(),
         activation_preflight_enabled=cfg.activation_preflight_enabled,
+        memory_retrieval_fallback=cfg.memory_retrieval_fallback,
     )
     ports.compiler = compiler
 
@@ -190,7 +191,7 @@ async def build_reasoning_components(
         ),
     )
     finalizer.bind_obligation_store(ports.resource_obligation_store)
-    finalizer.bind_service(lifecycle.ports.owner)
+    finalizer.bind_resources(service=ports)
     ports.resource_finalizer = finalizer
     kernel.set_parked_resource_releaser(finalizer.release_parked)
     kernel.set_parked_resource_resumption_handler(finalizer.cancel_parked_release)

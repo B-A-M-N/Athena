@@ -12,6 +12,7 @@ the dispatcher.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from athena.protocol.capabilities import CapabilityRequest, CapabilityResult
@@ -20,7 +21,16 @@ from athena.protocol.events import EV
 if TYPE_CHECKING:
     from athena.capabilities.dispatcher import CapabilityDispatcher
 
-__all__ = ["MutationRecorder"]
+__all__ = ["MutationReceipt", "MutationRecorder"]
+
+
+@dataclass(frozen=True)
+class MutationReceipt:
+    """Typed canonical mutation boundary resolved by MutationStore."""
+
+    mutation_id: str
+    sequence: int | None
+    event_sequence: int | None
 
 
 class MutationRecorder:
@@ -33,46 +43,12 @@ class MutationRecorder:
         self,
         request: CapabilityRequest,
         result: CapabilityResult,
-    ) -> None:
+    ) -> MutationReceipt | None:
         if self._d._mutation_store is None:
-            return
+            return None
         mutation = (result.metadata or {}).get("mutation")
         if not mutation:
-            return
-        mutation_id = mutation.get("mutation_id")
-        mutation_sequence = None
-        if mutation_id and self._d._mutation_store is not None:
-            mutation_sequence = await self._d._mutation_sequence_for(
-                self._d._mutation_store, mutation_id
-            )
-        if mutation.get("mutation_id"):
-            event = await self._d._emit(
-                EV["MUTATION_RECORDED"],
-                {
-                    "call_id": request.call_id,
-                    "capability_id": request.capability_id,
-                    "resource": mutation.get("resource"),
-                    "operation": mutation.get("operation"),
-                    "mutation_id": mutation.get("mutation_id"),
-                    "mutation_sequence": mutation_sequence,
-                },
-                request.task_id,
-                causal_id=request.call_id,
-            )
-            self._d._attach_mutation_boundary(
-                result,
-                event_sequence=getattr(event, "sequence", None),
-                mutation_sequence=mutation_sequence,
-            )
-            if self._d._mutation_observer is not None:
-                await self._d._mutation_observer(
-                    request.task_id,
-                    mutation.get("resource", ""),
-                    mutation.get("mutation_id"),
-                    getattr(event, "sequence", None),
-                    mutation_sequence,
-                )
-            return
+            return None
         try:
             mid = await self._d._mutation_store.record(
                 task_id=request.task_id,
@@ -137,6 +113,11 @@ class MutationRecorder:
                 getattr(event, "sequence", None),
                 mutation_sequence,
             )
+        return MutationReceipt(
+            mutation_id=mid,
+            sequence=mutation_sequence,
+            event_sequence=getattr(event, "sequence", None),
+        )
 
     @staticmethod
     async def _mutation_sequence_for(store, mutation_id: str) -> int | None:

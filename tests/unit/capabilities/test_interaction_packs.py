@@ -242,7 +242,7 @@ async def test_computer_observe_rejects_unbounded_capture_without_retaining_it(t
 
 @pytest.mark.athena_evidence("test", "unit")
 async def test_visual_result_transcript_keeps_reference_without_pixels(tmp_path):
-    from athena.kernel.run_finalizer import _results_message
+    from athena.kernel.final_transcript import results_message
     from athena.protocol.messages import ArtifactRefBlock, CapabilityResultBlock
 
     artifacts = ArtifactStore(root=tmp_path / "artifacts")
@@ -256,7 +256,7 @@ async def test_visual_result_transcript_keeps_reference_without_pixels(tmp_path)
         metadata=outcome.metadata,
         ref_uri=outcome.ref_uri,
     )
-    message = _results_message(
+    message = results_message(
         type("Task", (), {"id": "task-visual", "session_id": None})(), (block,)
     )
 

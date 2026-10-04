@@ -232,7 +232,7 @@ async def rollback_partial_commit(
     """
     rolled_back: list[str] = []
     errors: list[str] = []
-    undo = getattr(getattr(engine, "_service", None), "undo_mutation", None)
+    undo = getattr(getattr(engine, "_approval_ports", None), "undo_mutation", None)
     for item in reversed(outcomes):
         if not isinstance(item, CapabilityResult):
             continue

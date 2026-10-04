@@ -127,16 +127,12 @@ class TaskWorker:
         a concurrent ``run_forever`` worker will not double-claim it under the
         ``claim_next`` status filter (``TaskStatus.QUEUED`` / ``INTERRUPTED``).
         """
-        store = getattr(self._tasks, "_store", None)
         worker_id = f"manual-{os.getpid()}"
-        if store is not None:
-            await store.acquire_with_ownership(
-                task_id,
-                worker_id=worker_id,
-                lease_duration_seconds=self._config.lease_duration_seconds,
-            )
-        else:
-            await self._tasks.acquire(task_id)
+        await self._tasks.acquire_with_ownership(
+            task_id,
+            worker_id=worker_id,
+            lease_duration_seconds=self._config.lease_duration_seconds,
+        )
         result = await self._run_claimed(task_id, worker_id=worker_id)
         if await self._maybe_retry(task_id, result):
             await self._tasks.enqueue(task_id)
@@ -221,10 +217,7 @@ class TaskWorker:
             return 0
 
     async def _set_retry_count(self, task_id: str, count: int) -> None:
-        store = getattr(self._tasks, "_store", None)
-        if store is None:
-            return
-        await store.set_retry_count(task_id, count)
+        await self._tasks.set_retry_count(task_id, count)
 
     async def _run_claimed(self, task_id: str, *, worker_id: str) -> TaskResult:
         """Drive one claimed task with a lease heartbeat watching ownership.
@@ -293,9 +286,6 @@ class TaskWorker:
         kernel task immediately: continuing to execute an unowned task is the
         duplicate-execution hazard the lease exists to prevent.
         """
-        store = getattr(self._tasks, "_store", None)
-        if store is None or not hasattr(store, "renew_lease"):
-            return
         interval = self._config.lease_renewal_interval_s
         while not self._stop.is_set():
             try:
@@ -305,7 +295,7 @@ class TaskWorker:
             if self._stop.is_set():
                 return
             try:
-                renewed = await store.renew_lease(
+                renewed = await self._tasks.renew_lease(
                     task_id,
                     worker_id=worker_id,
                     lease_duration_seconds=self._config.lease_duration_seconds,
@@ -321,17 +311,21 @@ class TaskWorker:
             # from benign states (parked/interrupted/shutdown cleared the
             # lease). Only the first must interrupt the kernel.
             try:
-                row = await store.get(task_id)
+                row = await self._tasks.ownership_snapshot(task_id)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 row = None
-            status = (row or {}).get("status")
+            status = (row.get("status") if isinstance(row, dict) else getattr(row, "status", None))
+            if status and hasattr(status, "value"):
+                status = status.value
             if status and status != TaskStatus.RUNNING.value:
                 # Parked or otherwise left RUNNING legitimately; the kernel's
                 # own runnability checks will observe this. Keep heartbeating.
                 continue
-            claimed_by = (row or {}).get("claimed_by")
+            claimed_by = (
+                row.get("claimed_by") if isinstance(row, dict) else getattr(row, "claimed_by", None)
+            )
             if claimed_by == worker_id:
                 # Renewal CAS failed for the same owner (transient); retry.
                 continue
@@ -372,12 +366,8 @@ class TaskWorker:
             ) from exc
 
     async def _claim(self, *, worker_id: str) -> str | None:
-        store = getattr(self._tasks, "_store", None)
-        if store is None:
-            self._record_store_error("claim", RuntimeError("task store is unavailable"))
-            return None
         try:
-            row = await store.claim_with_lease(
+            row = await self._tasks.claim_with_lease(
                 self._claim_statuses,
                 worker_id=worker_id,
                 lease_duration_seconds=self._config.lease_duration_seconds,

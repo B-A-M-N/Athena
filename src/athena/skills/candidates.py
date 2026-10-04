@@ -9,11 +9,20 @@ decides whether they become active skills.
 from __future__ import annotations
 
 import re
-import json
 from dataclasses import replace
 from typing import Any, Sequence
 
-from athena.skills.models import Skill, SkillCandidate
+from athena.skills.procedure_evidence import (
+    render_procedure_body,
+    _slug as slug,
+    PROCESS_RE as _PROCESS_RE,
+    transcript_text as _transcript_text,
+    evidence_refs as _evidence_refs,
+    procedure_evidence as _procedure_evidence,
+    repeatable_procedure_evidence as _repeatable_procedure_evidence,
+)
+from athena.skills.candidate_model import SkillCandidate
+from athena.skills.models import Skill
 
 _EXECUTION_MARKERS = (
     "capability_call",
@@ -25,7 +34,6 @@ _EXECUTION_MARKERS = (
 )
 
 _OBJECTIVE_TOKEN_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{1,}")
-_PROCESS_RE = re.compile(r"(?is)(^|\n)\s*(steps?|procedure|recipe|how to|reusable|repeat)\b")
 _TRIGGER_STOPWORDS = frozenset(
     {
         "a",
@@ -87,42 +95,6 @@ _TRIGGER_FILE_PARTS = frozenset(
         "yml",
     }
 )
-
-
-def _transcript_text(items: Sequence[Any]) -> str:
-    parts: list[str] = []
-    for item in items:
-        if item is None:
-            continue
-        if isinstance(item, str):
-            parts.append(item)
-            continue
-        conversation_text = getattr(item, "conversation_text", None)
-        if callable(conversation_text):
-            try:
-                value = conversation_text()
-            except Exception:
-                value = ""
-            if isinstance(value, str):
-                parts.append(value)
-                continue
-        for getter in ("text", "output"):
-            if hasattr(item, getter):
-                try:
-                    value = getattr(item, getter)
-                    if callable(value):
-                        value = value()
-                except Exception:
-                    continue
-                if isinstance(value, str):
-                    parts.append(value)
-                    break
-    return "\n".join(parts)
-
-
-def _slug(text: str) -> str:
-    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "-", text.strip().lower()).strip("-")
-    return cleaned[:64] or "reusable-procedure"
 
 
 def _objective_of(task: Any) -> str:
@@ -194,40 +166,6 @@ def _marker_score(item: Any) -> float:
     return score
 
 
-def _render_body(objective: str, transcript: Sequence[Any]) -> str:
-    body = (
-        "# " + _slug(objective) + "\n\n"
-        "> Proposed by Athena from task self-improvement. Guidance only; it "
-        "does not execute code beyond your normal capabilities.\n\n"
-        "## Objective\n"
-        "Follow this procedure when the task matches:\n\n"
-        "> " + objective.strip() + "\n\n"
-        "## Procedure\n"
-        "1. Identify the concrete inputs for the task.\n"
-        "2. Apply the distilled capability sequence below, adapting to context.\n"
-        "3. Verify the outcome before finishing.\n"
-    )
-    evidence = _successful_ordinary_calls(transcript)
-    if evidence:
-        procedure = _procedure_evidence(transcript, evidence)
-        body += "\n## Applicability\n\n"
-        body += f"- Apply when the objective matches: {objective.strip()}\n"
-        body += "- Required native capabilities: " + ", ".join(procedure["capabilities"]) + ".\n"
-        body += "\n## Operational procedure\n\n"
-        for step in procedure["steps"]:
-            body += f"{step}\n"
-        body += "\n## Expected observations\n\n"
-        for observation in procedure["observations"]:
-            body += f"- {observation}\n"
-        body += "\n## Verification and stopping\n\n"
-        body += "- " + procedure["verification"] + "\n"
-        body += "- " + procedure["stopping"] + "\n"
-        body += (
-            "\nThe original transcript and result records remain separate evidence for review.\n"
-        )
-    return body
-
-
 async def candidates_from_task(
     task: Any,
     transcript: Sequence[Any],
@@ -271,9 +209,11 @@ async def candidates_from_task(
     )
     draft = Skill(
         id="",
-        name=_slug(objective),
+        name=slug(objective),
         description=f"Reusable procedure derived from: {objective[:140].strip()}",
-        body=_render_body(objective, transcript),
+        body=render_procedure_body(
+            objective, transcript, calls=_successful_ordinary_calls(transcript)
+        ),
         triggers=_triggers(objective),
         scope="user",
         version=1,
@@ -373,102 +313,6 @@ def _successful_excluded_calls(transcript: Sequence[Any]) -> list[Any]:
             elif isinstance(block, CapabilityResultBlock):
                 results[block.call_id] = block
     return [call for call in calls.values() if getattr(results.get(call.call_id), "ok", False)]
-
-
-def _procedure_evidence(transcript: Sequence[Any], calls: Sequence[Any]) -> dict[str, Any]:
-    from athena.protocol.messages import CapabilityResultBlock
-
-    results: dict[str, Any] = {}
-    text = _transcript_text(transcript).casefold()
-    for item in transcript:
-        for block in getattr(item, "blocks", ()):
-            if isinstance(block, CapabilityResultBlock) and block.ok:
-                results[block.call_id] = block
-    steps: list[str] = []
-    observations: list[str] = []
-    capabilities: list[str] = []
-    for index, call in enumerate(calls, 1):
-        arguments = dict(getattr(call, "arguments", {}) or {})
-        operation = str(arguments.get("operation") or "call")
-        keys = sorted(str(key) for key in arguments if key != "operation")
-        capability = str(call.capability_id)
-        if capability not in capabilities:
-            capabilities.append(capability)
-        suffix = f"; named inputs: {', '.join(keys)}" if keys else ""
-        steps.append(
-            f"{index}. Use `{capability}` ({operation}){suffix}; substitute task-local values."
-        )
-        result = results.get(getattr(call, "call_id", ""))
-        shape = _output_shape(getattr(result, "output", "") if result else "")
-        observations.append(
-            f"`{capability}` returns a successful result"
-            + (f" with shape {shape}" if shape else "")
-            + "; inspect it before continuing."
-        )
-    verification = (
-        "Confirm the final result against the task's acceptance criteria and any "
-        "independent test/check output."
-        if any(marker in text for marker in ("verify", "validated", "passed", "test", "check"))
-        else "Run an independent check of the intended outcome before reporting success."
-    )
-    return {
-        "capabilities": capabilities,
-        "steps": steps,
-        "observations": observations,
-        "verification": verification,
-        "stopping": "Stop after the independent check passes; stop and preserve diagnostics on failure.",
-    }
-
-
-def _output_shape(raw: str) -> str:
-    if not raw:
-        return ""
-    try:
-        value = json.loads(raw)
-    except (TypeError, ValueError):
-        return "a non-JSON result"
-    if isinstance(value, dict):
-        return "object keys " + ", ".join(sorted(str(key) for key in value)[:8])
-    if isinstance(value, list):
-        return "array"
-    return type(value).__name__
-
-
-def _repeatable_procedure_evidence(
-    transcript: Sequence[Any], evidence: Sequence[Any], *, objective: str = ""
-) -> bool:
-    if not evidence:
-        return False
-    text = _transcript_text(transcript).casefold()
-    objective_text = objective.casefold()
-    has_process = bool(_PROCESS_RE.search(text)) or any(
-        marker in text or marker in objective_text
-        for marker in ("procedure", "repeatable", "reusable", "steps")
-    )
-    has_verification = any(
-        marker in text or marker in objective_text
-        for marker in ("verify", "verified", "validated", "validation", "passed", "exit_code")
-    )
-    # Two successful calls establish a trace, not a reusable skill. An
-    # explicit process signal plus an observable validation signal is required
-    # before proposing a draft; all durable promotion remains separate.
-    return has_process and has_verification and len(evidence) >= 1
-
-
-def _evidence_refs(transcript: Sequence[Any]) -> list[str]:
-    refs: list[str] = []
-    for item in transcript[:32]:
-        ref = getattr(item, "id", None)
-        if ref is None:
-            for block in getattr(item, "blocks", ()) or ():
-                if getattr(block, "type", "") != "capability_result":
-                    continue
-                block_ref = getattr(block, "call_id", None)
-                if block_ref:
-                    refs.append(str(block_ref))
-        if ref:
-            refs.append(str(ref))
-    return list(dict.fromkeys(refs))[:16]
 
 
 __all__ = ["SkillCandidate", "candidates_from_task"]

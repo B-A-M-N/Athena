@@ -27,6 +27,10 @@ from athena.protocol.execution import (
     ExecutionEventType,
     ExecutionExitStatus,
 )
+from athena.execution.runtimes.worker_payload import write_worker_payload
+from athena.execution.runtimes.sentinel_frames import DONE_FLAG, PROCESS_EXITED, TIMED_OUT, poll_sentinel_worker
+from athena.execution.runtimes.worker_drain import drain_worker_output
+from athena.execution.runtimes.worker_events import exit_event, output_event
 
 __all__ = ["PowerShellRuntime"]
 
@@ -194,13 +198,12 @@ class _PSSession:
                 "} ; $athena_rc = $LASTEXITCODE\n"
                 f'Write-Output "{self._marker}$athena_rc"\n'
             )
-            if process.stdin is None:
-                raise BrokenPipeError("PowerShell stdin is unavailable")
-            process.stdin.write(wrapped + "\n")
-            process.stdin.flush()
-        except (
-            Exception
-        ):  # rationale: worker I/O loss is converted to an observable execution event
+            write_worker_payload(
+                process,
+                wrapped,
+                framing="line",
+            )
+        except Exception:  # rationale: worker I/O loss is converted to an observable execution event
             yield ExecutionEvent(
                 type=ExecutionEventType.STDERR,
                 execution_id=execution_id,
@@ -219,56 +222,33 @@ class _PSSession:
         deadline = time.monotonic() + timeout.total_seconds() if timeout else None
 
         while True:
-            try:
-                out = self.output_queue.get(timeout=0.1)
-            except queue.Empty:
-                if self.done.is_set():
-                    break
-                if process.poll() is not None:
-                    rc = process.returncode
-                    with self._exit_lock:
-                        self.exit_code = rc if rc is not None else 0
-                    break
-                if deadline and time.monotonic() > deadline:
-                    yield ExecutionEvent(
-                        type=ExecutionEventType.EXITED,
-                        execution_id=execution_id,
-                        exit_status=ExecutionExitStatus.TIMED_OUT,
-                        exit_code=None,
-                    )
-                    kill_tree(process)
-                    return
-                continue
-            yield ExecutionEvent(
-                type=ExecutionEventType.STDOUT if not out["err"] else ExecutionEventType.STDERR,
-                execution_id=execution_id,
-                data=out["text"],
+            outcome, detail = poll_sentinel_worker(
+                get_item=self.output_queue.get,
+                process=process,
+                done_flag=self.done,
+                deadline=deadline,
             )
-
-        for _ in range(3):
-            try:
-                out = self.output_queue.get(timeout=0.2)
-            except queue.Empty:
+            if outcome == TIMED_OUT:
+                yield ExecutionEvent(
+                    type=ExecutionEventType.EXITED,
+                    execution_id=execution_id,
+                    exit_status=ExecutionExitStatus.TIMED_OUT,
+                    exit_code=None,
+                )
+                kill_tree(process)
+                return
+            if outcome == PROCESS_EXITED:
+                with self._exit_lock:
+                    self.exit_code = detail if detail is not None else 0
                 break
-            yield ExecutionEvent(
-                type=ExecutionEventType.STDOUT if not out["err"] else ExecutionEventType.STDERR,
-                execution_id=execution_id,
-                data=out["text"],
-            )
+            if outcome == DONE_FLAG:
+                break
+            if detail:
+                yield output_event(execution_id, detail)
+
+        for out in drain_worker_output(self.output_queue.get):
+            yield output_event(execution_id, out)
         with self._exit_lock:
             exit_code = self.exit_code
 
-        if exit_code != 0:
-            yield ExecutionEvent(
-                type=ExecutionEventType.EXITED,
-                execution_id=execution_id,
-                exit_status=ExecutionExitStatus.FAILED,
-                exit_code=exit_code,
-            )
-            return
-        yield ExecutionEvent(
-            type=ExecutionEventType.EXITED,
-            execution_id=execution_id,
-            exit_status=ExecutionExitStatus.EXITED,
-            exit_code=0,
-        )
+        yield exit_event(execution_id, exit_code=exit_code)

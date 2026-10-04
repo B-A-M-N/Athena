@@ -90,14 +90,14 @@ class RealityRouting:
         """Capture a real-workspace checkpoint, then mutate in place."""
         gate = self._gate
         task_id = request.task_id
-        if task_id is None or gate._checkpoints is None:
+        if task_id is None or gate.checkpoints is None:
             return await self.speculative(request, workspace)
         state = gate._state
         lock = state.locks.lock(task_id)
         async with lock:
             checkpoint_id = state.checkpoint_by_task.get(task_id)
             if checkpoint_id is None:
-                checkpoint = await gate._checkpoints.capture(
+                checkpoint = await gate.checkpoints.capture(
                     task_id=task_id,
                     workspace_root=workspace.root,
                     label=f"transactional:{task_id}",

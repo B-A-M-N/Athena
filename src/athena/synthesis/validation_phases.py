@@ -15,12 +15,13 @@ from typing import TYPE_CHECKING, Any, cast
 
 from athena.affordances.validation import ValidationTier
 from athena.protocol.capabilities import CapabilityRequest, CapabilityResultStatus
+from athena.synthesis.dependency_binding import dependency_metadata
 from athena.synthesis.helpers import (
     _admit_generated_input,
     _schema_for_values,
-    _service_negative_cases,
     _verification_evidence,
 )
+from athena.synthesis.negative_cases import service_negative_cases
 from athena.synthesis.sandbox_runner import ValidationSandboxRunner
 from athena.synthesis.verifier import GeneratedCapabilityVerifier
 from athena.synthesis.proof_corpus import corpus_digest, derive_proof_cases
@@ -139,7 +140,7 @@ class DependencyValidationPhase:
                 "; ".join(unavailable),
             )
         try:
-            metadata = engine._dependency_metadata(
+            metadata = dependency_metadata(
                 cap.required_dependencies,
                 self.context.workspace.root
                 if self.context.workspace is not None
@@ -155,7 +156,7 @@ class DependencyValidationPhase:
         cap = context.cap
         details: list[dict[str, object]] = []
         negative_executor = context.engine._build_executor(cap)
-        for index, negative_case in enumerate(_service_negative_cases(cap.input_schema)):
+        for index, negative_case in enumerate(service_negative_cases(cap.input_schema)):
             invalid_input = negative_case.get("input")
             errors = _admit_generated_input(cap, invalid_input)
             probe = await negative_executor.invoke(

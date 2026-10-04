@@ -203,10 +203,6 @@ class LifecyclePorts:
             raise AttributeError(f"lifecycle port is not allowed: {name}")
         setattr(self._owner, target, value)
 
-    @property
-    def owner(self) -> Any:
-        """Narrow application dispatch boundary for startup coordination."""
-        return self._owner
 
     def __getattr__(self, name: str) -> Any:
         target = self._target(name)

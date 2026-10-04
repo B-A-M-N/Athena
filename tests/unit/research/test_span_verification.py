@@ -56,6 +56,7 @@ async def test_valid_excerpt_is_verified_and_persisted(db):
     store = ResearchStore(db)
     await store.save_source(_source_record(content))
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
+    ports = service.span_verification_ports()
     request = _StubRequest()
     context = _StubContext()
     proposals = [
@@ -66,7 +67,7 @@ async def test_valid_excerpt_is_verified_and_persisted(db):
         }
     ]
     outcome = await verify_extraction_proposals(
-        service, request, context, proposals, {"https://example.com/page": {"id": "src_test"}}
+        ports, request, context, proposals, {"https://example.com/page": {"id": "src_test"}}
     )
     assert not outcome["errors"]
     assert len(outcome["evidence_records"]) == 1
@@ -79,6 +80,7 @@ async def test_invented_excerpt_is_rejected(db):
     store = ResearchStore(db)
     await store.save_source(_source_record(content))
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
+    ports = service.span_verification_ports()
     proposals = [
         {
             "source_id": "src_test",
@@ -87,7 +89,7 @@ async def test_invented_excerpt_is_rejected(db):
         }
     ]
     outcome = await verify_extraction_proposals(
-        service, _StubRequest(), _StubContext(), proposals, {}
+        ports, _StubRequest(), _StubContext(), proposals, {}
     )
     assert not outcome["evidence_records"]
     assert any("does not occur" in item["error"] for item in outcome["errors"])
@@ -106,6 +108,7 @@ async def test_altered_source_hash_is_rejected(db):
     store = ResearchStore(db)
     await store.save_source(source)
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
+    ports = service.span_verification_ports()
     proposals = [
         {
             "source_id": "src_test",
@@ -114,7 +117,7 @@ async def test_altered_source_hash_is_rejected(db):
         }
     ]
     outcome = await verify_extraction_proposals(
-        service, _StubRequest(), _StubContext(), proposals, {}
+        ports, _StubRequest(), _StubContext(), proposals, {}
     )
     assert not outcome["evidence_records"]
     assert any("hash mismatch" in item["error"] for item in outcome["errors"])
@@ -132,6 +135,7 @@ async def test_invisible_source_is_rejected(db):
     store = ResearchStore(db)
     await store.save_source(source)
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
+    ports = service.span_verification_ports()
     proposals = [
         {
             "source_id": "src_other",
@@ -140,7 +144,7 @@ async def test_invisible_source_is_rejected(db):
         }
     ]
     outcome = await verify_extraction_proposals(
-        service, _StubRequest(), _StubContext(), proposals, {}
+        ports, _StubRequest(), _StubContext(), proposals, {}
     )
     assert not outcome["evidence_records"]
     assert any("unknown source" in item["error"] for item in outcome["errors"])
@@ -151,6 +155,7 @@ async def test_wrong_locator_is_rejected(db):
     store = ResearchStore(db)
     await store.save_source(_source_record(content))
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
+    ports = service.span_verification_ports()
     proposals = [
         {
             "source_id": "src_test",
@@ -159,7 +164,7 @@ async def test_wrong_locator_is_rejected(db):
         }
     ]
     outcome = await verify_extraction_proposals(
-        service, _StubRequest(), _StubContext(), proposals, {}
+        ports, _StubRequest(), _StubContext(), proposals, {}
     )
     assert not outcome["evidence_records"]
     assert any("locator" in item["error"] for item in outcome["errors"])
@@ -170,6 +175,7 @@ async def test_valid_uri_resolution(db):
     store = ResearchStore(db)
     await store.save_source(_source_record(content))
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
+    ports = service.span_verification_ports()
     proposals = [
         {
             "uri": "https://example.com/page",
@@ -178,7 +184,7 @@ async def test_valid_uri_resolution(db):
         }
     ]
     outcome = await verify_extraction_proposals(
-        service,
+        ports,
         _StubRequest(),
         _StubContext(),
         proposals,
@@ -202,6 +208,7 @@ async def test_stale_source_revision_hash_mismatch(db):
     store = ResearchStore(db)
     await store.save_source(stale_source)
     service = ResearchService(store, artifact_store=_StubArtifacts(content))
+    ports = service.span_verification_ports()
     proposals = [
         {
             "source_id": "src_test",
@@ -210,7 +217,7 @@ async def test_stale_source_revision_hash_mismatch(db):
         }
     ]
     outcome = await verify_extraction_proposals(
-        service, _StubRequest(), _StubContext(), proposals, {}
+        ports, _StubRequest(), _StubContext(), proposals, {}
     )
     assert not outcome["evidence_records"]
     assert any("hash mismatch" in item["error"] for item in outcome["errors"])

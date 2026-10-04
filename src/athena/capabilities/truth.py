@@ -55,8 +55,10 @@ class TruthCapability:
         origin=CapabilityOrigin.NATIVE,
     )
 
-    def __init__(self, service: Any) -> None:
-        self._service = service
+    def __init__(self, world_state: Any, fabric: Any = None, research_store: Any = None) -> None:
+        self._world_state = world_state
+        self._fabric = fabric
+        self._research_store = research_store
 
     async def invoke(self, request: CapabilityRequest, *, context=None, **kw):
         if not request.task_id:
@@ -65,7 +67,7 @@ class TruthCapability:
         claim_id = str((request.arguments or {}).get("claim_id") or "") or None
         try:
             workspace = getattr(context, "workspace", None)
-            state = await self._service.world_state(request.task_id).snapshot(
+            state = await self._world_state(request.task_id).snapshot(
                 workspace_root=getattr(workspace, "root", None),
             )
             graph = await self._graph(request.task_id, state, workspace)
@@ -113,7 +115,7 @@ class TruthCapability:
             return _result(request, ok=False, error=str(exc))
 
     async def _graph(self, task_id: str, state: dict, workspace) -> dict[str, Any]:
-        research = getattr(self._service, "_research_store", None)
+        research = self._research_store
         evidence_by_claim: dict[str, list[dict[str, Any]]] = {}
         if research is not None:
             for evidence in await research.list_evidence(
@@ -136,7 +138,7 @@ class TruthCapability:
             claims.append(record)
 
         generated = []
-        fabric = getattr(self._service, "_fabric", None)
+        fabric = self._fabric
         if fabric is not None:
             for record in fabric.created_this_task(task_id):
                 generated.append(

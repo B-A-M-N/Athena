@@ -28,8 +28,16 @@ from athena.strategy import (
 )
 from athena.verification import (
     VerificationPlanner,
-    proof_subsumes,
-    verification_proof_id,
+)
+
+from athena.reality.verification_lookups import (
+    project_index_impact,
+    record_reliability,
+)
+from athena.reality.proof_identity import (
+    criterion_independence,
+    deduplicate_criteria,
+    impact_tests,
 )
 
 __all__ = ["CandidateVerificationService"]
@@ -138,12 +146,12 @@ class CandidateVerificationService:
             }
             return ()
 
-        criteria = _deduplicate_criteria((*explicit, *baseline))
+        criteria = deduplicate_criteria((*explicit, *baseline))
         plan = dict(self._plans.get(task.id) or {})
         plan.update(
             {
                 "plan_id": plan.get("plan_id") or f"explicit:{task.id}",
-                "impacted_tests": plan.get("impacted_tests") or list(_impact_tests(impact)),
+                "impacted_tests": plan.get("impacted_tests") or list(impact_tests(impact)),
                 "invariants": plan.get("invariants")
                 or list((task.metadata or {}).get("invariants") or ()),
                 "required_strength": plan.get("required_strength") or "standard",
@@ -161,8 +169,8 @@ class CandidateVerificationService:
                         "description": criterion.description,
                         "required": True,
                         "proof_ids": [criterion.id],
-                        "independence": _criterion_independence(criterion),
-                        "supporting_project_tests": list(_impact_tests(impact)),
+                        "independence": criterion_independence(criterion),
+                        "supporting_project_tests": list(impact_tests(impact)),
                     }
                     for criterion in explicit
                 ],
@@ -176,7 +184,7 @@ class CandidateVerificationService:
         if bool(metadata.get("_athena_self_host")):
             from athena.self_host.gates import SelfHostGatePolicy
 
-            criteria = _deduplicate_criteria(
+            criteria = deduplicate_criteria(
                 SelfHostGatePolicy.select_criteria(
                     criteria,
                     changed_resources=changed_resources,
@@ -399,15 +407,11 @@ class CandidateVerificationService:
         """
         if self._default_source is None:
             return []
-        # A project profile is supporting evidence, not a blanket completion
-        # policy. Read-only and execution-only tasks without an explicit gate
-        # must not acquire unrelated lint/typecheck obligations merely because
-        # those binaries happen to be installed on the host.
-        # Installed tools are evidence for planning, not acceptance
-        # authority.  Only independent/complex mutation work may acquire a
-        # baseline; read-only, response-only, and execution-only turns do not
-        # inherit lint/typecheck/build obligations merely from the host
-        # profile.
+        # A project profile is supporting evidence, not a completion policy.
+        # Installed tools inform planning but confer no acceptance authority:
+        # only independent or genuinely mutating work may acquire a baseline,
+        # so a read-only or execution-only turn never inherits lint/typecheck
+        # obligations merely because those binaries exist on the host.
         mutation_work = (
             bool(changed_resources) and resolve_turn_intent(task.objective).kind == MUTATION
         )
@@ -455,101 +459,13 @@ class CandidateVerificationService:
         event_sink: Any = None,
         **facts: Any,
     ) -> dict[str, Any]:
-        """Record task-level reliability telemetry (review item 31).
-
-        Awaits the event sink before returning so certification telemetry is
-        durable-observable, not a naked fire-and-forget future.
-        """
-        record = {"task_id": task_id, **facts}
-        if event_sink is not None:
-            try:
-                from athena.protocol.events import make_event
-
-                event = make_event(
-                    "ReliabilityTelemetry",
-                    record,
-                    task_id=task_id,
-                )
-                await event_sink(event)
-            except Exception:  # noqa: BLE001 - telemetry must never crash callers
-                _logger.debug("reliability telemetry emission failed for %s", task_id)
-        return record
+        return await record_reliability(task_id, event_sink=event_sink, **facts)
 
     async def impact_for(
         self,
         root: str,
         changed_resources: tuple[str, ...],
     ) -> dict[str, Any]:
-        """Use the persisted project-index graph when deriving completion proof."""
-        if not root or not changed_resources or self._project_index_provider is None:
-            return {}
-        try:
-            index = self._project_index_provider(root)
-            if hasattr(index, "__await__"):
-                index = await index
-            impact = index.impact(list(changed_resources))
-            return dict(impact) if isinstance(impact, Mapping) else {}
-        except (OSError, RuntimeError, TypeError, ValueError, AttributeError) as exc:
-            _logger.warning("project index impact lookup failed: %s", exc)
-            return {}
+        return await project_index_impact(self._project_index_provider, root, changed_resources)
 
 
-def _impact_tests(impact: Mapping[str, Any] | None) -> tuple[str, ...]:
-    """Extract concrete test resources from a project-index impact record."""
-    if not isinstance(impact, Mapping):
-        return ()
-    values = impact.get("affected_tests") or ()
-    if not isinstance(values, (list, tuple, set)):
-        return ()
-    return tuple(sorted({str(value) for value in values if str(value).strip()}))
-
-
-def _criterion_independence(criterion: Criterion) -> str:
-    if criterion.evidence_required:
-        return "independent_external"
-    verification = criterion.verification
-    if verification is None:
-        return "unproven"
-    if verification.type is VerificationType.MANUAL:
-        return "unproven"
-    # Typed provenance is the sole authority on proof independence (audit
-    # item 5). Command text never grants extra authority.
-    authority = getattr(verification, "evidence_authority", None)
-    if authority is not None:
-        value = getattr(authority, "value", str(authority))
-        if value == "trusted_acceptance":
-            return "trusted_acceptance"
-        if value == "external_evidence":
-            return "independent_external"
-        if value == "user_declared":
-            return "declared"
-        if value == "operator_assertion":
-            return "unproven"
-    return "declared"
-
-
-def _deduplicate_criteria(criteria: tuple[Criterion, ...]) -> tuple[Criterion, ...]:
-    """Keep one proof for equivalent checks, preferring stronger proofs."""
-    output: list[Criterion] = []
-    for criterion in criteria:
-        verification = criterion.verification
-        proof_id = (
-            verification_proof_id(verification)
-            if verification is not None
-            else f"criterion:{criterion.id}"
-        )
-        existing_ids = [
-            verification_proof_id(existing.verification)
-            if existing.verification is not None
-            else f"criterion:{existing.id}"
-            for existing in output
-        ]
-        if any(proof_subsumes(existing_id, proof_id) for existing_id in existing_ids):
-            continue
-        output = [
-            existing
-            for existing, existing_id in zip(output, existing_ids)
-            if not proof_subsumes(proof_id, existing_id)
-        ]
-        output.append(criterion)
-    return tuple(output)

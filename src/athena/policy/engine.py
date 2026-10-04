@@ -51,6 +51,11 @@ class PolicyEngine:
         # (external rule sources); profile builders are static per process.
         self._policy_revision = str(policy_revision)
 
+    @property
+    def revision(self) -> str:
+        """Exact policy-source revision used for replay-sensitive metadata."""
+        return self._policy_revision
+
     # --------------------------------------------------------------- entry
     def evaluate(
         self,

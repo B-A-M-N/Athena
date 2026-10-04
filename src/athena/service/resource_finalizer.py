@@ -209,7 +209,8 @@ class TaskResourceFinalizer:
         finally:
             self._parked_release_tasks.pop(task_id, None)
 
-    def bind_service(self, service: Any) -> None:
+    def bind_resources(self, *, service: Any) -> None:
+        """Bind named resource handles from composition."""
         self._ports = ResourceFinalizerPorts(service)
         self._checkpoint_manager = self._ports.checkpoints
 

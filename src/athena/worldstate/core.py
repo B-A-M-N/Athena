@@ -305,7 +305,9 @@ class TaskWorldState:
             events = getattr(self.service, "_store_events", None)
             if events is not None:
                 try:
-                    for event in await events.list_for_task(self.task_id):
+                    list_trigger = getattr(events, "list_trigger_observations", None)
+                    bounded = await list_trigger(self.task_id, limit=20) if callable(list_trigger) else await events.list_for_task(self.task_id)
+                    for event in bounded:
                         trigger = (event.payload or {}).get("trigger_event")
                         if isinstance(trigger, dict):
                             state["observations"].append(

@@ -56,3 +56,30 @@ Run execution unit tests, security tests, and relevant crash tests.
 | `shutdown.py` | Bounded shutdown of task sessions, runtimes, and backends through the manager's canonical cancellation callback; no routing or cancellation-state authority. |
 | `process_ownership.py` | PID/start-identity, process-group, and optional cgroup ownership proof; no spawning or signaling authority. |
 | `sandbox.py` | Bubblewrap namespace and mount command construction; no process lifecycle or task authority. |
+- `runtime_host_ops.py` owns each local-runtime-host socket operation and the
+  session immutability checks: cwd, env, workspace identity, network policy, and
+  resource limits are fixed at creation and enforced on every execute.
+- `runtime_host_records.py` owns the wire record shapes (`HostSession`, frozen
+  because session identity is fixed at creation, and the execution event record).
+- `runtimes/session_identity.py` owns runtime session identity: adoption of a
+  named or task-scoped session, and the refusal when a request would change any
+  security-sensitive field. Identity is never reconciled -- a changed workspace,
+  network policy, path grant, or resource limit is refused, because re-pointing a
+  live session would invalidate whatever it already proved.
+- `process_ownership_check.py` decides whether a PID is one of this task's live
+  runtimes. Keyed to the live `Popen` object and, when supplied, the
+  process-start token, so a recycled PID fails closed. It is the
+  precondition for any process-level control.
+- `manager.py` calls `ExecutionReceiptPersistence` directly; the restated
+  `_persist_*` facades were removed as identical-signature pass-throughs.
+- `runtimes/worker_payload.py` owns writing one payload to a persistent worker.
+  Framing is per-runtime and reproduced exactly: node writes length+body as one
+  write, python writes them as two, and shell/PowerShell append a newline. A
+  worker reading until it has a full frame can mis-parse if those are coalesced.
+- `runtimes/worker_frames.py` classifies one poll for the frame-protocol workers
+  (node, python); `runtimes/sentinel_frames.py` does it for the sentinel workers
+  (shell, PowerShell), which check the done flag *before* the process. They are
+  kept separate rather than unified because those orderings differ.
+- `runtimes/worker_events.py` owns the shape of emitted output and exit events. A
+  non-zero exit is FAILED; only zero is a clean exit; `None` means timed out.
+- `runtimes/worker_drain.py` drains the bounded tail of a finished worker's queue.

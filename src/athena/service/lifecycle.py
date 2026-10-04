@@ -14,12 +14,9 @@ from dataclasses import dataclass
 
 from athena.affordances import CapabilityFabric
 from athena.capabilities.registry import CapabilityRegistry
-from athena.capabilities.schedule import ScheduleAPI
-from athena.capabilities.schedule import ScheduleCapability
 from athena.execution.manager import ExecutionManager
 from athena.knowledge.pipeline import KnowledgePipeline
 from athena.protocol.tasks import WorkspaceSpec
-from athena.scheduler.scheduler import Scheduler
 from athena.service.authority_composition import (
     AuthorityComponents,
     AuthorityComposer,
@@ -30,7 +27,10 @@ from athena.service.startup_recovery import StartupRecovery, StartupRecoveryPort
 from athena.service.startup_state import StoreComponents
 from athena.skills.lifecycle import SkillLifecycle
 from athena.state.events import EventStore
-from athena.state.events import FAST_EVENT_TYPES
+from athena.service.lifecycle_registration import (
+    register_generated_capabilities,
+    register_schedule_capabilities,
+)
 from athena.tasks.manager import TaskManager
 from typing import Any
 import asyncio
@@ -182,34 +182,12 @@ class ServiceLifecycle:
         workspace: WorkspaceSpec,
         events: EventStore,
     ) -> None:
-        """Restore generated machinery and rebuild proof metrics from events."""
-        cfg = self.ports.config
-        from athena.capabilities.synthesis import SynthesisCapability
-
-        registry.register(
-            SynthesisCapability(
-                self.ports.synthesis,
-                fabric,
-                research_store=self.ports.research_store,
-                scratch=self.ports.scratch,
-            )
-        )
-
-        await fabric.load_persisted(
-            lambda generated: self.ports.synthesis.restore_executor(
-                generated,
-                proof_sink=fabric.update_generated_proof,
-                workspace_root=workspace.root,
-            ),
-            project_id=workspace.id,
-            user_id=cfg.cache_namespace,
-            record_validator=lambda generated: self._validate_generated_record(generated),
-        )
-        await self.ports.synthesis.replay_event_metrics(events)
-        self.ports.synthesis_event_observer = self.ports.synthesis.observe_event
-        events.subscribe(
-            self.ports.synthesis_event_observer,
-            event_types={"CapabilityCompleted", "VerificationCompleted"},
+        await register_generated_capabilities(
+            self,
+            registry=registry,
+            fabric=fabric,
+            workspace=workspace,
+            events=events,
         )
 
     async def _register_schedule_capabilities(
@@ -219,48 +197,12 @@ class ServiceLifecycle:
         workspace: WorkspaceSpec,
         task_manager: TaskManager,
     ) -> None:
-        """Build scheduler/maintenance owners, then register their capabilities."""
-        cfg = self.ports.config
-        events = self.ports.store_events
-        scheduler = Scheduler(
-            store=self.ports.store_schedules,
-            task_manager=task_manager,
-            admission=self.ports.require_task_ready,
-            intake=self.ports.submit_spec,
-            max_concurrent=cfg.scheduler_max_concurrent,
-            loop_interval_seconds=cfg.scheduler_interval_seconds,
-        )
-        self.ports.scheduler = scheduler
-        events.subscribe(scheduler.notify_event, exclude_event_types=FAST_EVENT_TYPES)
-        schedule_api = ScheduleAPI(scheduler, task_manager)
-        self.ports.schedule_api = schedule_api
-        registry.register(ScheduleCapability(schedule_api))
-        from athena.capabilities.watch import WatchRegistry
-
-        if self.ports.watch_registry is None:
-            self.ports.watch_registry = WatchRegistry(
-                observer_runner=self.ports.run_watch_observer,
-            )
-        from athena.capabilities.maintain import MaintenanceCapability
-
-        maintenance = MaintenanceCapability(
-            schedule_api,
-            watch_registry=self.ports.watch_registry,
+        await register_schedule_capabilities(
+            self,
+            registry=registry,
             workspace=workspace,
-            execution_manager=self.ports.execution,
-            fabric=self.ports.fabric,
-            principal_id=cfg.cache_namespace,
+            task_manager=task_manager,
         )
-        registry.register(maintenance)
-        try:
-            restored = await maintenance.rehydrate()
-            if restored:
-                _logger.info("rehydrated %d maintenance observers", restored)
-        except Exception as exc:
-            self.ports.watch_registry.record_rehydration_failure(
-                exc, contract_id="maintenance_contracts"
-            )
-            _logger.warning("maintenance observer rehydration failed: %s", exc)
 
     def _bind_pack_lifecycle(
         self,

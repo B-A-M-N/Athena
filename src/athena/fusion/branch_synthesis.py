@@ -213,7 +213,7 @@ class BranchSynthesisMechanism:
 
         trace = getattr(request, "trace", None)
         if trace is None:
-            return  # legacy request without a bundle: the existing validation applies
+            raise ValueError("branch materialization requires a verified trace bundle")
         if not isinstance(trace, TraceBundle):
             raise ValueError("synthesis request trace is not a TraceBundle")
         if trace.branch_id != request.branch_id or trace.task_id != request.task_id:
@@ -351,19 +351,26 @@ class BranchSynthesisMechanism:
             if lifecycle_state in {"FAILED", "REJECTED"} or validation_state == "FAILED":
                 kind = MaterializationOutcomeKind.VERIFICATION_FAILURE
             return MaterializationOutcome(kind=kind, detail=detail)
-        if not admitted and lifecycle_state not in {"ACTIVE", "CANDIDATE", "DRAFT"}:
+        capability_id = str(result.get("capability_id") or "")
+        if not capability_id:
             return MaterializationOutcome(
                 kind=MaterializationOutcomeKind.SYNTHESIS_BUG,
+                detail="synthesis returned success shape without a capability id",
+            )
+        if not admitted or lifecycle_state != "ACTIVE" or validation_state != "PASSED":
+            return MaterializationOutcome(
+                kind=MaterializationOutcomeKind.NOT_MATERIALIZABLE,
                 detail=(
-                    f"synthesis returned capability without admitted/lifecycle state: "
-                    f"lifecycle={lifecycle_state!r}, validation={validation_state!r}"
+                    "synthesis mechanism is not admitted: "
+                    f"admitted={admitted!r}, lifecycle={lifecycle_state!r}, "
+                    f"validation={validation_state!r}"
                 ),
             )
         return {
-            "capability_id": str(result.get("capability_id") or ""),
-            "admitted": admitted,
-            "lifecycle_state": lifecycle_state or None,
-            "validation_state": validation_state or None,
+            "capability_id": capability_id,
+            "admitted": True,
+            "lifecycle_state": lifecycle_state,
+            "validation_state": validation_state,
         }
 
     @staticmethod
@@ -400,18 +407,9 @@ class BranchSynthesisMechanism:
             WorkflowStep(
                 id=f"step_{i + 1}",
                 capability_id=step["capability_id"],
-                arguments={
-                    **dict(step.get("arguments") or {}),
-                    "__athena:materialization": {
-                        "capability_revision": str(
-                            step.get("capability_revision")
-                            or step.get("revision")
-                            or step.get("version")
-                            or ""
-                        ),
-                        "contract_digest": str(step.get("contract_digest") or ""),
-                    },
-                },
+                # Runtime arguments stay semantically identical to the proven
+                # call.  Mechanism identity is provenance, not input.
+                arguments=dict(step.get("arguments") or {}),
             )
             for i, step in enumerate(steps)
         )

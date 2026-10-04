@@ -55,7 +55,7 @@ class ExecutionStreamCoordinator:
         exit_code: int | None = None
         execution_metadata: dict[str, Any] = {}
         persisted = False
-        await manager._persist_execution_start(
+        await manager._receipts.execution_start(
             execution_id,
             task_id=request.task_id,
             runtime_session_id=runtime_session_id,
@@ -154,7 +154,7 @@ class ExecutionStreamCoordinator:
                 manager._cancellation_registry.cancel_requested_tasks.discard(request.task_id)
             tracked_exit = exit_status is not None
             final_status = exit_status if exit_status is not None else ExecutionExitStatus.FAILED
-            await manager._persist_execution_finish(
+            await manager._receipts.execution_finish(
                 execution_id,
                 task_id=request.task_id,
                 runtime=request.runtime,

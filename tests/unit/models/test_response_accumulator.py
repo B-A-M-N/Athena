@@ -1,5 +1,7 @@
-from athena.models.registry import _collect_response
+from athena.models.registry import ProviderRegistry, _collect_response
+from athena.models.router import ModelRouter
 import pytest
+from athena.kernel.inference_ports import InferencePorts
 from athena.kernel.inference_stream import consume_provider_stream
 from athena.protocol.errors import ModelUnavailable, ProviderError, ProviderOutcomeUnknown
 from athena.protocol.messages import CapabilityCallBlock, ReasoningBlock, TextBlock
@@ -253,24 +255,21 @@ def test_accumulator_limits_new_terminal_payload_after_streamed_prefix():
         )
 
 
-class _StreamKernel:
-    _model_sink = None
-
-    def _remaining_runtime_seconds(self, task, state):
-        return None
-
-    async def _emit(self, event_type, payload, task):
-        return None
-
-
 class _StreamBroker:
+    """Minimal broker exposing the explicit surface stream consumption needs."""
+
     def __init__(self):
-        self._k = _StreamKernel()
+        # No model sink, no event store, no durable response store: this lane
+        # asserts stream assembly only.
+        self.ports = InferencePorts(router=ModelRouter(ProviderRegistry()))
 
     async def _relay_delta(self, task, delta):
         return None
 
     async def _fault_point(self, name):
+        return None
+
+    async def _emit(self, event_type, payload, task):
         return None
 
 

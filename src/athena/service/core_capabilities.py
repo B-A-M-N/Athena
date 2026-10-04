@@ -18,7 +18,7 @@ from athena.capabilities.git import GitCapability
 from athena.capabilities.memory import MemoryCapability
 from athena.capabilities.skills import SkillsCapability
 from athena.policy.credentials import SecretError
-from athena.service.core_capability_ports import CoreCapabilityPorts
+from athena.service.core_capability_ports import CoreCapabilityComposition
 
 _logger = logging.getLogger("athena.service")
 
@@ -33,7 +33,55 @@ async def register_core_capabilities(
     skills_store: Any,
     research_store: Any | None = None,
 ) -> None:
-    ports = CoreCapabilityPorts(owner)
+    ports = CoreCapabilityComposition(
+        execution=execution,
+        dispatcher=getattr(owner, "_dispatcher", None),
+        policy=getattr(owner, "_policy", None),
+        events=getattr(owner, "_store_events", None),
+        store_messages=getattr(owner, "_store_messages", None),
+        store_mutations=getattr(owner, "_store_mutations", None),
+        store_approvals=getattr(owner, "_store_approvals", None),
+        store_input_requests=getattr(owner, "_store_input_requests", None),
+        artifacts=getattr(owner, "_artifacts", None),
+        candidate_git_view=getattr(owner, "_candidate_git_view", None),
+        failure_memory=getattr(owner, "_failure_memory", None),
+        context_block_store=getattr(owner, "_context_block_store", None),
+        pack_manager=getattr(owner, "_pack_manager", None),
+        capability_health=getattr(owner, "_capability_health", None),
+        delegate_registry=getattr(owner, "_delegate_registry", None),
+        delegate_session_store=getattr(owner, "_delegate_session_store", None),
+        external_effect_store=getattr(owner, "_external_effect_store", None),
+        fabric=getattr(owner, "_fabric", None),
+        knowledge=getattr(owner, "_knowledge", None),
+        model_registry=getattr(owner, "_model_registry", None),
+        mcp_status=getattr(owner, "mcp_status", None),
+        runtime_health=getattr(owner, "runtime_health", None),
+        device_provider=getattr(owner, "_device_provider", None),
+        project_index_store=getattr(owner, "_project_index_store", None),
+        project_index_coordinator=getattr(owner, "_project_index_coordinator", None),
+        run_watch_observer=getattr(owner, "_run_watch_observer", None),
+        watch_registry=getattr(owner, "_watch_registry", None),
+        workflow_store=getattr(owner, "_workflow_store", None),
+        workflow_run_store=getattr(owner, "_workflow_run_store", None),
+        synthesis=getattr(owner, "_synthesis", None),
+        scratch=getattr(owner, "_scratch", None),
+        task_manager=getattr(owner, "_task_manager", None),
+        resource_finalizer=getattr(owner, "_resource_finalizer", None),
+        runtime_state_root=getattr(owner, "_runtime_state_root", ""),
+        config=getattr(owner, "config", None),
+        secrets=getattr(owner, "_secrets", None),
+        delegation=getattr(owner, "_delegation", None),
+        research_store=getattr(owner, "_research_store", None),
+        processes=None,
+        reality_gate=getattr(owner, "_reality_gate", None),
+        _shutdown_registrar=getattr(owner, "register_shutdown_hook", None),
+        _forward_events_fn=getattr(owner, "_forward_events", None),
+        _require_events_fn=getattr(owner, "_require_events", None),
+        _fusion_orchestrator_fn=getattr(owner, "fusion_orchestrator", None),
+        _cleanup_watches_fn=getattr(owner, "_cleanup_task_watches", None),
+        _cleanup_affordances_fn=getattr(owner, "_cleanup_task_affordances", None),
+        _on_mutation_fn=getattr(owner, "_on_mutation_completed", None),
+    )
     from athena.capabilities.artifacts import ArtifactCapability
 
     registry.register(FilesystemCapability(workspace))
@@ -117,6 +165,7 @@ async def register_core_capabilities(
     fabric = ports.fabric
     if fabric is None:
         raise RuntimeError("capability fabric is not constructed")
+    setattr(owner, "_synthesis", ports.synthesis)
     ports.synthesis.bind_proof_sink(fabric.update_generated_proof)
     registry.register(
         ScratchCapability(
@@ -175,7 +224,13 @@ async def register_core_capabilities(
             delegate_provider=lambda: ports.delegate_registry,
         )
     )
-    registry.register(TruthCapability(ports.owner))
+    registry.register(
+        TruthCapability(
+            world_state=lambda task_id: owner.world_state(task_id),
+            fabric=getattr(owner, "_fabric", None),
+            research_store=getattr(owner, "_research_store", None),
+        )
+    )
     registry.register(DependencyCapability(execution))
     if ports.store_input_requests is not None:
         # Descriptor-only registration: the kernel intercepts
@@ -387,7 +442,35 @@ async def register_core_capabilities(
     )
     from athena.capabilities.fusion import FusionCapability
 
-    registry.register(FusionCapability(ports.owner))
+    if ports.checkpoints is not None:
+        setattr(owner, "_checkpoints", ports.checkpoints)
+    registry.register(FusionCapability(ports.fusion_orchestrator()))
+
+    # Write back mutable wiring state so other authorities can read it.
+    if ports.terminals is not None:
+        setattr(owner, "_terminals", ports.terminals)
+    if ports.debugger is not None:
+        setattr(owner, "_debugger", ports.debugger)
+    if ports.database is not None:
+        setattr(owner, "_database", ports.database)
+    if ports.watches is not None:
+        setattr(owner, "_watches", ports.watches)
+    if ports.watch_registry is not None:
+        setattr(owner, "_watch_registry", ports.watch_registry)
+    if ports.external_delegate_manager is not None:
+        setattr(owner, "_external_delegate_manager", ports.external_delegate_manager)
+    if ports.optional_capability_health is not None:
+        setattr(owner, "_optional_capability_health", ports.optional_capability_health)
+    if ports.processes is not None:
+        setattr(owner, "_processes", ports.processes)
+    if ports.computer is not None:
+        setattr(owner, "_computer", ports.computer)
+    if ports.browser is not None:
+        setattr(owner, "_browser", ports.browser)
+    if ports.computer_health is not None:
+        setattr(owner, "_computer_health", ports.computer_health)
+    if ports.browser_health is not None:
+        setattr(owner, "_browser_health", ports.browser_health)
 
     # Capability-owned resource teardown (P1-32).
     if ports.terminals is not None:

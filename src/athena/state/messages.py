@@ -13,6 +13,8 @@ from athena.state.sessions import (
     _serialize_block,
     _serialize_provenance,
 )
+from athena.state.context_window import context_around_anchor
+from athena.state.message_search import sanitize_fts_query, search_messages
 
 
 class MessageStore:
@@ -317,53 +319,18 @@ class MessageStore:
         limit: int = 20,
         context_window: int = 0,
     ) -> list[dict]:
-        """FTS5 search over historical conversation text.
-
-        Scope is explicit and closed: either the caller names session ids or
-        the host supplies a principal ownership filter. There is no
-        cross-principal or unbounded-global mode. Each hit
-        carries provenance (session, role, timestamp, message id) and, on
-        request, a bounded chronological context window read from the same
-        session. Matches are ordered by bm25 relevance, newest first on ties.
-        """
-        match = sanitize_fts_query(query)
-        if not match or limit <= 0 or (not session_ids and not principal_id):
-            return []
-        predicates = ["messages_fts MATCH ?"]
-        params: list[Any] = [match]
-        if session_ids:
-            placeholders = ", ".join("?" for _ in session_ids)
-            predicates.append(f"messages.session_id IN ({placeholders})")
-            params.extend(session_ids)
-        if principal_id:
-            predicates.append(
-                "COALESCE(sessions.principal_id, json_extract(sessions.metadata, '$.principal_id')) = ?"
-            )
-            params.append(principal_id)
-        if project_id:
-            predicates.append(
-                "COALESCE(sessions.project_id, json_extract(sessions.metadata, '$.project_id')) = ?"
-            )
-            params.append(project_id)
-        params.append(limit)
-        rows = await self._db.fetch_all(
-            "SELECT messages.*, messages.rowid AS _rowid, bm25(messages_fts) AS _rank "
-            "FROM messages JOIN messages_fts ON messages_fts.rowid = messages.rowid "
-            "JOIN sessions ON sessions.id = messages.session_id "
-            "WHERE " + " AND ".join(predicates) + " "
-            "ORDER BY _rank ASC, messages.created_at DESC, messages.rowid DESC "
-            "LIMIT ?",
-            tuple(params),
+        """FTS5 search over historical conversation text."""
+        return await search_messages(
+            self._db,
+            query,
+            principal_id=principal_id,
+            project_id=project_id,
+            session_ids=session_ids,
+            limit=limit,
+            context_window=context_window,
+            hit_to_record=_hit_to_record,
+            context_around_hit=self._context_around_hit,
         )
-        results = [_hit_to_record(row) for row in rows]
-        for result, row in zip(results, rows, strict=True):
-            result["_rowid"] = row.get("_rowid")
-        if context_window > 0:
-            for hit in results:
-                hit["context"] = await self._context_around_hit(hit, context_window)
-        for hit in results:
-            hit.pop("_rowid", None)
-        return results
 
     async def read_context(
         self,
@@ -419,51 +386,16 @@ class MessageStore:
 
     async def _context_around_anchor(self, hit: dict, *, before: int, after: int) -> list[dict]:
         """Return bounded messages around one owned transcript anchor."""
-        session_id = hit["session_id"]
-        hit_rowid = hit.get("_rowid") or hit.get("rowid")
-        if hit_rowid is None:
-            return [
-                _context_record(message)
-                for message in await self.list_recent_session_messages(
-                    session_id, limit=before + after + 1
-                )
-            ]
-        before_rows = (
-            await self._db.fetch_all(
-                "SELECT * FROM messages "
-                "WHERE session_id = ? AND rowid <= ? "
-                "ORDER BY rowid DESC LIMIT ?",
-                (session_id, hit_rowid, before + 1),
-            )
-            if before >= 0
-            else []
+        return await context_around_anchor(
+            self._db,
+            hit=hit,
+            before=before,
+            after=after,
+            list_recent_session_messages=self.list_recent_session_messages,
+            row_to_message=_row_to_message,
+            context_record=_context_record,
         )
-        if before == 0:
-            before_rows = before_rows[:1]
-        after_rows = await self._db.fetch_all(
-            "SELECT * FROM messages WHERE session_id = ? AND rowid > ? ORDER BY rowid ASC LIMIT ?",
-            (session_id, hit_rowid, after),
-        )
-        before_messages = [_row_to_message(r) for r in reversed(before_rows)]
-        after_messages = [_row_to_message(r) for r in after_rows]
-        all_messages = before_messages + after_messages
-        return [_context_record(m) for m in all_messages]
 
-
-def sanitize_fts_query(query: str) -> str:
-    """Reduce free text to a safe FTS5 OR-expression of quoted barewords.
-
-    Mirrors the memory store's sanitizer: operators' natural language must
-    never reach the FTS5 parser as syntax (quotes, NEAR, column filters,
-    asterisks).
-    """
-    import re as _re
-
-    tokens: list[str] = []
-    for token in _re.findall(r"[a-z0-9_']+", str(query or "").lower()):
-        if token not in tokens:
-            tokens.append(token)
-    return " OR ".join(f'"{token}"' for token in tokens[:32])
 
 
 def _hit_to_record(row: dict | Any) -> dict:

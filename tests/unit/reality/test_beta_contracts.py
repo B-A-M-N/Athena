@@ -103,6 +103,10 @@ async def test_restart_completion_refuses_final_workspace_drift(tmp_path: Path):
     class _Gate:
         _checkpoints = None
 
+        @property
+        def checkpoints(self):
+            return self._checkpoints
+
         async def finalize_transaction(self, task_id):
             raise AssertionError("drifted completion must not finalize")
 

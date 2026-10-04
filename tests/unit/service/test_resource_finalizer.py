@@ -76,7 +76,7 @@ async def test_finalizer_preserves_unresolved_resources_and_retry_clears_them():
         _execution=None,
     )
     finalizer = TaskResourceFinalizer(event_sink=sink)
-    finalizer.bind_service(service)
+    finalizer.bind_resources(service=service)
     task = SimpleNamespace(id="task-cleanup")
     result = SimpleNamespace(status=TaskStatus.COMPLETE)
 
@@ -126,7 +126,7 @@ async def test_finalizer_continues_after_one_resource_exception_without_success_
         _execution=resources["execution"],
     )
     finalizer = TaskResourceFinalizer(event_sink=sink)
-    finalizer.bind_service(service)
+    finalizer.bind_resources(service=service)
 
     await finalizer.finalize(
         SimpleNamespace(id="task-many"), SimpleNamespace(status=TaskStatus.FAILED)
@@ -141,7 +141,7 @@ async def test_finalizer_continues_after_one_resource_exception_without_success_
 async def test_quiesce_proof_is_reused_by_post_commit_observer():
     terminal = _Resource("terminal")
     finalizer = TaskResourceFinalizer()
-    finalizer.bind_service(
+    finalizer.bind_resources(service=
         SimpleNamespace(
             _terminals=terminal,
             _debugger=None,
@@ -177,7 +177,7 @@ async def test_resource_obligation_survives_restart_and_reconciles():
     )
     first = TaskResourceFinalizer()
     first.bind_obligation_store(obligations)
-    first.bind_service(service)
+    first.bind_resources(service=service)
     await first.finalize(
         SimpleNamespace(id="task-restart"), SimpleNamespace(status=TaskStatus.COMPLETE)
     )
@@ -194,7 +194,7 @@ async def test_resource_obligation_survives_restart_and_reconciles():
     )
     second = TaskResourceFinalizer()
     second.bind_obligation_store(obligations)
-    second.bind_service(restarted_service)
+    second.bind_resources(service=restarted_service)
     assert await second.load_unresolved() == 1
     assert await second.reconcile_unresolved() == 1
     assert second.health()["unresolved_count"] == 0
@@ -214,7 +214,7 @@ async def test_parked_retain_policy_releases_after_ttl():
         event_sink=sink,
         retention_policy=TaskResourceRetentionPolicy(mode="retain", retain_seconds=0.01),
     )
-    finalizer.bind_service(
+    finalizer.bind_resources(service=
         SimpleNamespace(
             _terminals=terminal,
             _debugger=None,

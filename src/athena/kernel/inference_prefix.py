@@ -28,16 +28,16 @@ async def observe_prefix(
         cache_message_payload,
     )
 
-    kernel = broker._k
+    ports = broker.ports
     session_key = task.session_id or task.id
-    namespace = kernel._trusted_cache_namespace(task)
-    metadata = kernel._inference_metadata(selection)
+    namespace = broker._trusted_cache_namespace(task)
+    metadata = broker._inference_metadata(selection)
     key = (namespace, session_key, selection.provider)
     profile_id = str(metadata.get("provider_profile_id", selection.provider))
-    tracker = kernel._prefix_trackers.setdefault(key, PrefixTracker())
-    if tracker.last_prefix_fp is None and kernel._events is not None:
+    tracker = ports.prefix_trackers.setdefault(key, PrefixTracker())
+    if tracker.last_prefix_fp is None and ports.events is not None:
         try:
-            latest = getattr(kernel._events, "latest_for_session", None)
+            latest = getattr(ports.events, "latest_for_session", None)
             event = (
                 await latest(session_key, "InferencePrefixObserved") if callable(latest) else None
             )
@@ -48,7 +48,7 @@ async def observe_prefix(
                 tracker.components_fp = dict(payload.get("components_fp") or {})
             else:
                 # Compatibility with older event-store adapters.
-                for event in reversed(await kernel._events.list_for_session(session_key)):
+                for event in reversed(await ports.events.list_for_session(session_key)):
                     if event.type != "InferencePrefixObserved":
                         continue
                     payload = dict(event.payload or {})
@@ -109,5 +109,5 @@ async def observe_prefix(
         "cache_namespace": namespace,
         "cache_prefix_message_count": len(stable_messages),
     }
-    await kernel._emit("InferencePrefixObserved", output, task)
+    await broker._emit("InferencePrefixObserved", output, task)
     return output

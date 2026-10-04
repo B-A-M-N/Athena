@@ -96,7 +96,7 @@ def test_legacy_vocabulary_still_works_without_semantics():
 def test_command_text_grants_no_extra_independence():
     """An adversarially named command gains no extra proof authority (audit item 5)."""
     from athena.protocol.tasks import EvidenceAuthority, VerificationSpec, VerificationType
-    from athena.reality.candidate_verification import _criterion_independence
+    from athena.reality.proof_identity import criterion_independence as _criterion_independence
     from athena.protocol.tasks import Criterion
 
     adversarial = Criterion(

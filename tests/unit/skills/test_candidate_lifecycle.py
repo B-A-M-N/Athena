@@ -2,7 +2,8 @@
 
 from athena.protocol.messages import TrustClass
 from athena.skills.lifecycle import SkillLifecycle
-from athena.skills.models import Skill, SkillCandidate
+from athena.skills.candidate_model import SkillCandidate
+from athena.skills.models import Skill
 from athena.state.database import Database
 from athena.state.events import EventStore
 from athena.state.tasks import TaskStore
@@ -68,7 +69,7 @@ async def test_skill_candidate_survives_restart_and_requires_explicit_promotion(
 
 
 async def test_file_backed_refresh_emits_durable_audit_record(tmp_path):
-    from athena.skills.lifecycle import SkillStore
+    from athena.skills.store import SkillStore
     from athena.skills.loader import SkillLoader
 
     db = Database(str(tmp_path / "refresh.db"))

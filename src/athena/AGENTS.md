@@ -64,3 +64,9 @@ Durable schema ownership: all `CREATE TABLE`/`ALTER TABLE` statements live in
 `state/migrations/`. Subsystem stores consume the migrated schema and never
 bootstrap their own tables (enforced by the `ddl-outside-state`
 architecture-lint rule).
+- `evidence_records.py` owns the typed `WorkEvidence` record shared by the canonical
+  receipt path and the legacy fallback. `resources` is populated only from a
+  dispatcher receipt.
+- `evidence_legacy.py` owns capability/operation-name inference for adapters that
+  predate the receipt schema. Control capabilities never qualify, and it always
+  reports `resources=()` -- weaker evidence must not look like resource proof.

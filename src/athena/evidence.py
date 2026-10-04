@@ -8,30 +8,12 @@ from typing import Any
 from athena.protocol.evidence import DispatchReceipt
 from athena.strategy import EXTERNAL_ACTION, EXECUTION, MUTATION, OBSERVATION
 
+from athena.evidence_records import WorkEvidence
+from athena.evidence_legacy import legacy_qualifies_as_work_evidence
+
 __all__ = ["WorkEvidence", "result_qualifies_as_work_evidence"]
 
 
-@dataclass(frozen=True)
-class WorkEvidence:
-    """Typed proof that a capability crossed the requested work boundary."""
-
-    kind: str
-    capability_id: str
-    operation: str = ""
-    call_id: str = ""
-    mutation_ref: str | None = None
-    # Neutral causal receipt for executed work that was not itself a
-    # workspace mutation (for example, an executed process or command).
-    causal_ref: str | None = None
-    artifact_ref: str | None = None
-    external_receipt: str | None = None
-    research_ready: bool = False
-    research_bundle_id: str | None = None
-    research_requirement_ids: tuple[str, ...] = ()
-    research_evidence_ids: tuple[str, ...] = ()
-    research_gap_ids: tuple[str, ...] = ()
-    # Canonical resource identities actually touched by the call.
-    resources: tuple[str, ...] = ()
 
 
 _CONTROL_CAPABILITIES = frozenset(
@@ -114,7 +96,6 @@ def result_qualifies_as_work_evidence(
         if status != "ok":
             return None
     capability_id = str(getattr(result, "capability_id", "") or "")
-    base_capability = capability_id.split(".", 1)[0]
     # Canonical dispatch receipt: authoritative proof path first.
     receipt = DispatchReceipt.from_result_metadata(
         call_id=str(getattr(result, "call_id", "") or ""),
@@ -167,92 +148,11 @@ def result_qualifies_as_work_evidence(
         }:
             return None
         return evidence
-    if not capability_id or capability_id in _CONTROL_CAPABILITIES:
-        return None
-    arguments = dict(getattr(call, "arguments", None) or {})
-    operation = str(
-        arguments.get("operation") or arguments.get("action") or metadata.get("operation") or ""
-    ).casefold()
-    if capability_id.startswith("capabilities."):
-        return None
-    if capability_id.startswith("skills."):
-        return None
-    if capability_id.startswith("workflows."):
-        return None
-    if base_capability == "memory" and operation in {
-        "",
-        "recall",
-        "search",
-        "list",
-        "get",
-        "inspect",
-    }:
-        return None
-    if base_capability == "workflow" and operation in {
-        "",
-        "list",
-        "describe",
-        "inspect",
-    }:
-        return None
-    if base_capability == "delegate" and operation == "status":
-        return None
-    mutation = metadata.get("mutation")
-    mutation_ref = None
-    if isinstance(mutation, dict):
-        mutation_ref = str(mutation.get("mutation_id") or mutation.get("id") or "") or None
-    mutation_ref = (
-        mutation_ref
-        or str(metadata.get("mutation_ref") or metadata.get("mutation_id") or "")
-        or None
-    )
-    artifact_ref = (
-        str(getattr(result, "ref_uri", None) or metadata.get("artifact_uri") or "") or None
-    )
-    receipt = metadata.get("external_receipt") or metadata.get("receipt_id")
-    external_receipt = str(receipt) if receipt else None
-    # Loose resolved-resource metadata is no longer trusted on the legacy
-    # path; only the dispatcher receipt can carry resource proof.
-    capability_leaf = capability_id.rsplit(".", 1)[-1]
-    # This is the legacy compatibility path.  Once current dispatch always
-    # emits the nested receipt, capability/operation-name inference remains
-    # only for adapters that predate the receipt schema.
-    if (
-        capability_id in {"execute", "shell", "process"}
-        or capability_leaf in {"execute", "shell", "process"}
-        or operation in {"run", "exec", "execute", "pytest"}
-    ):
-        kind = EXECUTION
-    elif operation in _MUTATION_OPERATIONS or mutation_ref is not None:
-        kind = MUTATION
-    elif external_receipt is not None:
-        kind = EXTERNAL_ACTION
-    elif artifact_ref is not None and required_kind in {None, "artifact"}:
-        kind = "artifact"
-    elif operation in _READ_OPERATIONS or capability_id in {"fs", "git", "research", "http"}:
-        kind = OBSERVATION
-    else:
-        kind = OBSERVATION
-
-    evidence = WorkEvidence(
-        kind=kind,
+    return legacy_qualifies_as_work_evidence(
+        result,
         capability_id=capability_id,
-        operation=operation,
-        call_id=str(getattr(result, "call_id", "") or ""),
-        mutation_ref=mutation_ref,
-        causal_ref=receipt.causal_ref if receipt is not None else None,
-        artifact_ref=artifact_ref,
-        external_receipt=external_receipt,
-        research_ready=research.ready,
-        research_bundle_id=research.bundle_id,
-        research_requirement_ids=research.requirement_ids,
-        research_evidence_ids=research.evidence_ids,
-        research_gap_ids=research.gap_ids,
-        resources=(),
+        metadata=metadata,
+        research=research,
+        required_kind=required_kind,
+        call=call,
     )
-    if required_kind is not None and required_kind not in {
-        kind,
-        "artifact" if artifact_ref else kind,
-    }:
-        return None
-    return evidence

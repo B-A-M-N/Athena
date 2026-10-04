@@ -14,6 +14,7 @@ from dataclasses import replace
 from typing import Any
 
 from athena.kernel.tokens import input_tokens_of as _input_tokens_of
+from athena.kernel.policy_context import remaining_runtime_seconds as _remaining_runtime_seconds
 from athena.kernel.tokens import output_tokens_of as _output_tokens_of
 from athena.models.tokens import ModelTokenEstimator
 from athena.protocol.errors import (
@@ -48,7 +49,7 @@ async def consume_provider_stream(
     attempt_id: str | None = None,
 ) -> ModelResponse:
     """Consume one selected provider stream and commit its local outcome."""
-    kernel = broker._k
+    ports = broker.ports
     accumulator = ModelResponseAccumulator(request)
 
     async def consume_stream() -> None:
@@ -59,9 +60,9 @@ async def consume_provider_stream(
             if event.type.value == "delta" and event.delta is not None:
                 await broker._relay_delta(task, event.delta)
             elif event.type.value == "reasoning" and event.delta is not None:
-                await kernel._emit("ModelReasoningDelta", {}, task)
-                if kernel._model_sink is not None and event.delta.reasoning:
-                    await kernel._maybe_await(kernel._model_sink(event.delta.reasoning))
+                await broker._emit("ModelReasoningDelta", {}, task)
+                if ports.model_sink is not None and event.delta.reasoning:
+                    await broker._maybe_await(ports.model_sink(event.delta.reasoning))
             elif event.type.value == "failed":
                 data: dict[str, Any] = {}
                 if accumulator.has_partial_output:
@@ -72,7 +73,7 @@ async def consume_provider_stream(
                     **data,
                 )
 
-    remaining = kernel._remaining_runtime_seconds(task, state)
+    remaining = _remaining_runtime_seconds(task, state)
     if remaining is not None and remaining <= 0:
         raise TaskDeadlineExceeded("task runtime budget exhausted before provider call")
     try:
@@ -165,7 +166,7 @@ async def consume_provider_stream(
         provider_metadata={**usage_metadata, "normalized": normalized.to_dict()},
     )
     final = replace(final, usage=usage, metadata=response_metadata)
-    response_store = getattr(kernel, "_model_response_store", None)
+    response_store = broker.ports.responses
     if response_store is not None and request_fingerprint is not None:
         # This is the last local point before the durable response commit.
         # A crash/fault here means the provider outcome may be real but is

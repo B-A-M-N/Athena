@@ -27,7 +27,7 @@ class _RecordingDispatcher:
 
 async def test_shadow_proposal_is_trusted_orchestration_not_model_repair():
     dispatcher = _RecordingDispatcher()
-    engine = ShadowEngine(dispatcher=dispatcher)
+    engine = ShadowEngine(dispatcher=dispatcher, state_root="/tmp/test-shadow-provenance")
     branch = ShadowBranch(
         id="branch-1",
         task_id="task-1",

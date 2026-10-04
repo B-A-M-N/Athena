@@ -56,8 +56,8 @@ class UtilityInferenceRunner:
         budget_task_id: str | None = None,
     ) -> str | None:
         """Route one auxiliary request; return text or ``None`` on failure."""
-        kernel = self._broker._k
-        if kernel._provider_usage_store is None or kernel._registry is None:
+        ports = self._broker.ports
+        if ports.provider_usage is None or ports.registry is None:
             return None
 
         usage_id: str | None = None
@@ -68,17 +68,17 @@ class UtilityInferenceRunner:
             from athena.protocol.messages import TextBlock
             from athena.protocol.tasks import ModelPolicy
 
-            selection = await kernel._router.select(
+            selection = await ports.router.select(
                 policy=ModelPolicy(role=role, require_tools=False)
             )
-            provider = kernel._registry.provider_for(selection.provider)
+            provider = ports.registry.provider_for(selection.provider)
             attempt_metadata = self._attempt_metadata(
                 selection,
                 system_prompt=system_prompt,
                 role=role,
                 metadata=metadata,
             )
-            usage_id = await kernel._provider_usage_store.record_attempt(
+            usage_id = await ports.provider_usage.record_attempt(
                 provider=selection.provider,
                 model=selection.model,
                 task_id=task_id,
@@ -92,7 +92,7 @@ class UtilityInferenceRunner:
                 metadata=attempt_metadata,
             )
             token_estimator = ModelTokenEstimator.from_profile(
-                kernel._registry.model_profile_for(selection.provider, selection.model)
+                ports.registry.model_profile_for(selection.provider, selection.model)
             )
             reservation_amount, model_lease = await self._reserve(
                 budget_id,
@@ -101,7 +101,7 @@ class UtilityInferenceRunner:
                 estimator=token_estimator,
             )
             parts: list[str] = []
-            async with kernel._utility_model_semaphore:
+            async with ports.utility_model_semaphore:
                 async for event in provider.complete(request):
                     if getattr(event, "type", None) is None or event.type.value != "done":
                         continue
@@ -132,8 +132,8 @@ class UtilityInferenceRunner:
             if model_lease is not None:
                 await model_lease.__aexit__(None, None, None)
                 model_lease = None
-            if reservation_amount is not None and budget_id and kernel._budgets is not None:
-                await kernel._budgets.release_model_cost(budget_id, reservation_amount)
+            if reservation_amount is not None and budget_id and ports.budgets is not None:
+                await ports.budgets.release_model_cost(budget_id, reservation_amount)
                 reservation_amount = None
             if usage_id is not None:
                 await self._record_no_done(
@@ -165,7 +165,6 @@ class UtilityInferenceRunner:
     ) -> dict[str, Any]:
         from athena.models.compat.caching import build_cache_key, cache_fingerprint
 
-        kernel = self._broker._k
         attempt_metadata = dict(metadata or {})
         attempt_metadata.update(
             {
@@ -174,8 +173,8 @@ class UtilityInferenceRunner:
                 "state": "started",
             }
         )
-        inference_metadata = kernel._inference_metadata(selection)
-        namespace = kernel._trusted_cache_namespace()
+        inference_metadata = self._broker._inference_metadata(selection)
+        namespace = self._broker._trusted_cache_namespace()
         stable_payload = (
             [{"role": "system", "block_types": ["text"], "content": system_prompt}]
             if system_prompt
@@ -255,10 +254,10 @@ class UtilityInferenceRunner:
         estimator: ModelTokenEstimator,
     ) -> tuple[Decimal | None, Any | None]:
         """Reserve auxiliary cost and enter the model-call lease."""
-        kernel = self._broker._k
-        if kernel._budgets is None or not budget_id:
+        ports = self._broker.ports
+        if ports.budgets is None or not budget_id:
             return None, None
-        remaining = await kernel._budgets.remaining(budget_id)
+        remaining = await ports.budgets.remaining(budget_id)
         worst_cost = _worst_case_cost(selection.info, request, estimator=estimator)
         if worst_cost is None and remaining.get("cost_usd") is not None:
             raise TaskBudgetExceeded("utility model pricing unknown under hard monetary budget")
@@ -271,8 +270,8 @@ class UtilityInferenceRunner:
                 f"utility model call cost {worst_cost} exceeds remaining budget"
             )
         if worst_cost is not None:
-            await kernel._budgets.reserve_model_cost(budget_id, worst_cost)
-        model_lease = kernel._budgets.model_call_lease(budget_id)
+            await ports.budgets.reserve_model_cost(budget_id, worst_cost)
+        model_lease = ports.budgets.model_call_lease(budget_id)
         await model_lease.__aenter__()
         return worst_cost, model_lease
 
@@ -287,8 +286,8 @@ class UtilityInferenceRunner:
         reservation_amount: Decimal | None,
     ):
         """Consume token accounting and reconcile the auxiliary reservation."""
-        kernel = self._broker._k
-        if kernel._budgets is None or not budget_id:
+        ports = self._broker.ports
+        if ports.budgets is None or not budget_id:
             return None
         actual_cost = _actual_model_cost(
             selection.info,
@@ -296,7 +295,7 @@ class UtilityInferenceRunner:
             request,
             estimator=estimator,
         )
-        kernel._budgets.consume(
+        ports.budgets.consume(
             budget_id,
             input_tokens=_input_tokens_of(response, request, estimator=estimator),
             output_tokens=_output_tokens_of(response),
@@ -304,14 +303,14 @@ class UtilityInferenceRunner:
         )
         if reservation_amount is not None:
             if actual_cost is None:
-                await kernel._budgets.release_model_cost(budget_id, reservation_amount)
+                await ports.budgets.release_model_cost(budget_id, reservation_amount)
             else:
-                await kernel._budgets.reconcile_model_cost(
+                await ports.budgets.reconcile_model_cost(
                     budget_id,
                     reserved=reservation_amount,
                     actual=actual_cost,
                 )
-        persist_budget = getattr(kernel._budgets, "_persist_usage", None)
+        persist_budget = getattr(ports.budgets, "_persist_usage", None)
         if persist_budget is not None:
             await persist_budget(budget_id)
         return actual_cost
@@ -326,7 +325,7 @@ class UtilityInferenceRunner:
         task_id: str | None,
         metadata: Mapping[str, Any] | None,
     ) -> str | None:
-        kernel = self._broker._k
+        ports = self._broker.ports
         usage = getattr(response, "usage", None)
         completion_metadata = dict(metadata or {})
         completion_metadata.update(
@@ -336,23 +335,24 @@ class UtilityInferenceRunner:
                 "state": "success",
             }
         )
-        try:
-            await kernel._provider_usage_store.record_completion(
-                usage_id,
-                input_tokens=getattr(usage, "input_tokens", 0) if usage else 0,
-                output_tokens=getattr(usage, "output_tokens", 0) if usage else 0,
-                cost_usd=(
-                    str(getattr(usage, "cost_usd"))
-                    if getattr(usage, "cost_usd", None) is not None
-                    else None
-                ),
-                metadata=completion_metadata,
-            )
-            return None
-        except Exception as exc:
-            # P1-11: usage evidence must not vanish silently.
-            _bookkeeping_failure("utility usage completion record", task_id, exc)
-            return usage_id
+        if ports.provider_usage is not None:
+            try:
+                await ports.provider_usage.record_completion(
+                    usage_id,
+                    input_tokens=getattr(usage, "input_tokens", 0) if usage else 0,
+                    output_tokens=getattr(usage, "output_tokens", 0) if usage else 0,
+                    cost_usd=(
+                        str(getattr(usage, "cost_usd"))
+                        if getattr(usage, "cost_usd", None) is not None
+                        else None
+                    ),
+                    metadata=completion_metadata,
+                )
+                return None
+            except Exception as exc:
+                # P1-11: usage evidence must not vanish silently.
+                _bookkeeping_failure("utility usage completion record", task_id, exc)
+        return usage_id
 
     async def _record_no_done(
         self,
@@ -362,13 +362,15 @@ class UtilityInferenceRunner:
         task_id: str | None,
         metadata: Mapping[str, Any] | None,
     ) -> None:
-        kernel = self._broker._k
+        ports = self._broker.ports
+        if ports.provider_usage is None:
+            return
         try:
             failure_metadata = dict(metadata or {})
             failure_metadata.update(
                 {"role": role, "purpose": "utility_inference", "state": "no_done_event"}
             )
-            await kernel._provider_usage_store.record_completion(
+            await ports.provider_usage.record_completion(
                 usage_id,
                 input_tokens=0,
                 output_tokens=0,
@@ -389,7 +391,7 @@ class UtilityInferenceRunner:
         task_id: str | None,
         metadata: Mapping[str, Any] | None,
     ) -> None:
-        kernel = self._broker._k
+        ports = self._broker.ports
         if model_lease is not None:
             try:
                 await model_lease.__aexit__(None, None, None)
@@ -399,18 +401,20 @@ class UtilityInferenceRunner:
                     task_id or "?",
                     exc,
                 )
-        if reservation_amount is not None and budget_id and kernel._budgets is not None:
+        if reservation_amount is not None and budget_id and ports.budgets is not None:
             try:
-                await kernel._budgets.release_model_cost(budget_id, reservation_amount)
+                await ports.budgets.release_model_cost(budget_id, reservation_amount)
             except Exception as exc:
                 _bookkeeping_failure("utility budget reservation release", task_id, exc)
         if usage_id is not None:
+            if ports.provider_usage is None:
+                return
             try:
                 failure_metadata = dict(metadata or {})
                 failure_metadata.update(
                     {"role": role, "purpose": "utility_inference", "state": "error"}
                 )
-                await kernel._provider_usage_store.record_completion(
+                await ports.provider_usage.record_completion(
                     usage_id,
                     input_tokens=0,
                     output_tokens=0,

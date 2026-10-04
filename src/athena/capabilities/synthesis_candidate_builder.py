@@ -6,7 +6,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from athena.affordances.models import DependencyRequirement, EvidenceDependency
-from athena.protocol.capabilities import CapabilityRequest, CapabilityRequestOrigin, EffectClass
+from athena.protocol.capabilities import CapabilityRequest, EffectClass
+from athena.capabilities.contract_rules import check_contract_compatibility
+from athena.capabilities.fixture_inheritance import (
+    inherit_validation_cases,
+    normalize_requested_cases,
+)
 from athena.capabilities.synthesis_descriptor import NAME_PATTERN
 from athena.capabilities.synthesis_results import synthesis_result
 from athena.capabilities.synthesis_support import (
@@ -48,70 +53,25 @@ def build_candidate(
     name = str(args.get("name") or "").strip()
     if not _NAME.fullmatch(name):
         return _result(request, ok=False, error="invalid generated capability name")
-    if operation == "migrate_contract":
-        compatibility = str(args.get("compatibility") or "backward_compatible")
-        if compatibility not in {"backward_compatible", "breaking"}:
-            return _result(
-                request,
-                ok=False,
-                error="compatibility must be backward_compatible or breaking",
-            )
-        if compatibility == "breaking" and (
-            not bool(args.get("operator_confirmation"))
-            or request.origin is CapabilityRequestOrigin.MODEL
-        ):
-            return _result(
-                request,
-                ok=False,
-                error=(
-                    "breaking contract migration requires explicit operator confirmation "
-                    "from a trusted caller"
-                ),
-            )
-    else:
-        compatibility = "backward_compatible"
+    compatibility = (
+        str(args.get("compatibility") or "backward_compatible")
+        if operation == "migrate_contract"
+        else "backward_compatible"
+    )
     # Requested fixtures remain useful for task-local execution, but every
     # origin/provenance claim is normalized to model authorship. Independent
     # authority can only enter through the service-issued receipt seam.
-    requested_cases = [
-        {
-            **{
-                key: value
-                for key, value in case.items()
-                if key
-                not in {
-                    "behavioral_oracle",
-                    "independent",
-                    "oracle_receipt",
-                    "oracle_source",
-                    "provenance",
-                }
-            },
-            "source": "model_authored_draft",
-        }
-        for case in args.get("validation_cases") or []
-    ]
+    requested_cases = normalize_requested_cases(args)
     if operation == "repair":
-        assert target_cap is not None  # guarded by the predecessor resolution above
-        inherited_cases = [
-            *(target_cap.validation_cases or []),
-            *[
-                case
-                for case in (target_cap.validation.get("regression_cases") or [])
-                if not case.get("resolved_by_revision")
-            ],
-            *[
-                case
-                for case in (target_cap.validation.get("live_failure_cases") or [])
-                if not case.get("resolved_by_revision")
-            ],
-        ]
-        validation_cases = _merge_validation_cases(inherited_cases, requested_cases)
-    elif operation == "migrate_contract" and compatibility == "backward_compatible":
-        predecessor_cases = list(target_cap.validation_cases or []) if target_cap else []
-        validation_cases = _merge_validation_cases(predecessor_cases, requested_cases)
-    else:
-        validation_cases = _merge_validation_cases(requested_cases)
+        # guarded by the predecessor resolution above
+        assert target_cap is not None
+    validation_cases = inherit_validation_cases(
+        operation=operation,
+        compatibility=compatibility,
+        target_cap=target_cap,
+        merge=_merge_validation_cases,
+        requested_cases=requested_cases,
+    )
     input_schema_arg = args.get("input_schema")
     input_schema = (
         dict(input_schema_arg)
@@ -123,30 +83,18 @@ def build_candidate(
         )
     )
     output_schema_arg = args.get("output_schema")
-    if operation == "repair" and target_cap is not None:
-        if input_schema_arg is not None and input_schema != dict(target_cap.input_schema):
-            return _result(
-                request,
-                ok=False,
-                error="repair cannot change the input contract; use migrate_contract",
-            )
-        if output_schema_arg is not None and dict(output_schema_arg) != dict(
-            target_cap.output_schema or {}
-        ):
-            return _result(
-                request,
-                ok=False,
-                error="repair cannot change the output contract; use migrate_contract",
-            )
-    if operation == "migrate_contract" and target_cap is not None:
-        if input_schema == dict(target_cap.input_schema) and dict(output_schema_arg or {}) == dict(
-            target_cap.output_schema or {}
-        ):
-            return _result(
-                request,
-                ok=False,
-                error="migrate_contract requires an explicit contract change",
-            )
+    refusal = check_contract_compatibility(
+        operation=operation,
+        compatibility=compatibility,
+        args=args,
+        origin=request.origin,
+        target_cap=target_cap,
+        input_schema=input_schema,
+        output_schema_arg=output_schema_arg,
+        input_schema_arg=input_schema_arg,
+    )
+    if refusal is not None:
+        return _result(request, ok=False, error=refusal)
     output_schema = (
         dict(output_schema_arg)
         if output_schema_arg is not None

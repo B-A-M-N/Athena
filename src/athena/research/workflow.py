@@ -7,10 +7,10 @@ authority: callers and the kernel own task strategy and completion decisions.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from athena.protocol.capabilities import CapabilityResult, CapabilityResultStatus
@@ -25,8 +25,26 @@ from athena.research.result_codec import (
 )
 
 
+@dataclass(frozen=True)
+class ResearchWorkflowPorts:
+    """Explicit research operations the workflow mechanism may call."""
+
+    store: Any
+    discover: Any
+    fetch: Any
+    plan: Any
+    record_source: Any
+    record_evidence: Any
+    search: Any
+    assess: Any
+    bundle: Any
+    span_verification: Any
+
+
+
+
 async def autonomous_acquire(
-    service: Any,
+    ports: ResearchWorkflowPorts,
     request,
     context,
     requirements: Sequence[Mapping[str, Any]],
@@ -34,11 +52,11 @@ async def autonomous_acquire(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Run bounded discovery/acquisition over the existing research primitives.
 
-    This is deliberately not a second reasoning authority. The kernel or
-    caller supplies the research questions; this helper only performs a
-    finite discover -> policy-check -> immutable-fetch loop. Evidence
-    extraction still requires explicit excerpts (and therefore remains
-    verifiable rather than inferred from search snippets).
+    This is deliberately not a second reasoning authority and contains no
+    model-action loop. The kernel or caller supplies research questions;
+    this helper performs finite deterministic discovery and immutable fetch.
+    It returns observations, including whether a followup reasoning action
+    appears useful, but never executes model-generated followup actions.
     """
     max_rounds = max(1, min(int(args.get("max_research_rounds") or 1), 3))
     max_sources = max(1, min(int(args.get("max_sources") or 5), 20))
@@ -65,10 +83,10 @@ async def autonomous_acquire(
         rounds_run += 1
         round_queries = [query for query in queries if query not in attempted_queries]
         if not round_queries:
-            # Adapt from durable gaps after the prior round's failed or
-            # contradictory evidence. Utility inference is advisory and
-            # bounded; deterministic gap questions remain the fallback.
-            gaps = await service._store.list_gaps(task_id=request.task_id, limit=200)
+            # Research has no model-action loop. Durable gaps supply only
+            # deterministic questions; further inference is the kernel's next
+            # action boundary, not this acquisition mechanism.
+            gaps = await ports.store.list_gaps(task_id=request.task_id, limit=200)
             gap_context = [
                 {
                     "id": gap.id,
@@ -78,49 +96,12 @@ async def autonomous_acquire(
                 for gap in gaps
                 if gap.status == "OPEN" and gap.required
             ][:50]
-            inferred: Any = None
-            if round_number + 1 < max_rounds and service._utility_inference is not None:
-                try:
-                    prompt = json.dumps(
-                        {
-                            "remaining_gaps": gap_context,
-                            "attempted_queries": sorted(attempted_queries),
-                            "failed_queries": errors[-50:],
-                        },
-                        sort_keys=True,
-                        default=str,
-                    )
-                    inferred = service._utility_inference(
-                        system_prompt=(
-                            "Return only a JSON array of at most 10 better research queries. "
-                            "Do not claim evidence or answer the gaps."
-                        ),
-                        user_prompt=prompt,
-                        role="summarizer",
-                        task_id=request.task_id,
-                        metadata={"purpose": "research_query_utility_inference"},
-                    )
-                    if asyncio.iscoroutine(inferred):
-                        inferred = await asyncio.wait_for(inferred, timeout=10.0)
-                except Exception as exc:  # advisory path; deterministic fallback remains
-                    errors.append({"utility_inference": str(exc)[:600]})
-                    inferred = None
-            parsed_queries: list[str] = []
-            if isinstance(inferred, str):
-                try:
-                    decoded = json.loads(inferred)
-                    if isinstance(decoded, list):
-                        parsed_queries = _strings(decoded, limit=max_queries)
-                except json.JSONDecodeError:
-                    parsed_queries = []
-            if not parsed_queries:
-                parsed_queries = _unique_strings(
-                    [str(item.get("question") or "") for item in gap_context]
-                )[:max_queries]
-            round_queries = [query for query in parsed_queries if query not in attempted_queries]
+            round_queries = _unique_strings(
+                [str(item.get("question") or "") for item in gap_context]
+            )[:max_queries]
         for query in round_queries:
             attempted_queries.add(query)
-            discovered_result = await service._discover(
+            discovered_result = await ports.discover(
                 request,
                 {"query": query, "limit": min(20, max_sources)},
                 context,
@@ -144,7 +125,7 @@ async def autonomous_acquire(
                 if not uri or uri in seen_uris or not uri.startswith(("http://", "https://")):
                     continue
                 seen_uris.add(uri)
-                fetched_result = await service._fetch(
+                fetched_result = await ports.fetch(
                     request,
                     {
                         "uri": uri,
@@ -174,11 +155,12 @@ async def autonomous_acquire(
             "bytes_fetched": bytes_fetched,
             "max_research_bytes": max_bytes,
             "attempted_queries": sorted(attempted_queries),
+            "suggested_followup_needed": fetched < max_sources and rounds_run >= max_rounds,
         },
     )
 
 
-async def run_bounded_research(service: Any, request, args, context) -> CapabilityResult:
+async def run_bounded_research(ports: ResearchWorkflowPorts, request, args, context) -> CapabilityResult:
     """Run one bounded, explicit research workflow.
 
     This is orchestration over the durable primitives above, not a second
@@ -206,7 +188,7 @@ async def run_bounded_research(service: Any, request, args, context) -> Capabili
             }
         ]
 
-    plan_result = await service._plan(
+    plan_result = await ports.plan(
         request,
         {**args, "objective": objective, "requirements": raw_requirements},
         context,
@@ -226,7 +208,7 @@ async def run_bounded_research(service: Any, request, args, context) -> Capabili
     capture_errors: list[dict[str, Any]] = []
     acquisition: dict[str, Any] | None = None
     if bool(args.get("autonomous")):
-        auto_captures, auto_errors, acquisition = await service._autonomous_acquire(
+        auto_captures, auto_errors, acquisition = await autonomous_acquire(ports,
             request,
             context,
             [item for item in raw_requirements if isinstance(item, Mapping)],
@@ -242,9 +224,9 @@ async def run_bounded_research(service: Any, request, args, context) -> Capabili
                 continue
             spec = dict(raw_spec)
             source_result = (
-                await service._record_source(request, spec, context)
+                await ports.record_source(request, spec, context)
                 if "content" in spec or "artifact_uri" in spec
-                else await service._fetch(request, spec, context)
+                else await ports.fetch(request, spec, context)
             )
             if source_result.status is not CapabilityResultStatus.OK:
                 capture_errors.append(
@@ -269,7 +251,7 @@ async def run_bounded_research(service: Any, request, args, context) -> Capabili
         if isinstance(item, Mapping):
             search_queries.extend(_strings(item.get("queries"), limit=5))
     for query in _unique_strings(search_queries):
-        search_result = await service._search(
+        search_result = await ports.search(
             request, {"query": query, "limit": int(args.get("limit") or 50)}, context
         )
         if search_result.status is not CapabilityResultStatus.OK:
@@ -280,7 +262,7 @@ async def run_bounded_research(service: Any, request, args, context) -> Capabili
     sources_by_id: dict[str, Mapping[str, Any]] = {
         str(source["id"]): source for source in captures if source.get("id")
     }
-    for source in await service._store.list_sources(
+    for source in await ports.store.list_sources(
         task_id=request.task_id,
         project_id=getattr(getattr(context, "workspace", None), "id", None),
         limit=200,
@@ -311,7 +293,7 @@ async def run_bounded_research(service: Any, request, args, context) -> Capabili
                 key: value for key, value in extraction.items() if key not in {"source_id", "uri"}
             }
             evidence_args.update({"source_id": source_id, "operation": "record_evidence"})
-            evidence_result = await service._record_evidence(request, evidence_args, context)
+            evidence_result = await ports.record_evidence(request, evidence_args, context)
             if evidence_result.status is not CapabilityResultStatus.OK:
                 evidence_errors.append(
                     {
@@ -326,10 +308,17 @@ async def run_bounded_research(service: Any, request, args, context) -> Capabili
                 evidence_records.append(dict(evidence))
 
     await record_extraction_proposals(
-        service, request, context, args, captures, sources_by_uri, evidence_records, evidence_errors
+        ports.span_verification,
+        request,
+        context,
+        args,
+        captures,
+        sources_by_uri,
+        evidence_records,
+        evidence_errors,
     )
 
-    assessed_result = await service._assess(
+    assessed_result = await ports.assess(
         request,
         {"gap_ids": gap_ids},
         context,
@@ -342,7 +331,7 @@ async def run_bounded_research(service: Any, request, args, context) -> Capabili
             "error": assessed_result.error or "research assessment failed",
         }
     )
-    bundle_result = await service._bundle(request, {"limit": args.get("limit")}, context)
+    bundle_result = await ports.bundle(request, {"limit": args.get("limit")}, context)
     bundle = (
         _decode_object(bundle_result.output)
         if bundle_result.status is CapabilityResultStatus.OK

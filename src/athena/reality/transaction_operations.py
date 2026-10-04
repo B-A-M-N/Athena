@@ -43,12 +43,12 @@ class RealityTransactionOperations:
             return False
         async with state.locks.lock(task_id):
             checkpoint_id = state.checkpoint_by_task.get(task_id)
-            if checkpoint_id is None or gate._checkpoints is None:
+            if checkpoint_id is None or gate.checkpoints is None:
                 return False
             root = gate._base_root(task_id)
             record = state.transaction_records.setdefault(task_id, {})
             owned = record.get("last_owned_fingerprint")
-            expected = await gate._checkpoints.fingerprint(root)
+            expected = await gate.checkpoints.fingerprint(root)
             if owned is None or expected != owned:
                 record["state"] = "RECOVERY_REQUIRED"
                 record["updated_at"] = utcnow().isoformat()
@@ -57,7 +57,7 @@ class RealityTransactionOperations:
                     "transaction workspace differs from its last owned revision"
                 )
             try:
-                await gate._checkpoints.restore(
+                await gate.checkpoints.restore(
                     checkpoint_id,
                     root,
                     expected_fingerprint=expected,
@@ -67,7 +67,7 @@ class RealityTransactionOperations:
                 record["updated_at"] = utcnow().isoformat()
                 state.persist()
                 raise
-            await gate._checkpoints.release(checkpoint_id, owner=task_id)
+            await gate.checkpoints.release(checkpoint_id, owner=task_id)
             state.checkpoint_by_task.pop(task_id, None)
             state.checkpoint_root_by_task.pop(task_id, None)
             state.transaction_records.pop(task_id, None)
@@ -86,11 +86,11 @@ class RealityTransactionOperations:
         """Record the complete post-state owned by a transactional mutation."""
         gate = self._gate
         state = gate._state
-        if not mutation or task_id is None or gate._checkpoints is None:
+        if not mutation or task_id is None or gate.checkpoints is None:
             return
         if state.checkpoint_by_task.get(task_id) is None:
             return
-        fingerprint = await gate._checkpoints.fingerprint(workspace_root)
+        fingerprint = await gate.checkpoints.fingerprint(workspace_root)
         record = state.transaction_records.setdefault(task_id, {})
         record["last_owned_fingerprint"] = fingerprint
         record["state"] = "ACTIVE"
@@ -120,7 +120,7 @@ class RealityTransactionOperations:
         """Reconcile durable transaction ownership before new work routes."""
         gate = self._gate
         state = gate._state
-        if gate._checkpoints is None:
+        if gate.checkpoints is None:
             return 0
         recovered = 0
         for task_id, record in state.transaction_records.items():
@@ -131,7 +131,7 @@ class RealityTransactionOperations:
             if not root or not owned:
                 continue
             try:
-                current = await gate._checkpoints.fingerprint(root)
+                current = await gate.checkpoints.fingerprint(root)
             except (OSError, RuntimeError, TypeError, ValueError) as exc:
                 record["state"] = "RECOVERY_REQUIRED"
                 record["error"] = f"transaction workspace unavailable: {exc}"
@@ -155,11 +155,11 @@ class RealityTransactionOperations:
         if task_id is None:
             return
         checkpoint_id = state.checkpoint_by_task.get(task_id)
-        if checkpoint_id is not None and gate._checkpoints is not None:
-            mark_terminal = getattr(gate._checkpoints, "mark_terminal", None)
+        if checkpoint_id is not None and gate.checkpoints is not None:
+            mark_terminal = getattr(gate.checkpoints, "mark_terminal", None)
             if mark_terminal is not None:
                 mark_terminal(checkpoint_id, state="FINALIZED")
-            await gate._checkpoints.release(checkpoint_id, owner=task_id)
+            await gate.checkpoints.release(checkpoint_id, owner=task_id)
         state.checkpoint_by_task.pop(task_id, None)
         state.checkpoint_root_by_task.pop(task_id, None)
         state.transaction_records.pop(task_id, None)

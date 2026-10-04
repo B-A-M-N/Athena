@@ -10,10 +10,11 @@ validation, and lifecycle decisions stay on the engine.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from athena.synthesis.promotion_gates import check_promotion_eligible
+from athena.synthesis.generated_record import generated_record_from_synthetic
 from athena.affordances.models import AffordanceScope, GeneratedCapability
 from athena.affordances.validation import ValidationTier
 from athena.protocol.ids import new_id
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from athena.synthesis.engine import SynthesisEngine
 
 
+from athena.synthesis.dependency_binding import dependency_paths
 from athena.synthesis.helpers import (
     _GENERATED_EFFECTIVE_AUTHORITY,
     _candidate_ready,
@@ -123,7 +125,7 @@ class Promotion:
         if generated.output_schema is not None:
             compile_validator(generated.output_schema)
         if generated.required_dependencies and workspace_root:
-            self._e._dependency_paths(
+            dependency_paths(
                 generated.required_dependencies,
                 workspace_root,
                 expected_fingerprint=(
@@ -217,24 +219,17 @@ class Promotion:
         promotion_tier = (
             ValidationTier.PROJECT if scope is AffordanceScope.PROJECT else ValidationTier.USER
         )
-        if cap is None or executor is None:
-            _logger.warning(
-                "refusing promotion of %s because it is unknown or not executable",
-                cap_id,
-            )
+        source_validation, refusal = check_promotion_eligible(
+            cap=cap,
+            cap_id=cap_id,
+            executor=executor,
+            promotion_tier=promotion_tier,
+            proof_error=_promotion_proof_error(cap, promotion_tier) if cap is not None else None,
+            validate_source=self._e._source_validator.validate,
+        )
+        if source_validation is None:
+            _logger.warning("refusing promotion of %s: %s", cap_id, refusal)
             return False
-        proof_error = _promotion_proof_error(cap, promotion_tier)
-        if proof_error is not None:
-            _logger.warning("refusing promotion of %s: %s", cap_id, proof_error)
-            return False
-        if cap.evidence_dependencies:
-            evidence = cap.validation.get("evidence")
-            if not isinstance(evidence, Mapping) or evidence.get("status") != "CURRENT":
-                _logger.warning(
-                    "refusing promotion of %s without current evidence proof",
-                    cap_id,
-                )
-                return False
         # Task admission is intentionally lightweight. Widening lifetime and
         # visibility requires the stricter source gate for the target scope;
         # promotion must never turn a task-only proof into a project/user
@@ -243,14 +238,6 @@ class Promotion:
             raise ValueError("project promotion requires project_id")
         if scope is AffordanceScope.USER and not user_id:
             raise ValueError("user promotion requires user_id")
-        source_validation = self._e._source_validator.validate(cap.code, tier=promotion_tier)
-        if not source_validation.passed:
-            _logger.warning(
-                "refusing promotion of %s after %s source checks",
-                cap.id,
-                promotion_tier.value,
-            )
-            return False
         promoted_validation = dict(cap.validation)
         promoted_validation["tier"] = promotion_tier.value
         promoted_validation["source"] = source_validation.to_dict()
@@ -334,7 +321,7 @@ class Promotion:
         if cap is None or not _candidate_ready(cap):
             return None
         cap.lifecycle_state = "CANDIDATE"
-        from athena.skills.candidates import SkillCandidate
+        from athena.skills.candidate_model import SkillCandidate
         from athena.skills.models import Skill
 
         provenance = dict(cap.provenance or {})
@@ -399,43 +386,16 @@ class Promotion:
         project_scope: str | None = None,
         user_scope: str | None = None,
     ) -> GeneratedCapability:
-        proof = self._e._proof_record(cap)
-        return GeneratedCapability(
-            id=cap.id,
-            name=cap.name,
-            description=cap.description,
-            implementation=cap.code,
-            runtime=cap.runtime,
-            input_schema=cap.input_schema,
-            output_schema=cap.output_schema,
-            declared_effects=frozenset(self._e._effect_values(cap)),
-            effective_authority=frozenset(self._e._authority_values(cap)),
-            required_dependencies=cap.required_dependencies,
-            required_capabilities=cap.required_capabilities,
-            evidence_dependencies=cap.evidence_dependencies,
+        return generated_record_from_synthetic(
+            cap,
             scope=scope,
-            task_scope=(
-                cap.task_id if scope in {AffordanceScope.TASK, AffordanceScope.CANDIDATE} else None
-            ),
+            proof_record=self._e._proof_record(cap),
             project_scope=project_scope,
             user_scope=user_scope,
-            provenance=cap.provenance,
-            validation_state="VALIDATED",
-            proof_record=proof,
-            lifecycle_state=cap.lifecycle_state,
-            family_id=cap.family_id,
-            revision=cap.revision,
-            parent_revision=cap.parent_revision,
-            active_revision=cap.active_revision,
-            supersedes=cap.supersedes,
-            superseded_by=cap.superseded_by,
+            effect_values=self._e._effect_values(cap),
+            authority_values=self._e._authority_values(cap),
             dependency_lock=self._e._dependency_lock(cap),
-            validation_cases=tuple(dict(case) for case in (cap.validation_cases or [])),
-            last_used_at=cap.last_used_at,
-            use_count=cap.uses,
-            success_count=cap.successes,
-            failure_count=cap.failures,
-            quality_score=float(proof.get("quality_score") or 0.0),
+            task_scopes=(AffordanceScope.TASK, AffordanceScope.CANDIDATE),
         )
 
     @staticmethod
@@ -466,13 +426,7 @@ class Promotion:
             {
                 "workspace": getattr(workspace, "id", None),
                 "backend": getattr(workspace, "execution_backend", None),
-                "network": str(
-                    getattr(
-                        getattr(workspace, "network_policy", None),
-                        "value",
-                        None,
-                    )
-                ),
+                "network": str(getattr(getattr(workspace, "network_policy", None), "value", None)),
                 "dependency": cap.dependency_lock.get("fingerprint"),
             }
         )

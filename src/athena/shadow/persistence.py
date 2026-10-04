@@ -17,6 +17,11 @@ from typing import TYPE_CHECKING, Any
 from athena.execution.environment import ProjectEnvironmentFingerprint
 from athena.protocol.capabilities import CapabilityRequest
 from athena.protocol.tasks import MutationMode, NetworkPolicy, PathRule, WorkspaceSpec
+from athena.shadow.branch_records import (  # noqa: F401 (re-exported)
+    branch_record,
+    workspace_record,
+)
+
 
 if TYPE_CHECKING:
     from athena.shadow.engine import ShadowBranch
@@ -108,19 +113,6 @@ def full_preimage_hash(path: str, root: str) -> str:
     return digest.hexdigest()
 
 
-def workspace_record(workspace: WorkspaceSpec) -> dict:
-    return {
-        "id": workspace.id,
-        "root": workspace.root,
-        "readable": [{"path": rule.path, "allow": rule.allow} for rule in workspace.readable],
-        "writable": [{"path": rule.path, "allow": rule.allow} for rule in workspace.writable],
-        "temp_root": workspace.temp_root,
-        "execution_backend": workspace.execution_backend,
-        "network_policy": workspace.network_policy.value,
-        "mutation_mode": workspace.mutation_mode.value,
-        "revision": workspace.revision,
-    }
-
 
 def workspace_from_record(record: dict) -> WorkspaceSpec:
     return WorkspaceSpec(
@@ -185,42 +177,6 @@ def environment_fingerprint(
         extras={"policy_profile": policy_profile},
     )
 
-
-def branch_record(branch: ShadowBranch) -> dict:
-    return {
-        "id": branch.id,
-        "task_id": branch.task_id,
-        "base_workspace": workspace_record(branch.base_workspace),
-        "shadow_workspace": workspace_record(branch.shadow_workspace),
-        "proposal": branch.proposal,
-        "status": branch.status,
-        "verification": branch.verification,
-        "verification_started_at": branch.verification_started_at,
-        "unsupported_resources": branch.unsupported_resources,
-        # ``dict`` also keeps restart compatibility with legacy branches that
-        # were constructed before certificates became immutable mappings.
-        "verification_certificate": dict(branch.verification_certificate),
-        "mutations": branch.mutations,
-        "base_manifest": branch.base_manifest,
-        "base_preimages": branch.base_preimages,
-        "source_generation": branch.source_generation,
-        "approval_continuation": (
-            dict(branch.approval_continuation) if branch.approval_continuation else None
-        ),
-        "environment_passport": (
-            branch.environment_passport.to_record() if branch.environment_passport else None
-        ),
-        "environment_remediation": branch.environment_remediation,
-        "error": branch.error,
-        "commit_plan": branch.commit_plan,
-        "commit_outcome": branch.commit_outcome,
-        "commit_state": branch.commit_state,
-        "commit_started_at": branch.commit_started_at,
-        "commit_completed_at": branch.commit_completed_at,
-        "checkpoint_id": branch.checkpoint_id,
-        "policy_profile": branch.policy_profile,
-        "created_at": branch.created_at,
-    }
 
 
 def commit_plan_record(

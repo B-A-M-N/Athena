@@ -16,12 +16,11 @@ import json
 import os
 import secrets
 import sys
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Mapping
 
 from athena.execution.backend import BackendCapabilities, ExecutionBackend
-from athena.execution.process_tree import process_start_identity
 from athena.execution.runtimes import NodeRuntime, PythonRuntime, ShellRuntime
 from athena.protocol.execution import (
     ExecutionEvent,
@@ -30,32 +29,14 @@ from athena.protocol.execution import (
     ExecutionRequest,
 )
 
+from athena.execution.runtime_host_ops import dispatch_operation
+from athena.execution.runtime_host_records import (
+    HostSession as _HostSession,
+)
+
 __all__ = ["LocalRuntimeSupervisor", "SupervisedLocalBackend"]
 
 
-@dataclass(frozen=True)
-class _HostSession:
-    runtime: Any
-    underlying_id: str
-    runtime_name: str
-    task_id: str
-    cwd: str | None
-    env: Mapping[str, str]
-    workspace_root: str | None
-    network_policy: str | None
-    resource_limits: Mapping[str, Any] | None
-
-
-def _event_record(event: ExecutionEvent) -> dict[str, Any]:
-    return {
-        "type": event.type.value,
-        "execution_id": event.execution_id,
-        "data": event.data,
-        "exit_status": event.exit_status.value if event.exit_status else None,
-        "exit_code": event.exit_code,
-        "duration_ms": event.duration_ms,
-        "metadata": dict(event.metadata or {}),
-    }
 
 
 def _event_from_record(value: Mapping[str, Any]) -> ExecutionEvent:
@@ -132,130 +113,14 @@ class _RuntimeHost:
             try:
                 writer.write((json.dumps({"kind": "error", "error": str(exc)}) + "\n").encode())
                 await writer.drain()
-            except (
-                Exception
-            ):  # rationale: a disconnected client cannot receive protocol error output
+            except Exception:  # rationale: a disconnected client cannot receive error output
                 pass
         finally:
             writer.close()
             await writer.wait_closed()
 
     async def _dispatch(self, request: Mapping[str, Any], writer) -> dict[str, Any] | None:
-        operation = str(request.get("op") or "")
-        if operation == "create":
-            runtime_name = str(request.get("runtime") or "")
-            runtime = self.runtimes.get(runtime_name)
-            if runtime is None:
-                raise ValueError(f"runtime unavailable: {runtime_name}")
-            session_id = str(request.get("session_id") or "")
-            if not session_id or session_id in self.sessions:
-                raise ValueError("runtime session id is already owned")
-            underlying = await runtime.create_session(
-                task_id=str(request["task_id"]),
-                backend="local",
-                cwd=request.get("cwd"),
-                env=dict(request.get("env") or {}),
-                workspace_root=request.get("workspace_root"),
-                network_policy=request.get("network_policy"),
-                resource_limits=(
-                    _decode_request(request).resource_limits
-                    if request.get("resource_limits")
-                    else None
-                ),
-            )
-            self.sessions[session_id] = _HostSession(
-                runtime=runtime,
-                underlying_id=str(underlying),
-                runtime_name=runtime_name,
-                task_id=str(request.get("task_id") or ""),
-                cwd=request.get("cwd"),
-                env=dict(request.get("env") or {}),
-                workspace_root=request.get("workspace_root"),
-                network_policy=request.get("network_policy"),
-                resource_limits=dict(request.get("resource_limits") or {}) or None,
-            )
-            return {"kind": "response", "session_id": session_id}
-        if operation == "ping":
-            return {
-                "kind": "response",
-                "ready": True,
-                "pid": os.getpid(),
-                "sessions": len(self.sessions),
-            }
-        if operation == "shutdown":
-            self._stop_event.set()
-            return {"kind": "response", "stopping": True}
-        if operation == "describe":
-            record = self._session(str(request["session_id"]), request.get("task_id"))
-            runtime, underlying, runtime_name, task_id = (
-                record.runtime,
-                record.underlying_id,
-                record.runtime_name,
-                record.task_id,
-            )
-            session = getattr(runtime, "_sessions", {}).get(underlying)
-            process = getattr(session, "process", None)
-            pid = getattr(process, "pid", None)
-            start_identity = process_start_identity(pid) if pid else None
-            return {
-                "kind": "response",
-                "session_id": str(request["session_id"]),
-                "runtime": runtime_name,
-                "task_id": task_id,
-                "cwd": getattr(session, "cwd", None),
-                "workspace_identity": getattr(session, "sandbox_root", None),
-                "network_policy": getattr(session, "network_policy", None),
-                "pid": pid,
-                "start_identity": start_identity,
-                "process_identity": f"{pid}:{start_identity}" if pid else None,
-            }
-        if operation == "close":
-            record = self._session(str(request["session_id"]), request.get("task_id"))
-            runtime, underlying = record.runtime, record.underlying_id
-            await runtime.close(underlying)
-            self.sessions.pop(str(request["session_id"]), None)
-            return {"kind": "response", "closed": True}
-        if operation == "interrupt":
-            record = self._session(str(request["session_id"]), request.get("task_id"))
-            runtime = record.runtime
-            await runtime.interrupt(str(request["execution_id"]))
-            return {"kind": "response", "interrupted": True}
-        if operation == "execute":
-            session_id = str(request["session_id"])
-            wire_request = _decode_request(dict(request["request"]))
-            record = self._session(session_id, wire_request.task_id)
-            if wire_request.runtime != record.runtime_name:
-                raise PermissionError("runtime identity cannot be changed for an existing session")
-            if wire_request.cwd is not None and wire_request.cwd != record.cwd:
-                raise PermissionError("working directory cannot be changed for an existing session")
-            if wire_request.env and dict(wire_request.env) != dict(record.env):
-                raise PermissionError("environment cannot be changed for an existing session")
-            if (
-                wire_request.workspace_root is not None
-                and wire_request.workspace_root != record.workspace_root
-            ):
-                raise PermissionError(
-                    "workspace identity cannot be changed for an existing session"
-                )
-            requested_network = getattr(
-                wire_request.network_policy, "value", wire_request.network_policy
-            )
-            if requested_network is not None and requested_network != record.network_policy:
-                raise PermissionError("network policy cannot be changed for an existing session")
-            requested_limits = (
-                asdict(wire_request.resource_limits) if wire_request.resource_limits else None
-            )
-            if requested_limits is not None and requested_limits != record.resource_limits:
-                raise PermissionError("resource limits cannot be changed for an existing session")
-            runtime, underlying = record.runtime, record.underlying_id
-            wire_request = replace(wire_request, runtime_session_id=underlying, backend="local")
-            async for event in runtime.execute(wire_request, str(request["execution_id"])):
-                writer.write(
-                    (json.dumps({"kind": "event", "event": _event_record(event)}) + "\n").encode()
-                )
-                await writer.drain()
-            return {"kind": "done"}
-        raise ValueError(f"unknown runtime host operation: {operation}")
+        return await dispatch_operation(self, request, writer)
 
     def _session(self, session_id: str, task_id: object = None) -> _HostSession:
         value = self.sessions.get(session_id)

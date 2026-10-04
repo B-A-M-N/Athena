@@ -118,6 +118,18 @@ class WorkflowRunStore:
             parent_workflow_id=parent_workflow_id,
         )
 
+    @property
+    def step_transactions(self) -> WorkflowStepTransactions:
+        """The step-item transaction owner for this store.
+
+        Step-item state transitions (nested-run binding, applying, applied,
+        complete, suspended) are owned by
+        :class:`~athena.workflows.step_transactions.WorkflowStepTransactions`.
+        Dispatch and continuation callers reach them through this property
+        instead of a restated facade method per transition.
+        """
+        return self._step_transactions
+
     def _lock_for_run(self, run_id: str):
         """Own one ephemeral reference-counted lock for this run transaction."""
         return self._locks.lock(run_id)
@@ -139,74 +151,6 @@ class WorkflowRunStore:
             capability_id=capability_id,
             arguments=arguments,
             transaction_id=transaction_id,
-        )
-
-    async def bind_nested_run(
-        self,
-        run_id: str,
-        step_id: str,
-        item_index: int,
-        child_run_id: str,
-    ) -> None:
-        await self._step_transactions.bind_nested_run(
-            run_id,
-            step_id,
-            item_index,
-            child_run_id,
-        )
-
-    async def mark_item_applying(self, run_id: str, step_id: str, item_index: int) -> None:
-        await self._step_transactions.mark_item_applying(run_id, step_id, item_index)
-
-    async def mark_item_applied(
-        self,
-        run_id: str,
-        step_id: str,
-        item_index: int,
-        *,
-        output: Any,
-        failures: tuple[str, ...] = (),
-    ) -> None:
-        await self._step_transactions.mark_item_applied(
-            run_id,
-            step_id,
-            item_index,
-            output=output,
-            failures=failures,
-        )
-
-    async def mark_item_complete(
-        self,
-        run_id: str,
-        step_id: str,
-        item_index: int,
-        *,
-        output: Any,
-        failures: tuple[str, ...] = (),
-    ) -> None:
-        await self._step_transactions.mark_item_complete(
-            run_id,
-            step_id,
-            item_index,
-            output=output,
-            failures=failures,
-        )
-
-    async def mark_item_suspended(
-        self,
-        run_id: str,
-        step_id: str,
-        item_index: int,
-        *,
-        approval_id: str | None,
-        continuation_id: str | None = None,
-    ) -> None:
-        await self._step_transactions.mark_item_suspended(
-            run_id,
-            step_id,
-            item_index,
-            approval_id=approval_id,
-            continuation_id=continuation_id,
         )
 
     async def mark_step(

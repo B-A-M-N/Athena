@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from athena.context.compiler import CompiledContext
 from athena.kernel.inference_attempt import run_provider_attempt
-from athena.kernel.inference_fallback import prepare_fallback
+from athena.kernel.inference_fallback_plan import next_fallback
 from athena.kernel.inference_replay import replay_cached_attempt
 from athena.kernel.tokens import is_retryable as _is_retryable
 from athena.models.router import ModelSelection
@@ -21,7 +21,7 @@ from athena.protocol.errors import (
 )
 from athena.models.request_bounds import provider_request_upper_bound
 from athena.protocol.ids import new_id
-from athena.protocol.models import ModelResponse
+from athena.protocol.models import ModelRequest, ModelResponse
 from athena.protocol.tasks import TaskSpec
 
 if TYPE_CHECKING:
@@ -55,6 +55,39 @@ def _check_provider_input_allowance(
             "provider-formatted model request exceeds the selected model input allowance: "
             f"{wire_bound} > {input_allowance} tokens"
         )
+
+
+async def _build_attempt_request(
+    broker: Any,
+    task: TaskSpec,
+    state: Any,
+    compiled: CompiledContext,
+    selection: ModelSelection,
+) -> ModelRequest:
+    """Materialize one provider request and record it on the run state."""
+    attempt_metadata = await broker._attempt_metadata(task, compiled, selection)
+    request = compiled.to_request(
+        provider=selection.provider,
+        model=selection.model,
+        request_id=new_id("call"),
+        metadata={
+            "task_id": task.id,
+            "session_id": task.session_id,
+            **broker._inference_metadata(selection),
+            **attempt_metadata,
+        },
+    )
+    state.request_id = request.request_id
+    state.provider = selection.provider
+    return request
+
+
+def _token_estimator(broker: Any, selection: ModelSelection):
+    """The token estimator configured for one selected route."""
+    from athena.models.tokens import ModelTokenEstimator
+
+    profile = broker.ports.registry.model_profile_for(selection.provider, selection.model)
+    return ModelTokenEstimator.from_profile(profile)
 
 
 async def _preflight_request(
@@ -105,7 +138,7 @@ async def invoke_with_retries(
     selection_for_attempt = selection
     compiled_for_attempt = compiled
     same_model_retry = False
-    effective_policy = broker._k._router.effective_policy(task.model_policy)
+    effective_policy = broker.ports.router.effective_policy(task.model_policy)
     max_attempts = min(broker._fallback_attempts, effective_policy.max_model_attempts)
     for attempt in range(max_attempts):
         if state.cancel.is_set():
@@ -115,30 +148,12 @@ async def invoke_with_retries(
             raise last_err or ModelUnavailable(
                 f"no candidate model excludes failed model selections {sorted(attempted)}"
             )
-        provider = broker._k._registry.provider_for(selection_for_attempt.provider)
-        attempt_metadata = await broker._attempt_metadata(
-            task, compiled_for_attempt, selection_for_attempt
+        provider = broker.ports.registry.provider_for(selection_for_attempt.provider)
+        request = await _build_attempt_request(
+            broker, task, state, compiled_for_attempt, selection_for_attempt
         )
-        request = compiled_for_attempt.to_request(
-            provider=selection_for_attempt.provider,
-            model=selection_for_attempt.model,
-            request_id=new_id("call"),
-            metadata={
-                "task_id": task.id,
-                "session_id": task.session_id,
-                **broker._inference_metadata(selection_for_attempt),
-                **attempt_metadata,
-            },
-        )
-        state.request_id = request.request_id
-        state.provider = selection_for_attempt.provider
-        effective_policy = broker._k._router.effective_policy(task.model_policy)
-        model_profile = broker._k._registry.model_profile_for(
-            selection_for_attempt.provider, selection_for_attempt.model
-        )
-        from athena.models.tokens import ModelTokenEstimator
-
-        token_estimator = ModelTokenEstimator.from_profile(model_profile)
+        effective_policy = broker.ports.router.effective_policy(task.model_policy)
+        token_estimator = _token_estimator(broker, selection_for_attempt)
         try:
             request, worst_cost, _remaining = await _preflight_request(
                 broker,
@@ -155,17 +170,17 @@ async def invoke_with_retries(
             if attempt >= max_attempts - 1:
                 raise
             attempted.add(pair)
-            try:
-                selection_for_attempt, compiled_for_attempt = await prepare_fallback(
-                    broker._k, task, compiled_for_attempt, attempted=frozenset(attempted), error=exc
-                )
-            except ModelUnavailable:
-                if len(attempted) != 1:
-                    raise
-                selection_for_attempt, compiled_for_attempt = await prepare_fallback(
-                    broker._k, task, compiled_for_attempt, attempted=frozenset(), error=exc
-                )
-                same_model_retry = True
+            (
+                selection_for_attempt,
+                compiled_for_attempt,
+                same_model_retry,
+            ) = await next_fallback(
+                broker,
+                task,
+                compiled_for_attempt,
+                attempted=frozenset(attempted),
+                error=exc,
+            )
             continue
         from athena.kernel.inference_broker import _request_fingerprint
 
@@ -175,7 +190,7 @@ async def invoke_with_retries(
             inference_kind=inference_kind,
             attempt=attempt,
         )
-        response_store = getattr(broker._k, "_model_response_store", None)
+        response_store = broker.ports.responses
         receipt = await broker._prepare_attempt_receipt(
             task,
             request,
@@ -227,10 +242,10 @@ async def invoke_with_retries(
             request_started_payload["subturn"] = True
             request_started_payload["inference_kind"] = inference_kind
         request_started_payload["request_id"] = request.request_id
-        await broker._k._emit("ModelRequestStarted", request_started_payload, task)
-        if broker._k._provider_usage_store is not None:
+        await broker._emit("ModelRequestStarted", request_started_payload, task)
+        if broker.ports.provider_usage is not None:
             try:
-                attempt_usage_id = await broker._k._provider_usage_store.record_attempt(
+                attempt_usage_id = await broker.ports.provider_usage.record_attempt(
                     provider=selection_for_attempt.provider,
                     model=selection_for_attempt.model,
                     task_id=task.id,
@@ -287,24 +302,15 @@ async def invoke_with_retries(
             if attempt >= max_attempts - 1:
                 break
             attempted.add((selection_for_attempt.provider, selection_for_attempt.model))
-            try:
-                selection_for_attempt, compiled_for_attempt = await prepare_fallback(
-                    broker._k,
-                    task,
-                    compiled_for_attempt,
-                    attempted=frozenset(attempted),
-                    error=exc,
-                )
-                same_model_retry = False
-            except ModelUnavailable:
-                if len(attempted) != 1:
-                    raise
-                selection_for_attempt, compiled_for_attempt = await prepare_fallback(
-                    broker._k,
-                    task,
-                    compiled_for_attempt,
-                    attempted=frozenset(),
-                    error=exc,
-                )
-                same_model_retry = True
+            (
+                selection_for_attempt,
+                compiled_for_attempt,
+                same_model_retry,
+            ) = await next_fallback(
+                broker,
+                task,
+                compiled_for_attempt,
+                attempted=frozenset(attempted),
+                error=exc,
+            )
     raise last_err or ModelUnavailable("no model available")

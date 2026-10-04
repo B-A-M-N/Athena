@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import hashlib
 import json
 import logging
 import sqlite3
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Any
 
 from athena.protocol.errors import (
@@ -20,7 +20,6 @@ from athena.protocol.failure import FailureInfo
 from athena.protocol.messages import utcnow
 from athena.protocol.task_codec import decode_task_spec
 from athena.protocol.tasks import (
-    ContextRef,
     Durability,
     FINAL_STATUSES,
     TaskResult,
@@ -40,6 +39,9 @@ from athena.state.task_finalizations import (
     QUIESCING,
     RECOVERY_REQUIRED,
     TaskFinalizationStore,
+)
+from athena.tasks.result_decoding import (
+    decode_result,
 )
 
 _logger = logging.getLogger("athena.tasks")
@@ -396,6 +398,67 @@ class TaskManager:
                 f"task {task_id} cannot be acquired (status={status.value})"
             )
         return await self.get(task_id)
+
+    async def claim_with_lease(
+        self,
+        statuses: tuple[TaskStatus, ...],
+        *,
+        worker_id: str,
+        lease_duration_seconds: float,
+        reclaim_grace_seconds: float,
+    ) -> dict[str, Any] | None:
+        """Claim the next available task with a durable lease and return the raw row."""
+        return await self._store.claim_with_lease(
+            statuses,
+            worker_id=worker_id,
+            lease_duration_seconds=lease_duration_seconds,
+            reclaim_grace_seconds=reclaim_grace_seconds,
+        )
+
+    async def acquire_with_ownership(
+        self,
+        task_id: str,
+        *,
+        worker_id: str,
+        lease_duration_seconds: float,
+    ) -> Task:
+        """Acquire a specific task with ownership, respecting an existing lease."""
+        await self._store.acquire_with_ownership(
+            task_id,
+            worker_id=worker_id,
+            lease_duration_seconds=lease_duration_seconds,
+        )
+        return await self.get(task_id)
+
+    async def renew_lease(
+        self,
+        task_id: str,
+        *,
+        worker_id: str,
+        lease_duration_seconds: float,
+    ) -> bool:
+        """Renew the lease on a claimed task."""
+        return await self._store.renew_lease(
+            task_id,
+            worker_id=worker_id,
+            lease_duration_seconds=lease_duration_seconds,
+        )
+
+    async def set_retry_count(self, task_id: str, count: int) -> None:
+        """Set the retry count on a task."""
+        await self._store.set_retry_count(task_id, count)
+
+    async def ownership_snapshot(self, task_id: str) -> dict[str, Any] | None:
+        """Return the raw ownership row for a task (status/claimed_by/lease)."""
+        return await self._store.get(task_id)
+
+    async def count_children(self, parent_task_id: str) -> int:
+        """Count non-terminal child tasks for the delegation hierarchy."""
+        return await self._store.count_children(parent_task_id)
+
+    async def persist_runtime_recovery_hint(self, **kwargs: Any) -> None:
+        """Persist a recovery hint on the task's durable record."""
+        await self._store.persist_runtime_recovery_hint(**kwargs)
 
     async def assert_runnable(self, task: Task | str) -> Task:
         task_id = task.id if isinstance(task, TaskSpec) else str(task)
@@ -760,7 +823,7 @@ class TaskManager:
         row = await self._store.get(task_id)
         if row is None:
             return None
-        return _decode_result(row)
+        return decode_result(row)
 
     async def apply_result(self, task_id: str, result: TaskResult) -> None:
         await self._persist_result(task_id, result)
@@ -851,7 +914,7 @@ class TaskManager:
             task_id=task.id,
             session_id=task.session_id,
             causal_id=causal_id,
-            id=(f"task-lifecycle:{task.id}:{status.value}" if status in FINAL_STATUSES else None),
+            id=_lifecycle_event_id(task, status, payload),
         )
         # Child lifecycle events are emitted on the parent's stream as well
         # as the child's own TaskCreated/TaskCompleted stream.  This keeps
@@ -873,6 +936,32 @@ class TaskManager:
                 task_id=task.parent_task_id,
                 session_id=task.session_id,
             )
+
+
+def _lifecycle_event_id(task: TaskSpec, status: TaskStatus, payload: dict[str, Any]) -> str | None:
+    """Stable identity for one terminal lifecycle transition.
+
+    The id is derived from the *identity* of the transition, not from
+    incidental detail.  ``reason`` and ``failure`` describe how a run ended
+    and may legitimately differ between the first terminal write and a
+    restart-time reconciliation of the same task; including them would make
+    the same logical transition look like two conflicting events.
+
+    Non-terminal statuses stay id-less: those genuinely repeat.
+    """
+    if status not in FINAL_STATUSES:
+        return None
+    identity = {
+        "task_id": task.id,
+        "status": status.value,
+        "causal": payload.get("_causal"),
+        "self_host_phase": payload.get("self_host_phase"),
+        "trigger_event": payload.get("trigger_event"),
+    }
+    digest = hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:24]
+    return f"task-lifecycle:{task.id}:{status.value}:{digest}"
 
 
 def _event_type(status: TaskStatus) -> str:
@@ -940,114 +1029,9 @@ def _mut(m: Any) -> dict:
     }
 
 
-def _decode_result(row: dict[str, Any]) -> TaskResult | None:
-    status = row.get("result_status")
-    if not status:
-        current = row.get("status")
-        status = current if current and current in TERMINAL_STATUSES else None
-    if not status:
-        return None
-    import json as _json
-
-    usage = (
-        row["usage"]
-        if isinstance(row.get("usage"), dict)
-        else (_json.loads(row["usage"]) if row.get("usage") else {})
-    )
-    return TaskResult(
-        task_id=row["id"],
-        status=TaskStatus(status),
-        summary=row.get("summary") or "",
-        evidence=_decode_context_refs(row.get("evidence")),
-        artifacts=_decode_artifact_refs(row.get("artifacts")),
-        mutations=_decode_mutation_refs(row.get("mutations")),
-        unresolved=tuple(row["unresolved"])
-        if isinstance(row.get("unresolved"), (list, tuple))
-        else (tuple(_json.loads(row["unresolved"])) if row.get("unresolved") else ()),
-        usage=UsageSummary(
-            input_tokens=int(usage.get("input_tokens", 0)),
-            output_tokens=int(usage.get("output_tokens", 0)),
-            model_calls=int(usage.get("model_calls", 0)),
-            cost_usd=(
-                Decimal(str(usage["cost_usd"]))
-                if usage.get("cost_usd") is not None
-                else Decimal("0")
-            ),
-            cost_known=bool(usage.get("cost_known", usage.get("cost_usd") is not None)),
-            duration_ms=int(usage.get("duration_ms", 0)),
-            executions=int(usage.get("executions", 0)),
-            mutations=int(usage.get("mutations", 0)),
-        ),
-    )
 
 
-def _decode_context_refs(raw: Any) -> tuple[ContextRef, ...]:
-    import json as _json
-
-    if not raw:
-        return ()
-    try:
-        items = raw if isinstance(raw, list) else _json.loads(raw)
-    except ValueError:
-        return ()
-    return tuple(
-        ContextRef(
-            kind=i.get("kind", "session"),
-            ref=i.get("ref", ""),
-            source_id=i.get("source_id"),
-            summary=i.get("summary"),
-            mime_type=i.get("mime_type"),
-        )
-        for i in items
-    )
 
 
-def _decode_artifact_refs(raw: Any) -> tuple:
-    from athena.protocol.artifacts import ArtifactRef
-    import json as _json
-
-    if not raw:
-        return ()
-    try:
-        items = raw if isinstance(raw, list) else _json.loads(raw)
-    except ValueError:
-        return ()
-    out = []
-    for i in items:
-        if isinstance(i, ArtifactRef):
-            out.append(i)
-        elif isinstance(i, dict):
-            out.append(
-                ArtifactRef(
-                    id=i.get("id", ""),
-                    uri=i.get("uri", ""),
-                    hash=i.get("hash"),
-                    mime_type=i.get("mime_type"),
-                    size=i.get("size"),
-                    producer=i.get("producer"),
-                    task_id=i.get("task_id"),
-                    metadata=i.get("metadata") or {},
-                )
-            )
-    return tuple(out)
 
 
-def _decode_mutation_refs(raw: Any) -> tuple:
-    from athena.protocol.tasks import MutationRef
-    import json as _json
-
-    if not raw:
-        return ()
-    try:
-        items = raw if isinstance(raw, list) else _json.loads(raw)
-    except ValueError:
-        return ()
-    return tuple(
-        MutationRef(
-            id=i.get("id", ""),
-            resource=i.get("resource", ""),
-            operation=i.get("operation", ""),
-            reversible=bool(i.get("reversible", False)),
-        )
-        for i in items
-    )

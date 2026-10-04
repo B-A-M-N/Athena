@@ -20,9 +20,7 @@ from athena.protocol.messages import (
 )
 from athena.protocol.models import ModelRequirements
 from athena.protocol.tasks import TaskSpec
-from athena.strategy import (
-    is_explicit_response_turn,
-)
+from athena.strategy import is_explicit_response_turn
 
 __all__ = ["build_model_requirements"]
 

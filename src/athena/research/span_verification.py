@@ -10,17 +10,43 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Protocol
 
 from athena.research.policy import SourcePolicyError, canonicalize_uri
 
-__all__ = ["record_extraction_proposals", "verify_extraction_proposals"]
+__all__ = [
+    "SpanVerificationPorts",
+    "record_extraction_proposals",
+    "verify_extraction_proposals",
+]
 
 _MAX_PROPOSALS = 50
 
 
+class SpanVerificationPorts(Protocol):
+    """The explicit capabilities span verification may observe.
+
+    Span verification is verify-then-persist: it reads an immutable snapshot,
+    checks the excerpt really occurs there, and only then writes evidence.
+    Receiving these ports instead of the whole service keeps the service's
+    store, artifact store, and verifier from becoming implicit authority.
+    """
+
+    async def get_source(self, source_id: str) -> Any: ...
+
+    async def load_snapshot(self, artifact_uri: str) -> bytes: ...
+
+    async def build_evidence_candidate(
+        self, request: Any, args: dict[str, Any], context: Any, source: Any
+    ) -> Any: ...
+
+    async def verify_evidence(self, evidence: Any, source: Any) -> dict[str, Any]: ...
+
+    async def save_evidence(self, evidence: Any) -> Any: ...
+
+
 async def verify_extraction_proposals(
-    service: Any,
+    ports: SpanVerificationPorts,
     request: Any,
     context: Any,
     proposals: list[Any],
@@ -60,7 +86,7 @@ async def verify_extraction_proposals(
         # hash-verified immutable snapshot. The model may not assign
         # authority_class, verification status, or proof hashes.
         outcome = await _verify_and_record(
-            service,
+            ports,
             request,
             context,
             {
@@ -85,11 +111,11 @@ async def verify_extraction_proposals(
 
 
 async def _verify_and_record(
-    service: Any, request: Any, context: Any, args: dict[str, Any]
+    ports: SpanVerificationPorts, request: Any, context: Any, args: dict[str, Any]
 ) -> dict[str, Any]:
     """Verify the excerpt against the snapshot and persist only if verified."""
     source_id = str(args.get("source_id") or "")
-    source = await service._store.get_source(source_id)
+    source = await ports.get_source(source_id)
     if source is None:
         return {"error": f"unknown source: {source_id}"}
     from athena.research.result_codec import source_visible as _source_visible
@@ -101,7 +127,7 @@ async def _verify_and_record(
 
     # Verify artifact hash equals the recorded content hash.
     try:
-        content = await service._artifacts.load(source.artifact_uri)
+        content = await ports.load_snapshot(source.artifact_uri)
     except (FileNotFoundError, OSError, ValueError) as exc:
         return {"error": f"source snapshot load failed: {exc}"}
     content_hash = hashlib.sha256(content).hexdigest()
@@ -121,10 +147,10 @@ async def _verify_and_record(
             return {"error": "locator does not match the excerpt position in the snapshot"}
 
     # Construct the candidate and run canonical verification before persisting.
-    evidence = await service.build_evidence_candidate(request, args, context, source)
+    evidence = await ports.build_evidence_candidate(request, args, context, source)
     if evidence is None:
         return {"error": "evidence candidate construction failed"}
-    verification = await service._verify_evidence(evidence, source)
+    verification = await ports.verify_evidence(evidence, source)
     if verification.get("status") != "verified":
         return {
             "error": f"evidence verification failed: {verification.get('reason') or verification.get('status')}"
@@ -134,12 +160,12 @@ async def _verify_and_record(
 
     evidence.metadata.setdefault("verification_status", "verified")
     evidence.metadata.setdefault("content_hash", content_hash)
-    await service._store.save_evidence(evidence)
+    await ports.save_evidence(evidence)
     return {"evidence": evidence.to_record()}
 
 
 async def record_extraction_proposals(
-    service,
+    ports: SpanVerificationPorts,
     request,
     context,
     args,
@@ -153,7 +179,7 @@ async def record_extraction_proposals(
     if not isinstance(extraction_proposals, list) or not captures:
         return
     proposals_outcome = await verify_extraction_proposals(
-        service, request, context, extraction_proposals, sources_by_uri
+        ports, request, context, extraction_proposals, sources_by_uri
     )
     evidence_records.extend(proposals_outcome.get("evidence_records", ()))
     evidence_errors.extend(proposals_outcome.get("errors", ()))

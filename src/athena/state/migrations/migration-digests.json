@@ -58,5 +58,7 @@
   "057_kernel_continuations.sql": "1d022f65d6ce8a6e83a03ac46eec81e121943660d14efc4a7c67731e84a7ad73",
   "058_generated_active_families.sql": "b694748750d77cd6b4a0c188e8649df031cb2310926e0ef246918e4c090d2498",
   "060_worldstate_dependency_relations.sql": "48d9fdec588ff3eeb0e496a9bb27800da68cd578caa628772417ce1cd42244d4",
-  "061_provider_usage_aggregates.sql": "25f51d8cbd57d3757c03b5f3e17452d3b155ff2874518eaa39c821a2e9f60061"
+  "061_provider_usage_aggregates.sql": "25f51d8cbd57d3757c03b5f3e17452d3b155ff2874518eaa39c821a2e9f60061",
+  "062_claim_dependency_backfill.sql": "2e95d0803025bfc43bc42196734d3e7746b5d6082b99db642ba3dec16db0dc89",
+  "063_schedule_event_subscriptions.sql": "ffab26d1f4ad1156b720f3461688b6f93d00de0549ccd19068c10d7abe658569"
 }

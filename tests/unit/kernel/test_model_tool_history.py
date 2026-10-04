@@ -259,6 +259,26 @@ async def test_kernel_stream_assembly_keeps_text_and_tool_delta():
     kernel._model_sink = None
     kernel._token_sink = None
     kernel._events = None
+    kernel._budgets = None
+    kernel._provider_usage_store = None
+    kernel._model_response_store = None
+    kernel._registry = None
+    kernel._router = None
+    kernel._utility_model_semaphore = None
+    kernel._prefix_trackers = {}
+    kernel._inference_port_args = {
+        "router": None,
+        "registry": None,
+        "responses": None,
+        "provider_usage": None,
+        "events": None,
+        "token_sink": None,
+        "model_sink": None,
+        "cache_namespace_resolver": None,
+        "prefix_trackers": {},
+        "utility_model_semaphore": None,
+        "compiler_owner": kernel,
+    }
     task = TaskSpec(id="task-1", objective="inspect")
     state = SimpleNamespace(
         cancel=__import__("asyncio").Event(),

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from types import SimpleNamespace
+
 from athena.protocol.tasks import WorkspaceSpec
 from athena.shadow.engine import BranchStatus, ShadowBranch, ShadowEngine
 
@@ -103,6 +105,8 @@ async def test_waiting_approval_continuation_survives_engine_restart(tmp_path):
     workspace = WorkspaceSpec(id="base", root=str(base))
 
     class _SuspendingDispatcher:
+        policy = SimpleNamespace(revision="test-revision-1")
+
         async def dispatch(self, *_args, **_kwargs):
             request = CapabilityRequest(
                 capability_id="fs",

@@ -7,14 +7,16 @@ runtime, and exercises state persistence whenever that cell is claimed.
 
 from __future__ import annotations
 
-import asyncio
-import inspect
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from athena.execution.conformance_probes import prove_containment
+from athena.execution.conformance_probes import (
+    prove_cancellation,
+    prove_containment,
+    prove_reattach,
+)
 from athena.protocol.execution import ExecutionRequest
 from athena.protocol.tasks import NetworkPolicy
 
@@ -261,118 +263,6 @@ def _state_sources(runtime: str) -> tuple[str, str, str]:
     raise ValueError(f"no conformance probe for runtime {runtime!r}")
 
 
-def _cancellation_source(runtime: str) -> str:
-    if runtime == "python":
-        return "import time; time.sleep(60)"
-    if runtime == "node":
-        return "setTimeout(() => console.log('late'), 60000)"
-    if runtime == "shell":
-        return "sleep 60"
-    raise ValueError(f"cancellation probe unavailable for runtime {runtime!r}")
-
-
-def _capability_value(
-    capabilities: Any,
-    runtime_cell: Mapping[str, Any],
-    name: str,
-) -> bool:
-    if name in runtime_cell:
-        return bool(runtime_cell[name])
-    if isinstance(capabilities, Mapping):
-        return bool(capabilities.get(name, False))
-    return bool(getattr(capabilities, name, False))
-
-
-async def _maybe_await(value: Any) -> Any:
-    return await value if inspect.isawaitable(value) else value
-
-
-async def _prove_reattach(
-    manager: Any,
-    *,
-    backend_name: str,
-    runtime: str,
-    task_id: str,
-    session_id: str,
-) -> tuple[bool, str]:
-    """Prove backend identity/reattach using the real manager adoption path."""
-    backend_lookup = getattr(manager, "backend", None)
-    reattach_manager = getattr(manager, "reattach_session", None)
-    if not callable(backend_lookup) or not callable(reattach_manager):
-        return False, "manager does not expose backend reattachment"
-    backend = backend_lookup(backend_name)
-    if backend is None:
-        return False, f"backend {backend_name!r} is not selected"
-    describe = getattr(backend, "describe_session", None)
-    if not callable(describe):
-        return False, "backend does not expose durable session identity"
-    metadata = dict(await _maybe_await(describe(session_id)))
-    record = {
-        "id": session_id,
-        "task_id": task_id,
-        "backend": backend_name,
-        "runtime": runtime,
-        "metadata": metadata,
-        **metadata,
-    }
-    if not await reattach_manager(record):
-        return False, "manager declined reattachment"
-    return True, "durable identity matched and manager adopted session"
-
-
-async def _prove_cancellation(
-    manager: Any,
-    *,
-    backend: str,
-    runtime: str,
-    workspace_id: str,
-    workspace_root: str | None,
-) -> tuple[bool, str]:
-    cancel = getattr(manager, "cancel_task", None)
-    if not callable(cancel):
-        return False, "manager does not expose task cancellation"
-    task_id = f"conformance-cancel-{runtime}"
-    session_id = await manager.create_session(
-        task_id=task_id,
-        runtime=runtime,
-        backend=backend,
-        workspace_root=workspace_root,
-        network_policy=NetworkPolicy.DENY,
-    )
-    execution = asyncio.create_task(
-        manager.execute(
-            ExecutionRequest(
-                runtime=runtime,
-                source=_cancellation_source(runtime),
-                task_id=task_id,
-                workspace_id=workspace_id,
-                backend=backend,
-                runtime_session_id=session_id,
-                workspace_root=workspace_root,
-                network_policy=NetworkPolicy.DENY,
-            )
-        )
-    )
-    try:
-        await asyncio.sleep(0.15)
-        result = await cancel(task_id)
-        if not getattr(result, "confirmed", False):
-            return False, f"cancellation was not confirmed: {result!r}"
-        try:
-            await asyncio.wait_for(execution, timeout=5)
-        except asyncio.TimeoutError:
-            return False, "execution remained live after task cancellation"
-        task_live = getattr(manager, "has_live_runtime", lambda _task_id: False)(task_id)
-        if task_live:
-            return False, (
-                "live execution resources remained after cancellation"
-                f" (task={task_id}, sessions={getattr(manager, '_task_sessions', {}).get(task_id)!r})"
-            )
-        return True, "task cancellation confirmed process-tree cleanup"
-    finally:
-        if not execution.done():
-            execution.cancel()
-            await asyncio.gather(execution, return_exceptions=True)
 
 
 def _canonical_runtime(runtime: str) -> str:
@@ -396,6 +286,18 @@ def _advertised_runtimes(capabilities: Any) -> tuple[str, ...]:
         else getattr(capabilities, "supported_runtimes", ())
     )
     return tuple(dict.fromkeys(_canonical_runtime(str(item)) for item in raw))
+
+
+def _capability_value(
+    capabilities: Any,
+    runtime_cell: Mapping[str, Any],
+    name: str,
+) -> bool:
+    if name in runtime_cell:
+        return bool(runtime_cell[name])
+    if isinstance(capabilities, Mapping):
+        return bool(capabilities.get(name, False))
+    return bool(getattr(capabilities, name, False))
 
 
 async def run_backend_conformance(
@@ -526,7 +428,7 @@ async def run_backend_conformance(
 
                 if advertised_contract["reattach"]:
                     try:
-                        ok, detail = await _prove_reattach(
+                        ok, detail = await prove_reattach(
                             manager,
                             backend_name=backend,
                             runtime=str(runtime),
@@ -547,7 +449,7 @@ async def run_backend_conformance(
 
                 if advertised_contract["process_signals"]:
                     try:
-                        ok, detail = await _prove_cancellation(
+                        ok, detail = await prove_cancellation(
                             manager,
                             backend=backend,
                             runtime=str(runtime),

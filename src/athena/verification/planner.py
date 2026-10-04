@@ -14,16 +14,12 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from athena.protocol.tasks import Criterion, TaskSpec, VerificationSpec, VerificationType
+from athena.verification.command_selection import CATEGORY_ORDER, select_commands
+from athena.verification.objective_obligations import project_objective_obligations
 
-_CATEGORY_ORDER = ("test", "lint", "typecheck", "build", "check")
-_CATEGORY_TOKENS = {
-    "test": ("test", "pytest", "unittest", "spec"),
-    "lint": ("lint", "ruff", "eslint", "fmt", "format"),
-    "typecheck": ("typecheck", "mypy", "pyright", "tsc", "vet"),
-    "build": ("build", "compile", "package"),
-    "check": ("check", "verify", "validate"),
-}
-_BARE_LAUNCHERS = frozenset({"python", "python3", "node", "go", "cargo", "npm"})
+#: Category vocabulary is owned by the selection mechanism; the planner only
+#: reads it when reporting which categories a change focused.
+_CATEGORY_ORDER = CATEGORY_ORDER
 
 
 @dataclass(frozen=True)
@@ -97,44 +93,13 @@ class VerificationPlanner:
             )
         )
         focused_categories = self._focused_categories(resources, impact_record)
-        category_order = tuple(
-            category for category in _CATEGORY_ORDER if category in focused_categories
-        ) + tuple(category for category in _CATEGORY_ORDER if category not in focused_categories)
-        selected: list[tuple[str, str]] = []
-        skipped: list[str] = []
-        seen_commands: set[str] = set()
-
-        # Prefer stronger, independent probes over a list of synonymous
-        # commands.  A build-only project still gets its available build
-        # probe; projects with tests get tests first.
-        for category in category_order:
-            for command in catalog:
-                if command in seen_commands:
-                    continue
-                command_category = self._category(command)
-                if command_category != category:
-                    continue
-                if not self._usable(command):
-                    skipped.append(command)
-                    seen_commands.add(command)
-                    continue
-                selected.append((category, command))
-                seen_commands.add(command)
-                break
-
-        # Preserve useful, profile-provided variants after the representative
-        # probe for each category.  This matters for multi-package projects.
-        for command in catalog:
-            if len(selected) >= self._max_criteria:
-                break
-            if command in seen_commands:
-                continue
-            seen_commands.add(command)
-            category = self._category(command) or "project"
-            if not self._usable(command):
-                skipped.append(command)
-                continue
-            selected.append((category, command))
+        selection = select_commands(
+            catalog,
+            focused=focused_categories,
+            max_criteria=self._max_criteria,
+        )
+        selected = selection.selected
+        skipped = list(selection.skipped)
 
         criteria = tuple(
             Criterion(
@@ -158,23 +123,7 @@ class VerificationPlanner:
         impacted_tests = tuple(
             sorted({str(path) for path in raw_impacted_tests if str(path).strip()})
         )
-        objective_obligations = tuple(
-            {
-                "obligation_id": criterion.id,
-                "description": criterion.description,
-                "required": bool(criterion.required),
-                "proof_ids": [criterion.id],
-                "independence": _criterion_independence(criterion),
-                "supporting_project_tests": list(impacted_tests),
-            }
-            for criterion in task.acceptance_criteria
-            if criterion.required
-        )
-        uncovered = tuple(
-            str(obligation["obligation_id"])
-            for obligation in objective_obligations
-            if obligation["independence"] == "unproven"
-        )
+        objective_obligations, uncovered = project_objective_obligations(task, impacted_tests)
         rationale = []
         if resources:
             rationale.append("selection includes probes relevant to changed resources")
@@ -284,47 +233,6 @@ class VerificationPlanner:
                 if command and command not in output:
                     output.append(command)
         return output
-
-    @staticmethod
-    def _category(command: str) -> str | None:
-        lowered = command.casefold()
-        # Compileall is a project build/syntax proof even though its command
-        # contains the word "tests". Classify it before generic token
-        # matching so strong candidate verification has distinct evidence
-        # categories instead of three indistinguishable test probes.
-        if "compileall" in lowered or "py_compile" in lowered:
-            return "build"
-        for category in _CATEGORY_ORDER:
-            if any(token in lowered for token in _CATEGORY_TOKENS[category]):
-                return category
-        return None
-
-    @staticmethod
-    def _usable(command: str) -> bool:
-        """Reject only obviously interactive or empty catalog entries."""
-        if not command or command.casefold() in _BARE_LAUNCHERS:
-            return False
-        # The profile currently emits bounded command strings.  These
-        # operators would make a catalog entry execute an unrelated command,
-        # so don't turn them into completion authority without an explicit
-        # criterion supplied by the caller.
-        return not any(token in command for token in ("\n", "\r", "&&", ";", "|", ">", "<"))
-
-
-def _criterion_independence(criterion: Criterion) -> str:
-    if criterion.evidence_required:
-        return "independent_external"
-    metadata = getattr(criterion, "metadata", None)
-    if isinstance(metadata, Mapping) and metadata.get("trusted"):
-        return "trusted"
-    verification = criterion.verification
-    if verification is not None and verification.type is VerificationType.COMMAND:
-        command = str(verification.command or "").casefold()
-        if any(token in command for token in ("hidden", "acceptance", "release")):
-            return "trusted_acceptance"
-    if verification is not None and verification.type is VerificationType.MANUAL:
-        return "unproven"
-    return "declared"
 
 
 __all__ = ["VerificationPlan", "VerificationPlanner"]

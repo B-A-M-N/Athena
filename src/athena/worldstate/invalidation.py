@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from athena.worldstate.dependencies import (
     DependencyChange,
+    DependencyKind,
     DependencyRef,
     dependency_matches,
 )
@@ -101,13 +102,32 @@ def paths_overlap(patterns: tuple, path: str) -> bool:
 
 
 def decode_claim_row(row: dict, invalidations) -> dict:
-    """Decode one durable claim row into the registry projection shape."""
+    """Decode one durable claim row into the registry projection shape.
+
+    The durable envelope holds typed ref records, so the compatibility
+    ``depends_on_paths`` projection is derived from the workspace-path refs
+    rather than from string elements only.  A workspace path is the same
+    obligation regardless of which envelope form declared it.
+    """
     rec = dict(row)
     rec["evidence"] = json.loads(rec.get("evidence") or "{}")
     raw_deps = rec.get("depends_on_paths") or "[]"
     decoded = json.loads(raw_deps) if isinstance(raw_deps, str) else list(raw_deps)
-    rec["depends_on_paths"] = tuple(str(item) for item in decoded if not isinstance(item, dict))
-    rec["depends_on"] = tuple(item for item in decoded if isinstance(item, dict))
+    typed: list[dict] = []
+    paths: list[str] = []
+    for item in decoded:
+        if isinstance(item, dict):
+            typed.append(item)
+            if str(item.get("kind") or DependencyKind.WORKSPACE_PATH.value) == (
+                DependencyKind.WORKSPACE_PATH.value
+            ):
+                reference = str(item.get("reference") or "")
+                if reference:
+                    paths.append(reference)
+        else:
+            paths.append(str(item))
+    rec["depends_on_paths"] = tuple(paths)
+    rec["depends_on"] = tuple(typed)
     rec["invalidated_by"] = list(invalidations)
     return rec
 

@@ -235,6 +235,12 @@ class _Mgr:
     async def finalize(self, *args, **kwargs):  # pragma: no cover - must not run
         raise AssertionError("ownership-lost path must not finalize")
 
+    async def renew_lease(self, *args, **kwargs):
+        return await self._store.renew_lease(*args, **kwargs)
+
+    async def ownership_snapshot(self, task_id):
+        return await self._store.get(task_id)
+
 
 @pytest.mark.asyncio
 async def test_ownership_loss_mid_execution_interrupts_kernel():

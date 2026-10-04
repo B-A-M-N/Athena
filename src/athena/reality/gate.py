@@ -103,6 +103,11 @@ class RealityGate:
         """Attach the causal checkpoint backend used by TRANSACTIONAL tiers."""
         self._checkpoints = checkpoint_manager
 
+    @property
+    def checkpoints(self):
+        """Public read of the checkpoint backend for transaction operations."""
+        return self._checkpoints
+
     def active_branch(self, task_id: str | None):
         """Return the task's sticky candidate branch, if one exists."""
         return self._branches.active_branch(task_id)

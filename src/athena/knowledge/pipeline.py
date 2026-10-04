@@ -22,15 +22,17 @@ from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
+from athena.knowledge.workflow_proposal import (
+    NON_PROCEDURAL_CAPABILITIES as _NON_PROCEDURAL_CAPABILITIES,
+    propose_workflow,
+    trace_signature as _trace_signature,
+)
 from athena.protocol.messages import TrustClass, utcnow
 from athena.protocol.policy import DEFAULT_PRINCIPAL_ID
 
 __all__ = ["KnowledgePipeline"]
 
 _logger = logging.getLogger("athena.knowledge")
-_NON_PROCEDURAL_CAPABILITIES = frozenset(
-    {"delegate", "workflow", "scratch", "synthesis", "capsule"}
-)
 
 
 class KnowledgePipeline:
@@ -593,177 +595,16 @@ class KnowledgePipeline:
     async def _propose_workflow(
         self, task: Any, result: Any, *, transcript: list[Any] | None = None
     ) -> None:
-        """Retain a successful deterministic call sequence as a workflow candidate.
-
-        This is deliberately conservative: only successful, ordinary
-        capability calls with JSON arguments are retained.  Creation,
-        delegation, workflow control, and scratch/synthesis calls are
-        excluded because replaying those automatically would create an
-        unbounded or task-owned loop.  The candidate is durable but not
-        promoted or injected into another task without explicit review.
-        """
-        if self._workflows is None or not getattr(task, "id", None):
-            return
-        try:
-            from athena.protocol.affordances import AffordanceScope
-            from athena.protocol.messages import CapabilityCallBlock, CapabilityResultBlock
-            from athena.workflows.models import Workflow, WorkflowStep
-
-            transcript = transcript if transcript is not None else await self._transcript(task)
-            calls: list[CapabilityCallBlock] = []
-            results: dict[str, CapabilityResultBlock] = {}
-            for message in transcript:
-                for block in getattr(message, "blocks", ()):
-                    if isinstance(block, CapabilityCallBlock):
-                        calls.append(block)
-                    elif isinstance(block, CapabilityResultBlock):
-                        results[block.call_id] = block
-            eligible = [
-                call
-                for call in calls
-                if results.get(call.call_id) is not None
-                and results[call.call_id].ok
-                and call.capability_id not in _NON_PROCEDURAL_CAPABILITIES
-            ]
-            if len(eligible) < 2 or len(eligible) > 32:
-                return
-            steps = tuple(
-                WorkflowStep(
-                    id=f"step_{index}",
-                    capability_id=call.capability_id,
-                    arguments=dict(call.arguments or {}),
-                )
-                for index, call in enumerate(eligible, 1)
-            )
-            signature = _trace_signature(steps)
-            workspace = getattr(task, "workspace", None)
-            status = getattr(result.status, "value", result.status)
-            verification = {
-                "status": str(status or "unknown"),
-                "evidence_count": len(getattr(result, "evidence", ()) or ()),
-                "artifact_count": len(getattr(result, "artifacts", ()) or ()),
-                "mutation_count": len(getattr(result, "mutations", ()) or ()),
-            }
-            observation_kwargs = {
-                "workspace_id": getattr(workspace, "id", None),
-                "workspace_revision": getattr(workspace, "revision", None),
-                "verification": verification,
-                "observed_at": utcnow().isoformat(),
-            }
-            find_candidate = getattr(self._workflows, "find_candidate_by_signature", None)
-            if find_candidate is not None:
-                existing = await find_candidate(signature)
-                if existing is not None:
-                    record_observation = getattr(
-                        self._workflows, "record_candidate_observation", None
-                    )
-                    updated = (
-                        await record_observation(
-                            existing.id,
-                            task_id=task.id,
-                            steps=steps,
-                            **observation_kwargs,
-                        )
-                        if record_observation is not None
-                        else existing
-                    )
-                    if self._events is not None:
-                        await self._events.append_event(
-                            "WorkflowCandidateObserved",
-                            {
-                                "workflow_id": existing.id,
-                                "task_id": task.id,
-                                "successful_observations": (
-                                    (updated or existing).provenance.get(
-                                        "successful_observations", 1
-                                    )
-                                ),
-                            },
-                            task_id=task.id,
-                            session_id=getattr(task, "session_id", None),
-                        )
-                    return
-            persist_pending = getattr(self._workflows, "save_pending_observation", None)
-            if callable(persist_pending):
-                observed = await persist_pending(
-                    signature,
-                    task_id=task.id,
-                    steps=steps,
-                    **observation_kwargs,
-                )
-                lifecycle = str(getattr(observed, "lifecycle_state", ""))
-                if lifecycle == "CANDIDATE":
-                    if self._events is not None:
-                        await self._events.append_event(
-                            "WorkflowCandidateRecorded",
-                            {
-                                "workflow_id": getattr(observed, "id", None),
-                                "task_id": task.id,
-                                "steps": len(steps),
-                                "trace_signature": signature,
-                                "successful_observations": getattr(observed, "provenance", {}).get(
-                                    "successful_observations", 2
-                                ),
-                                "source": "repeated_successful_task_traces",
-                            },
-                            task_id=task.id,
-                            session_id=getattr(task, "session_id", None),
-                        )
-                return
-
-            pending = self._pending_workflow_traces.get(signature)
-            if pending is None or pending[0] == task.id:
-                self._pending_workflow_traces[signature] = (task.id, steps)
-                return
-
-            # Two independent successful traces are the minimum repeatability
-            # proof for task-derived workflow induction. Generalize only now,
-            # after the second observation, and keep both observations in the
-            # candidate's provenance for review.
-            from athena.workflows.mining import merge_observation
-
-            first_task_id, first_steps = pending
-            seed = Workflow.create(
-                name=f"task-{first_task_id[:12]} procedure",
-                description="Candidate workflow induced from repeated successful capability calls",
-                steps=first_steps,
-                scope=AffordanceScope.CANDIDATE,
-                task_scope=first_task_id,
-                provenance={
-                    "origin": "successful_task_trace",
-                    "task_id": first_task_id,
-                    "call_count": len(first_steps),
-                    "trace_signature": signature,
-                    "observed_task_ids": [first_task_id],
-                    "successful_observations": 1,
-                    "observations": [
-                        {
-                            "task_id": first_task_id,
-                            "steps": [step.to_record() for step in first_steps],
-                        }
-                    ],
-                },
-            )
-            workflow = merge_observation(seed, task_id=task.id, steps=steps)
-            self._pending_workflow_traces.pop(signature, None)
-            await self._workflows.save(workflow)
-            if self._events is not None:
-                await self._events.append_event(
-                    "WorkflowCandidateRecorded",
-                    {
-                        "workflow_id": workflow.id,
-                        "steps": len(workflow.steps),
-                        "successful_observations": workflow.provenance.get(
-                            "successful_observations", 2
-                        ),
-                        "source": "repeated_successful_task_traces",
-                    },
-                    task_id=task.id,
-                    session_id=getattr(task, "session_id", None),
-                )
-            return
-        except Exception as exc:
-            _logger.warning("workflow candidate proposal failed: %s", exc)
+        """Retain a successful deterministic call sequence as a workflow candidate."""
+        await propose_workflow(
+            task,
+            result,
+            transcript=transcript,
+            workflows=self._workflows,
+            events=self._events,
+            transcript_reader=self._transcript,
+            pending_traces=self._pending_workflow_traces,
+        )
 
 
 def _successful_ordinary_calls(transcript: list[Any]) -> list[Any]:
@@ -912,40 +753,3 @@ def _skill_learning_eligible(task: Any, transcript: list[Any], successful_calls:
             for call in successful_calls
         )
     return has_procedure and has_verification and len(successful_calls) >= 2
-
-
-def _trace_signature(steps: tuple[Any, ...]) -> str:
-    """Stable shape signature retaining operation and argument schemas."""
-    import hashlib
-    import json
-
-    shape = [
-        {
-            "capability": getattr(step, "capability_id", None),
-            "workflow": getattr(step, "workflow_id", None),
-            "arguments": _argument_shape(getattr(step, "arguments", {}) or {}),
-        }
-        for step in steps
-    ]
-    return hashlib.sha256(
-        json.dumps(shape, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
-
-
-def _argument_shape(value: Any, *, key: str = "") -> Any:
-    if isinstance(value, Mapping):
-        return {
-            str(name): (
-                str(item).casefold()
-                if str(name).casefold() in {"operation", "action", "method", "type"}
-                else _argument_shape(item, key=str(name))
-            )
-            for name, item in sorted(value.items(), key=lambda pair: str(pair[0]))
-        }
-    if isinstance(value, list):
-        return [_argument_shape(item, key=key) for item in value]
-    if isinstance(value, tuple):
-        return [_argument_shape(item, key=key) for item in value]
-    if value is None or isinstance(value, (bool, int, float)):
-        return type(value).__name__
-    return "string"

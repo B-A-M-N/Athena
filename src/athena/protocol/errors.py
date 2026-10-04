@@ -168,6 +168,13 @@ class ContextIntegrityError(TaskError):
     retryable = True
 
 
+class ContextAuthorityUnavailable(ContextIntegrityError):
+    """A configured authority-bearing context source could not be inspected."""
+
+    code = "context_authority_unavailable"
+    retryable = False
+
+
 class RequestCancelled(AthenaError):
     code = "request_cancelled"
 
@@ -254,6 +261,7 @@ __all__ = [
     "IllegalStateTransition",
     "CancellationUncertain",
     "ProviderError",
+    "ContextAuthorityUnavailable",
     "ContextIntegrityError",
     "ProviderAuthenticationError",
     "ProviderRateLimitError",

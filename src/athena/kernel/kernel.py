@@ -28,18 +28,26 @@ import logging
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping, cast
 
 from athena.concurrency import ReferenceCountedKeyedLocks
 from athena.context.compiler import CompiledContext, ContextCompiler
 from athena.models.registry import ProviderRegistry
 from athena.models.tokens import ModelTokenEstimator
+
+# Token/cost helpers are owned by `kernel.tokens`. These aliases keep the
+# historical `athena.kernel.kernel` import path working for integrations and
+# tests; the implementation lives in exactly one place.
+from athena.kernel.tokens import (  # noqa: F401 (compatibility re-export)
+    actual_model_cost as _actual_model_cost,
+    input_tokens_of as _input_tokens_of,
+    worst_case_cost as _worst_case_cost,
+)
 from athena.models.router import (
     ModelSelection,
 )
 from athena.protocol.capabilities import DispatchProvenance
 from athena.protocol.context import SubstantiveStrain
-from dataclasses import replace as dataclass_replace
 from athena.protocol.errors import (
     ProviderError,
     RequestCancelled,
@@ -48,7 +56,6 @@ from athena.protocol.ids import new_id
 from athena.protocol.messages import (
     CapabilityCallBlock,
     CapabilityResultBlock,
-    ContentBlock,
     Message,
     Provenance,
     SourceType,
@@ -63,7 +70,6 @@ from athena.protocol.models import (
 )
 from athena.protocol.policy import DEFAULT_PRINCIPAL_ID
 from athena.protocol.tasks import (
-    ModelPolicy,
     ResourceBudget,
     TaskResult,
     TaskSpec,
@@ -76,6 +82,27 @@ from athena.state.tasks import TaskStore
 from athena.tasks.budgets import BudgetStateUnavailable
 from athena.tasks.work_graph import TaskWorkGraph
 from athena.kernel.inference_broker import InferenceBroker
+from athena.kernel.capability_observations import record_capability_observations
+from athena.kernel.clarification_intercept import intercept_clarification
+from athena.kernel.interpreter_subturn import run_interpreter_subturn
+from athena.kernel.interpreter_dispatch import (
+    bind_dispatch_kwargs,
+    interpreter_call_block,
+)
+from athena.kernel.work_graph_completion import verify_work_graph_on_complete
+from athena.kernel.work_graph_template import (
+    COMPLEX_CODING,
+    WORK_CLASS_KEY,
+    build_default_work_graph,
+    evidence_resolver_for,
+)
+from athena.kernel.work_graph_observation import record_work_graph_observation
+from athena.kernel.work_graph_activation import (
+    activate_next_work_graph_node,
+    activate_work_graph_node,
+    record_work_graph_execution_progress,
+)
+from athena.kernel.inference_ports import InferencePorts
 from athena.kernel.messages import assistant_message as _assistant_message
 from athena.kernel.run_finalizer import RunFinalizer
 from athena.kernel.continuations_coordinator import (
@@ -83,6 +110,13 @@ from athena.kernel.continuations_coordinator import (
 )
 from athena.kernel.recovery_dispatch import RecoveryDispatchMechanism
 from athena.kernel.steering_support import SteeringSupport
+from athena.kernel.run_state import (
+    DiscoveryRunState,
+    InferenceRunState,
+    RecoveryRunState,
+    RunAccountingState,
+    WorkProgressState,
+)
 from athena.kernel.context_support import ContextSupport
 from athena.kernel.pack_hook_support import PackHookSupport
 from athena.kernel.retry_recovery import GeneratedRetryMechanism
@@ -106,10 +140,6 @@ __all__ = ["AgentKernel"]
 
 _logger = logging.getLogger("athena.kernel")
 
-# Hard process-wide safety ceiling; task/role policy may narrow this further.
-_FALLBACK_ATTEMPTS = 8
-
-
 def _bookkeeping_failure(what: str, task: TaskSpec | str | None, exc: BaseException) -> None:
     """Log a critical-bookkeeping failure visibly (P1-11).
 
@@ -129,128 +159,17 @@ def _bookkeeping_failure(what: str, task: TaskSpec | str | None, exc: BaseExcept
     )
 
 
-class _ResultTextBlock(CapabilityResultBlock):
-    """Text-capable view of a capability-result block.
-
-    The foundation ``Message.text()`` (``athena.protocol.messages``) reads
-    ``block.text`` on blocks typed as ``CapabilityResultBlock``, but that type
-    exposes ``output``, not ``text``. This subclass bridges the gap so stored
-    capability results can be compiled back into context (flagged in report).
-    """
-
-    @property
-    def text(self) -> str:
-        return self.output or self.error or ""
-
-
-class _CallTextBlock(CapabilityCallBlock):
-    """Text-capable view of a capability-call block (see ``_ResultTextBlock``)."""
-
-    @property
-    def text(self) -> str:
-        return f"[capability:{self.capability_id}]"
-
-
-def _textable_messages(messages) -> list[Message]:
-    """Return messages whose capability blocks expose ``.text``, transaction-safe.
-
-    Kept entirely within the kernel so the reasoning loop is not coupled to the
-    foundation ``Message.text`` implementation (flagged in report).
-    """
-    out: list[Message] = []
-    for msg in messages:
-        blocks: list[ContentBlock] = []
-        changed = False
-        for b in msg.blocks:
-            if isinstance(b, CapabilityResultBlock) and not isinstance(b, _ResultTextBlock):
-                blocks.append(
-                    _ResultTextBlock(
-                        call_id=b.call_id,
-                        capability_id=b.capability_id,
-                        ok=b.ok,
-                        output=b.output,
-                        error=b.error,
-                        metadata=b.metadata,
-                        ref_uri=b.ref_uri,
-                    )
-                )
-                changed = True
-            elif isinstance(b, CapabilityCallBlock) and not isinstance(b, _CallTextBlock):
-                blocks.append(
-                    _CallTextBlock(
-                        call_id=b.call_id,
-                        capability_id=b.capability_id,
-                        arguments=dict(b.arguments or {}),
-                        candidate=b.candidate,
-                    )
-                )
-                changed = True
-            else:
-                blocks.append(b)
-        if changed:
-            out.append(
-                Message(
-                    id=msg.id,
-                    role=msg.role,
-                    blocks=tuple(blocks),
-                    created_at=msg.created_at,
-                    provenance=msg.provenance,
-                    metadata=dict(msg.metadata or {}),
-                )
-            )
-        else:
-            out.append(msg)
-    return out
-
-
 @dataclass
 class RunState:
-    """Per-``run_task`` accounting + cancellation token (rolled into one)."""
+    """Per-``run_task`` state decomposed by data responsibility (audit item 21)."""
 
     task: TaskSpec
-    start: datetime = field(default_factory=utcnow)
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
-    iterations: int = 0
-    model_calls: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
-    cost: Decimal = field(default_factory=Decimal)
-    cost_known: bool = True
-    request_id: str | None = None
-    provider: str | None = None
-    inference_attempt_id: str | None = None
-    budget_wall_time_remaining_s: float | None = None
-    budget_wall_time_checkpoint_s: float = 0.0
-    tool_correction_counts: dict[str, int] = field(default_factory=dict)
-    # Consecutive failed results per capability, feeding the interpreter's
-    # REPEATED_FAILURE trigger (P1-13). Distinct from tool_correction_counts:
-    # that one counts input-shape corrections the repair loop handles; this
-    # counts every failed result after the normal path has run.
-    interpreter_failure_counts: dict[str, int] = field(default_factory=dict)
-    capability_failure_counts: dict[str, int] = field(default_factory=dict)
-    work_evidence: list[WorkEvidence] = field(default_factory=list)
-    # Fusion supplies evidence; this state records the kernel-owned recovery
-    # boundary.  It is deliberately bounded and does not construct proposals.
-    speculative_failure_records: list[dict[str, Any]] = field(default_factory=list)
-    speculative_recovery_attempts: int = 0
-    speculative_recovery_rejections: int = 0
-    speculative_recovery_pending: bool = False
-    speculative_recovery_limit: int = 1
-    generated_recovery_records: list[dict[str, Any]] = field(default_factory=list)
-    generated_recovery_attempts: int = 0
-    generated_recovery_pending: bool = False
-    generated_recovery_limit: int = 1
-    generated_recovery_original: dict[str, Any] | None = None
-    generated_recovery_retried: bool = False
-    generated_recovery_retry_status: str = "not_started"
-    generated_recovery_retry_error: str | None = None
-    generated_recovery_repair_fingerprints: list[str] = field(default_factory=list)
-    capability_needs: list[dict[str, Any]] = field(default_factory=list)
-    discovery_gaps: list[dict[str, Any]] = field(default_factory=list)
-    work_graph: TaskWorkGraph | None = None
-    substantive_strain: SubstantiveStrain = field(default_factory=SubstantiveStrain)
-    model_escalation: dict[str, Any] | None = None
-    model_escalation_outcome_emitted: bool = False
+    accounting: RunAccountingState = field(default_factory=RunAccountingState)
+    inference: InferenceRunState = field(default_factory=InferenceRunState)
+    recovery: RecoveryRunState = field(default_factory=RecoveryRunState)
+    discovery: DiscoveryRunState = field(default_factory=DiscoveryRunState)
+    work: WorkProgressState = field(default_factory=WorkProgressState)
 
     def __post_init__(self) -> None:
         raw_limit = (self.task.metadata or {}).get("speculation_recovery_attempts", 1)
@@ -258,81 +177,285 @@ class RunState:
             limit = int(raw_limit)
         except (TypeError, ValueError):
             limit = 1
-        # A task may narrow the bound, but no request can turn this into an
-        # unbounded autonomous loop.
-        self.speculative_recovery_limit = max(0, min(limit, 2))
+        self.recovery.speculative_recovery_limit = max(0, min(limit, 2))
         raw_generated_limit = (self.task.metadata or {}).get("generated_recovery_attempts", 1)
         try:
             generated_limit = int(raw_generated_limit)
         except (TypeError, ValueError):
             generated_limit = 1
-        self.generated_recovery_limit = max(0, min(generated_limit, 2))
+        self.recovery.generated_recovery_limit = max(0, min(generated_limit, 2))
+
+    @property
+    def start(self) -> datetime:
+        return self.accounting.start
+
+    @property
+    def iterations(self) -> int:
+        return self.accounting.iterations
+
+    @iterations.setter
+    def iterations(self, value: int) -> None:
+        self.accounting.iterations = value
+
+    @property
+    def model_calls(self) -> int:
+        return self.accounting.model_calls
+
+    @model_calls.setter
+    def model_calls(self, value: int) -> None:
+        self.accounting.model_calls = value
+
+    @property
+    def input_tokens(self) -> int:
+        return self.accounting.input_tokens
+
+    @input_tokens.setter
+    def input_tokens(self, value: int) -> None:
+        self.accounting.input_tokens = value
+
+    @property
+    def output_tokens(self) -> int:
+        return self.accounting.output_tokens
+
+    @output_tokens.setter
+    def output_tokens(self, value: int) -> None:
+        self.accounting.output_tokens = value
+
+    @property
+    def cost(self) -> Decimal:
+        return self.accounting.cost
+
+    @cost.setter
+    def cost(self, value: Decimal) -> None:
+        self.accounting.cost = value
+
+    @property
+    def cost_known(self) -> bool:
+        return self.accounting.cost_known
+
+    @cost_known.setter
+    def cost_known(self, value: bool) -> None:
+        self.accounting.cost_known = value
+
+    @property
+    def request_id(self) -> str | None:
+        return self.inference.request_id
+
+    @request_id.setter
+    def request_id(self, value: str | None) -> None:
+        self.inference.request_id = value
+
+    @property
+    def provider(self) -> str | None:
+        return self.inference.provider
+
+    @provider.setter
+    def provider(self, value: str | None) -> None:
+        self.inference.provider = value
+
+    @property
+    def inference_attempt_id(self) -> str | None:
+        return self.inference.inference_attempt_id
+
+    @inference_attempt_id.setter
+    def inference_attempt_id(self, value: str | None) -> None:
+        self.inference.inference_attempt_id = value
+
+    @property
+    def budget_wall_time_remaining_s(self) -> float | None:
+        return self.accounting.budget_wall_time_remaining_s
+
+    @budget_wall_time_remaining_s.setter
+    def budget_wall_time_remaining_s(self, value: float | None) -> None:
+        self.accounting.budget_wall_time_remaining_s = value
+
+    @property
+    def budget_wall_time_checkpoint_s(self) -> float:
+        return self.accounting.budget_wall_time_checkpoint_s
+
+    @budget_wall_time_checkpoint_s.setter
+    def budget_wall_time_checkpoint_s(self, value: float) -> None:
+        self.accounting.budget_wall_time_checkpoint_s = value
+
+    @property
+    def tool_correction_counts(self) -> dict[str, int]:
+        return self.inference.tool_correction_counts
+
+    @property
+    def substantive_strain(self) -> SubstantiveStrain:
+        return self.inference.substantive_strain
+
+    @substantive_strain.setter
+    def substantive_strain(self, value: SubstantiveStrain) -> None:
+        self.inference.substantive_strain = value
+
+    @property
+    def model_escalation(self) -> dict[str, Any] | None:
+        return self.inference.model_escalation
+
+    @model_escalation.setter
+    def model_escalation(self, value: dict[str, Any] | None) -> None:
+        self.inference.model_escalation = value
+
+    @property
+    def model_escalation_outcome_emitted(self) -> bool:
+        return self.inference.model_escalation_outcome_emitted
+
+    @model_escalation_outcome_emitted.setter
+    def model_escalation_outcome_emitted(self, value: bool) -> None:
+        self.inference.model_escalation_outcome_emitted = value
+
+    @property
+    def speculative_failure_records(self) -> list[dict[str, Any]]:
+        return self.recovery.speculative_failure_records
+
+    @speculative_failure_records.setter
+    def speculative_failure_records(self, value: list[dict[str, Any]]) -> None:
+        self.recovery.speculative_failure_records = value
+
+    @property
+    def speculative_recovery_attempts(self) -> int:
+        return self.recovery.speculative_recovery_attempts
+
+    @speculative_recovery_attempts.setter
+    def speculative_recovery_attempts(self, value: int) -> None:
+        self.recovery.speculative_recovery_attempts = value
+
+    @property
+    def speculative_recovery_rejections(self) -> int:
+        return self.recovery.speculative_recovery_rejections
+
+    @speculative_recovery_rejections.setter
+    def speculative_recovery_rejections(self, value: int) -> None:
+        self.recovery.speculative_recovery_rejections = value
+
+    @property
+    def speculative_recovery_pending(self) -> bool:
+        return self.recovery.speculative_recovery_pending
+
+    @speculative_recovery_pending.setter
+    def speculative_recovery_pending(self, value: bool) -> None:
+        self.recovery.speculative_recovery_pending = value
+
+    @property
+    def speculative_recovery_limit(self) -> int:
+        return self.recovery.speculative_recovery_limit
+
+    @property
+    def generated_recovery_records(self) -> list[dict[str, Any]]:
+        return self.recovery.generated_recovery_records
+
+    @generated_recovery_records.setter
+    def generated_recovery_records(self, value: list[dict[str, Any]]) -> None:
+        self.recovery.generated_recovery_records = value
+
+    @property
+    def generated_recovery_attempts(self) -> int:
+        return self.recovery.generated_recovery_attempts
+
+    @generated_recovery_attempts.setter
+    def generated_recovery_attempts(self, value: int) -> None:
+        self.recovery.generated_recovery_attempts = value
+
+    @property
+    def generated_recovery_pending(self) -> bool:
+        return self.recovery.generated_recovery_pending
+
+    @generated_recovery_pending.setter
+    def generated_recovery_pending(self, value: bool) -> None:
+        self.recovery.generated_recovery_pending = value
+
+    @property
+    def generated_recovery_limit(self) -> int:
+        return self.recovery.generated_recovery_limit
+
+    @generated_recovery_limit.setter
+    def generated_recovery_limit(self, value: int) -> None:
+        self.recovery.generated_recovery_limit = value
+
+    @property
+    def generated_recovery_original(self) -> dict[str, Any] | None:
+        return self.recovery.generated_recovery_original
+
+    @generated_recovery_original.setter
+    def generated_recovery_original(self, value: dict[str, Any] | None) -> None:
+        self.recovery.generated_recovery_original = value
+
+    @property
+    def generated_recovery_retried(self) -> bool:
+        return self.recovery.generated_recovery_retried
+
+    @generated_recovery_retried.setter
+    def generated_recovery_retried(self, value: bool) -> None:
+        self.recovery.generated_recovery_retried = value
+
+    @property
+    def generated_recovery_retry_status(self) -> str:
+        return self.recovery.generated_recovery_retry_status
+
+    @generated_recovery_retry_status.setter
+    def generated_recovery_retry_status(self, value: str) -> None:
+        self.recovery.generated_recovery_retry_status = value
+
+    @property
+    def generated_recovery_retry_error(self) -> str | None:
+        return self.recovery.generated_recovery_retry_error
+
+    @generated_recovery_retry_error.setter
+    def generated_recovery_retry_error(self, value: str | None) -> None:
+        self.recovery.generated_recovery_retry_error = value
+
+    @property
+    def generated_recovery_repair_fingerprints(self) -> list[str]:
+        return self.recovery.generated_recovery_repair_fingerprints
+
+    @generated_recovery_repair_fingerprints.setter
+    def generated_recovery_repair_fingerprints(self, value: list[str]) -> None:
+        self.recovery.generated_recovery_repair_fingerprints = value
+
+    @property
+    def capability_needs(self) -> list[dict[str, Any]]:
+        return self.discovery.capability_needs
+
+    @capability_needs.setter
+    def capability_needs(self, value: list[dict[str, Any]]) -> None:
+        self.discovery.capability_needs = value
+
+    @property
+    def discovery_gaps(self) -> list[dict[str, Any]]:
+        return self.discovery.discovery_gaps
+
+    @discovery_gaps.setter
+    def discovery_gaps(self, value: list[dict[str, Any]]) -> None:
+        self.discovery.discovery_gaps = value
+
+    @property
+    def interpreter_failure_counts(self) -> dict[str, int]:
+        return self.discovery.interpreter_failure_counts
+
+    @property
+    def capability_failure_counts(self) -> dict[str, int]:
+        return self.discovery.capability_failure_counts
+
+    @property
+    def work_graph(self) -> TaskWorkGraph | None:
+        return self.work.work_graph
+
+    @work_graph.setter
+    def work_graph(self, value: TaskWorkGraph | None) -> None:
+        self.work.work_graph = value
+
+    @property
+    def work_evidence(self) -> list[WorkEvidence]:
+        return self.work.work_evidence
+
+    @work_evidence.setter
+    def work_evidence(self, value: list[WorkEvidence]) -> None:
+        self.work.work_evidence = value
 
     @property
     def elapsed_ms(self) -> int:
-        return int((utcnow() - self.start).total_seconds() * 1000)
-
-
-# Tool-input corrections tolerated before the quality floor escalates one
-# tier (P1-16): repeated malformed tool calls are a model-capability signal,
-# not a prompt problem.
-_QUALITY_ESCALATION_THRESHOLD = 2
-
-# Escalation is one tier per threshold crossing, capped at FRONTIER (the
-# ladder's top). "escalated" floors never retreat within the run: a run that
-# needed a stronger model keeps it.
-_ESCALATION_STEP = 1
-
-
-def _escalated_quality_floor(policy: ModelPolicy, state: RunState | None) -> ModelPolicy:
-    """Raise the policy's quality floor when the run shows correction strain.
-
-    Escalation only ever NARROWS the candidate set one declared tier at a
-    time, and only when at least one registered model could be affected —
-    with no tier declarations anywhere, this is a no-op and routing is
-    unchanged. The task policy object is never mutated (frozen dataclass).
-    """
-    from dataclasses import replace as _dc_replace
-
-    from athena.protocol.models import ModelQualityTier
-
-    base = getattr(policy, "min_quality_tier", None)
-    total_corrections = 0
-    substantive_score = 0
-    if state is not None:
-        counts = getattr(state, "tool_correction_counts", None)
-        if isinstance(counts, dict):
-            total_corrections = sum(int(v) for v in counts.values())
-        strain = getattr(state, "substantive_strain", None)
-        if isinstance(strain, SubstantiveStrain):
-            substantive_score = strain.score
-    if (
-        total_corrections < _QUALITY_ESCALATION_THRESHOLD
-        and substantive_score < _QUALITY_ESCALATION_THRESHOLD
-    ):
-        return policy
-    steps = min(
-        max(
-            total_corrections // _QUALITY_ESCALATION_THRESHOLD,
-            substantive_score // _QUALITY_ESCALATION_THRESHOLD,
-        ),
-        2,
-    )
-    try:
-        current = (
-            ModelQualityTier(str(base))
-            if base
-            else ModelQualityTier.ECONOMY  # undeclared base: escalate from the bottom
-        )
-    except ValueError:
-        current = ModelQualityTier.ECONOMY
-    rank = min(current.rank + steps * _ESCALATION_STEP, ModelQualityTier.FRONTIER.rank)
-    if rank <= current.rank:
-        return policy  # base already at (or above) the escalation ceiling
-    for tier in ModelQualityTier:
-        if tier.rank == rank:
-            return _dc_replace(policy, min_quality_tier=tier.value)
-    return policy
+        return self.accounting.elapsed_ms
 
 
 # --------------------------------------------------------------------------- #
@@ -580,7 +703,6 @@ class AgentKernel:
             emit=self._emit,
             recovery_hint=_recovery_hint,
             generated_recovery_hint=_generated_recovery_hint,
-            textable_messages=_textable_messages,
         )
         self._pack_hook_support = PackHookSupport(
             workflow_runner=self._workflow_runner,
@@ -596,6 +718,45 @@ class AgentKernel:
         # remain the correctness boundary across restarts.
         self._response_append_cache: set[str] = set()
         self._prefix_trackers: dict[tuple[str, str, str], Any] = {}
+
+    def inference_ports(self) -> InferencePorts:
+        """Compose the inference capability bundle for this kernel.
+
+        Composed on each read from the kernel's *current* collaborators
+        rather than snapshotted at construction: the kernel late-binds its
+        budget tracker and operator/test seams replace individual ports, and
+        a frozen bundle would silently keep serving the superseded
+        authority.  Collaborators are read leniently so a partial kernel
+        double degrades to "no such port" rather than failing construction."""
+        return InferencePorts(
+            router=cast("ModelRouter", getattr(self, "_router", None)),
+            registry=getattr(self, "_registry", None),
+            budgets=getattr(self, "_budgets", None),
+            responses=getattr(self, "_model_response_store", None),
+            provider_usage=getattr(self, "_provider_usage_store", None),
+            events=getattr(self, "_events", None),
+            token_sink=getattr(self, "_token_sink", None),
+            model_sink=getattr(self, "_model_sink", None),
+            fault_hook=getattr(self, "_inference_fault_point", None),
+            cache_namespace_resolver=getattr(self, "_trusted_cache_namespace", None),
+            prefix_trackers=getattr(self, "_prefix_trackers", None),
+            utility_model_semaphore=getattr(self, "_utility_model_semaphore", None),
+            compiler_owner=self,
+            prefix_observer=getattr(self, "_observe_prefix", None),
+        )
+
+    def _inference_fault_point(self, name: str) -> Any:
+        """Named fault-injection boundary for the inference attempt path.
+
+        Adversarial tests install ``_inference_fault_injector`` to fail at
+        exactly one provider/accounting boundary.  The broker observes it
+        through the port bundle so an injection point cannot drift away from
+        the attempt path it is supposed to interrupt.
+        """
+        hook = getattr(self, "_inference_fault_injector", None)
+        if hook is None:
+            return None
+        return hook(name)
 
     def set_budget_tracker(self, budgets) -> None:
         # Late-bind the budget authority (construction-order tolerant, §19).
@@ -694,54 +855,17 @@ class AgentKernel:
         await self._restore_work_graph(task, state)
 
     async def _restore_work_graph(self, task: TaskSpec, state: RunState) -> None:
-        work_class = str((task.metadata or {}).get("_athena_work_class") or "")
-        if work_class != "complex_coding":
+        """Hydrate or seed the durable work graph for this task."""
+        if str((task.metadata or {}).get(WORK_CLASS_KEY) or "") != COMPLEX_CODING:
             state.work_graph = None
             return
         raw = (task.metadata or {}).get("_task_work_graph")
-        checkpoint_manager = getattr(self, "_checkpoint_manager", None)
-        evidence_resolver = None
-        if checkpoint_manager is not None:
-            from athena.causal.checkpoint import CheckpointEvidenceResolution
-
-            evidence_resolver = CheckpointEvidenceResolution(checkpoint_manager)
+        resolver = evidence_resolver_for(getattr(self, "_checkpoint_manager", None))
         if isinstance(raw, Mapping):
-            graph = TaskWorkGraph.from_record(dict(raw), evidence_resolver=evidence_resolver)
+            graph = TaskWorkGraph.from_record(dict(raw), evidence_resolver=resolver)
         else:
-            graph = TaskWorkGraph(task.id, evidence_resolver=evidence_resolver)
-            graph.initialize(
-                objective=task.objective,
-                acceptance_criteria=tuple(
-                    criterion.id for criterion in task.acceptance_criteria if criterion.required
-                ),
-            )
-            graph.add_milestone(
-                "architecture",
-                title="discover architecture, dependencies, and affected subsystems",
-                acceptance_criteria=("affected subsystems and dependency edges are identified",),
-            )
-            graph.add_milestone(
-                "baseline",
-                title="establish current behavior and misleading-failure baseline",
-                dependencies=("architecture",),
-                acceptance_criteria=("baseline behavior and uncertainty are recorded",),
-            )
-            graph.add_milestone(
-                "implementation",
-                title="implement the materially changed hypothesis",
-                dependencies=("baseline",),
-                acceptance_criteria=("all required implementation milestones are proven",),
-            )
-            graph.add_milestone(
-                "verification",
-                title="verify objective obligations and checkpoint the candidate",
-                dependencies=("implementation",),
-                acceptance_criteria=("independent objective proof is available",),
-            )
-            await self._task_store.update_metadata(
-                task.id,
-                {"_task_work_graph": graph.to_record()},
-            )
+            graph = build_default_work_graph(task, evidence_resolver=resolver)
+            await self._task_store.update_metadata(task.id, {"_task_work_graph": graph.to_record()})
         state.work_graph = graph
         await self._emit(
             "WorkGraphUpdated",
@@ -945,7 +1069,7 @@ class AgentKernel:
         exclude: frozenset[str | tuple[str, str]] = frozenset(),
         relax_context: bool = False,
     ) -> ModelSelection:
-        return await InferenceBroker(self)._select_model(
+        return await InferenceBroker(self.inference_ports())._select_model(
             task, compiled, state=state, exclude=exclude, relax_context=relax_context
         )
 
@@ -958,53 +1082,19 @@ class AgentKernel:
         *,
         inference_kind: str | None = None,
     ) -> ModelResponse:
-        return await InferenceBroker(self)._invoke(
+        return await InferenceBroker(self.inference_ports())._invoke(
             task, state, selection, compiled, inference_kind=inference_kind
         )
 
-    async def interpreter_subturn(
-        self,
-        *,
-        context: "InterpreterContext",
-        system_prompt: str,
-        user_prompt: str,
-    ):
+    async def interpreter_subturn(self, *, context, system_prompt, user_prompt):
         """Broker ONE interpreter subturn through the single inference path.
 
-        The InterpreterExtension calls this; the kernel remains the only
-        component that selects a model, opens a provider request, or meters
-        usage. The subturn:
-
-        * reuses the SAME RunState (model_calls / tokens / cost / cancel),
-        * routes through the SAME ModelRouter with role "interpreter",
-        * emits exactly ONE ModelRequestStarted/Completed pair (P1-8) via
-          ``_invoke``'s single lifecycle path, tagged role="interpreter" and
-          inference_kind="interpreter" so `athena inspect` shows it as its
-          own row without double-counting inference boundaries,
-        * compiles AUXILIARY context (P1-14): system instruction + task
-          objective + the bounded observation. No skills, memory, research,
-          project blocks, transcript, or capability tool schema — an
-          interpreter subturn interprets the given observation; it does not
-          mine the context corpus or act through a tool surface,
-        * does NOT append to the durable assistant history — an interpreter
-          subturn is a side read, not a conversational turn (its proposal,
-          if any, is dispatched and its results land in the transcript the
-          normal way).
+        Reuses the same RunState and router, compiles auxiliary context only,
+        and emits exactly one request/response pair. It does not append to the
+        durable assistant history: it is a side read, not a turn.
         """
-        from dataclasses import replace as _dc_replace
-
-        if context.cancel_requested():
-            raise RequestCancelled("interpreter subturn cancelled")
-        task = context.run_state.task
-        state = context.run_state
-        role_policy = _dc_replace(task.model_policy, role="interpreter")
-        subturn_task = _dc_replace(task, model_policy=role_policy)
-        compiled = await self._compiler.compile_auxiliary(
-            subturn_task, system=system_prompt, observation=user_prompt
-        )
-        selection = await self._select_model(subturn_task, compiled)
-        return await self._invoke(
-            subturn_task, state, selection, compiled, inference_kind="interpreter"
+        return await run_interpreter_subturn(
+            self, context=context, system_prompt=system_prompt, user_prompt=user_prompt
         )
 
     async def judge_subturn(
@@ -1035,26 +1125,18 @@ class AgentKernel:
         selection = await self._select_model(judge_task, compiled)
         return await self._invoke(judge_task, state, selection, compiled)
 
-    async def dispatch_interpreter_proposal(
-        self,
-        proposal: "InterpreterProposal",
-        context: "InterpreterContext",
-    ) -> "DispatchResult | None":
+    async def dispatch_interpreter_proposal(self, proposal, context):
         """Route an interpreter proposal through the CANONICAL dispatch path.
 
         A proposal carries no authority: it becomes a CapabilityCallBlock and
-        rides the same dispatch shim the primary loop uses — repair →
-        policy → approval → execution → durable evidence. No special-cased
-        interpreter execution lane exists.
+        rides the same dispatch shim the primary loop uses -- repair, policy,
+        approval, execution, durable evidence. No special-cased interpreter
+        execution lane exists.
         """
         if self._dispatch_factory is None:
             return None
         task = context.run_state.task
-        call = CapabilityCallBlock(
-            call_id=new_id("call"),
-            capability_id=proposal.capability_id,
-            arguments=dict(proposal.arguments or {}),
-        )
+        call = interpreter_call_block(proposal)
         shim = self._dispatch_factory(task)
         await self._emit(
             "InterpreterProposalDispatched",
@@ -1066,24 +1148,11 @@ class AgentKernel:
             },
             task,
         )
-        # Bind the producing subturn's identity for repair receipts, exactly
-        # as the primary dispatch path does (kernel._dispatch). RunState.provider
-        # is set by _invoke for the most recent inference — which, at this
-        # point, is the interpreter subturn that produced the proposal.
-        # Provenance is invocation state, not dispatcher state, so concurrent
-        # tasks cannot overwrite each other's repair identity (P0).
-        dispatch_kwargs: dict[str, float | None | DispatchProvenance] = {}
-        if "runtime_remaining_s" in inspect.signature(shim.dispatch).parameters:
-            dispatch_kwargs["runtime_remaining_s"] = self._remaining_runtime_seconds(
-                task, context.run_state
-            )
-        if "provenance" in inspect.signature(shim.dispatch).parameters:
-            dispatch_kwargs["provenance"] = DispatchProvenance(
-                provider_profile_id=context.run_state.provider,
-                model_id=None,
-                repair_mode=None,
-            )
-        return await shim.dispatch(task, [call], **dispatch_kwargs)
+        # Bind the producing subturn's identity for repair receipts. Provenance
+        # is invocation state, not dispatcher state, so concurrent tasks cannot
+        # overwrite each other's repair identity (P0).
+        kwargs = bind_dispatch_kwargs(self, shim, context, {})
+        return await shim.dispatch(task, [call], **kwargs)
 
     async def _offer_observation(self, task, state, observation) -> None:
         """Offer one observation to the interpreter extension and dispatch
@@ -1093,7 +1162,6 @@ class AgentKernel:
         canonical dispatch. Failures are logged, never fatal to the primary
         loop (the result that triggered the observation is already durable).
         """
-        from athena.interpreter.context import InterpreterContext
 
         context = InterpreterContext(
             task_id=task.id,
@@ -1152,7 +1220,7 @@ class AgentKernel:
         metadata: Mapping[str, Any] | None = None,
         budget_task_id: str | None = None,
     ) -> str | None:
-        return await InferenceBroker(self).utility_inference(
+        return await InferenceBroker(self.inference_ports()).utility_inference(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             role=role,
@@ -1209,17 +1277,26 @@ class AgentKernel:
         return await self._compiler.compile(task, system=system, recent_messages=[user_message])
 
     def _inference_metadata(self, selection: ModelSelection) -> dict[str, Any]:
-        return InferenceBroker(self)._inference_metadata(selection)
+        return InferenceBroker(self.inference_ports())._inference_metadata(selection)
 
     async def _attempt_metadata(
         self, task: TaskSpec, compiled: CompiledContext, selection: ModelSelection
     ) -> dict[str, Any]:
-        return await InferenceBroker(self)._attempt_metadata(task, compiled, selection)
+        return await InferenceBroker(self.inference_ports())._attempt_metadata(
+            task, compiled, selection
+        )
 
     async def _observe_prefix(
         self, task: TaskSpec, compiled: CompiledContext, selection: ModelSelection
     ) -> dict[str, Any]:
-        return await InferenceBroker(self)._observe_prefix(task, compiled, selection)
+        """The single kernel-owned prefix observation seam.
+
+        Delegates to the broker's *mechanism*, not back through the port
+        seam, so an installed observer cannot re-enter itself.
+        """
+        return await InferenceBroker(self.inference_ports()).observe_prefix(
+            task, compiled, selection
+        )
 
     def _trusted_cache_namespace(self, task: TaskSpec | None = None) -> str:
         """Return the service-owned cache partition, never caller metadata.
@@ -1239,7 +1316,7 @@ class AgentKernel:
         compiled: CompiledContext,
         selection: ModelSelection,
     ) -> dict[str, Any]:
-        return InferenceBroker(self)._replay_metadata(compiled, selection)
+        return InferenceBroker(self.inference_ports())._replay_metadata(compiled, selection)
 
     async def _consume(
         self,
@@ -1252,7 +1329,7 @@ class AgentKernel:
         request_fingerprint: str | None = None,
         attempt_id: str | None = None,
     ) -> ModelResponse:
-        return await InferenceBroker(self)._consume(
+        return await InferenceBroker(self.inference_ports())._consume(
             task,
             state,
             provider,
@@ -1263,7 +1340,7 @@ class AgentKernel:
         )
 
     async def _relay_delta(self, task: TaskSpec, delta: ModelDelta) -> None:
-        return await InferenceBroker(self)._relay_delta(task, delta)
+        return await InferenceBroker(self.inference_ports())._relay_delta(task, delta)
 
     async def _record_speculative_failure(
         self, task: TaskSpec, state: RunState, result: CapabilityResultBlock
@@ -1304,29 +1381,9 @@ class AgentKernel:
         return self._recovery_dispatch.validate_speculative_recovery(state, calls)
 
     async def _dispatch(self, task, state, response, calls):
-        # A model-issued clarification request is kernel-owned, not a capability
-        # execution: intercept it before the dispatcher so the task can park in
-        # WAITING_INPUT even when the turn compiled no other tools.
-        input_calls = [c for c in calls if c.capability_id == "request_input"]
-        if input_calls:
-            # Every model-issued tool call must receive exactly one result.
-            # When request_input co-occurs with other calls, the clarification
-            # wins the turn: the other calls are not executed and each gets a
-            # deterministic "suspended for operator clarification" result.
-            # This prevents silently dropping call IDs.
-            other_calls = [c for c in calls if c not in input_calls]
-            if other_calls:
-                suspended = [
-                    CapabilityResultBlock(
-                        call_id=c.call_id,
-                        capability_id=c.capability_id,
-                        ok=False,
-                        error="not executed: turn suspended for operator clarification",
-                    )
-                    for c in other_calls
-                ]
-                await self._append_results(task, suspended, calls=other_calls)
-            return await self._input_request_path(task, state, response, input_calls)
+        clarification = await intercept_clarification(self, task, state, response, calls)
+        if clarification is not None:
+            return clarification
         # Natural-language framing is never a semantic authorization boundary:
         # the kernel refuses a call because policy forbids it, the task
         # disabled tools, the capability is unavailable, the request is
@@ -1388,16 +1445,18 @@ class AgentKernel:
         # capability request is translated or dispatched. Provenance travels
         # with this dispatch invocation, never as shared dispatcher state, so
         # concurrent tasks cannot contaminate each other's records (P0).
-        dispatch_kwargs: dict[str, float | None | DispatchProvenance] = {}
-        if "runtime_remaining_s" in inspect.signature(shim.dispatch).parameters:
-            dispatch_kwargs["runtime_remaining_s"] = self._remaining_runtime_seconds(task, state)
-        if "provenance" in inspect.signature(shim.dispatch).parameters:
-            dispatch_kwargs["provenance"] = DispatchProvenance(
-                provider_profile_id=response.metadata.get("provider_profile_id", response.provider),
-                model_id=response.metadata.get("model_id", response.model),
+        outcome = await shim.dispatch(
+            task,
+            calls,
+            runtime_remaining_s=self._remaining_runtime_seconds(task, state),
+            provenance=DispatchProvenance(
+                provider_profile_id=response.metadata.get(
+                    "provider_profile_id", getattr(response, "provider", None)
+                ),
+                model_id=response.metadata.get("model_id", getattr(response, "model", None)),
                 repair_mode=response.metadata.get("tool_repair_mode"),
-            )
-        outcome = await shim.dispatch(task, calls, **dispatch_kwargs)
+            ),
+        )
 
         if outcome.suspended:
             return await self._approval_path(task, state, outcome)
@@ -1420,43 +1479,11 @@ class AgentKernel:
 
         await self._append_results(task, outcome.results, calls=calls)
         await self._record_capability_observations(task, state, outcome.results)
-        exhausted_recovery = False
-        for result in outcome.results:
-            if isinstance(result, CapabilityResultBlock) and result.capability_id == "fusion":
-                recorded = await self._record_speculative_failure(task, state, result)
-                exhausted_recovery = exhausted_recovery or (
-                    recorded
-                    and state.speculative_recovery_attempts >= state.speculative_recovery_limit
-                )
-            if isinstance(result, CapabilityResultBlock) and result.capability_id.startswith(
-                "synth_"
-            ):
-                original_call = next(
-                    (call for call in calls if call.call_id == result.call_id),
-                    None,
-                )
-                recorded = await self._record_generated_failure(task, state, result, original_call)
-                exhausted_recovery = exhausted_recovery or (
-                    recorded and state.generated_recovery_attempts >= state.generated_recovery_limit
-                )
-        if exhausted_recovery:
-            await self._emit(
-                "SpeculativeRecoveryStopped",
-                {
-                    "reason": "bounded recovery produced another failed candidate",
-                    "attempts": max(
-                        state.speculative_recovery_attempts,
-                        state.generated_recovery_attempts,
-                    ),
-                },
-                task,
-            )
-            return await self._finalize(
-                task,
-                state,
-                TaskStatus.FAILED,
-                "bounded recovery produced another failed candidate",
-            )
+        recovery_reason = await self._recovery_dispatch.record_dispatch_failures(
+            task, state, calls, outcome.results
+        )
+        if recovery_reason is not None:
+            return await self._finalize(task, state, TaskStatus.FAILED, recovery_reason)
         await self._observation_dispatch.offer_one(
             task=task,
             state=state,
@@ -1485,90 +1512,10 @@ class AgentKernel:
 
     async def _record_capability_observations(self, task, state, results) -> None:
         """Persist typed capability facts; only AgentKernel records the choice."""
-        gaps = {
-            str(item.get("required_capability") or ""): dict(item) for item in state.discovery_gaps
-        }
-        needs = {str(item.get("need_id") or ""): dict(item) for item in state.capability_needs}
-        for result in results:
-            if not isinstance(result, CapabilityResultBlock):
-                continue
-            metadata = dict(result.metadata or {})
-            for failure in metadata.get("preflight_failures") or ():
-                if not isinstance(failure, Mapping) or failure.get("code") != "unknown_capability":
-                    continue
-                capability_id = str(failure.get("capability_id") or result.capability_id)
-                if not capability_id:
-                    continue
-                gaps[capability_id] = {
-                    "gap_id": f"gap:{capability_id}",
-                    "required_capability": capability_id,
-                    "reason": "canonical dispatch established the capability is unavailable",
-                    "kind": "missing_affordance",
-                    "evidence": [
-                        f"call:{result.call_id}",
-                        "preflight:unknown_capability",
-                    ],
-                }
-            if result.ok:
-                state.capability_failure_counts.pop(result.capability_id, None)
-                old = state.substantive_strain
-                state.substantive_strain = dataclass_replace(
-                    old,
-                    successful_turns=old.successful_turns + 1,
-                )
-                await self._record_work_graph_observation(task, state, result)
-                await self._record_work_graph_execution_progress(task, state, result)
-                continue
-            failures = state.capability_failure_counts
-            failures[result.capability_id] = failures.get(result.capability_id, 0) + 1
-            if failures[result.capability_id] >= 2:
-                need_id = f"need:repeated_failure:{result.capability_id}"
-                needs[need_id] = {
-                    "need_id": need_id,
-                    "kind": "repeated_failure",
-                    "description": "selected capability repeatedly failed",
-                    "required_capability": result.capability_id,
-                    "evidence": [
-                        f"failure_count:{failures[result.capability_id]}",
-                        f"call:{result.call_id}",
-                    ],
-                }
-                old = state.substantive_strain
-                state.substantive_strain = dataclass_replace(
-                    old,
-                    repeated_failures=old.repeated_failures + 1,
-                )
-            await self._record_work_graph_observation(task, state, result)
-            await self._record_work_graph_execution_progress(task, state, result)
-        state.discovery_gaps = list(gaps.values())[-32:]
-        state.capability_needs = list(needs.values())[-32:]
-        await self._task_store.update_metadata(
-            task.id,
-            {
-                "_discovery_gaps": state.discovery_gaps,
-                "_capability_needs": state.capability_needs,
-            },
-        )
+        await record_capability_observations(self, task, state, results)
 
     async def _activate_next_work_graph_node(self, task, state) -> None:
-        graph = state.work_graph
-        if graph is None:
-            return
-        ready = graph.ready_nodes()
-        if not ready:
-            return
-        node = ready[0]
-        if node.activated:
-            return
-        await self._activate_work_graph_node(
-            task,
-            state,
-            node.node_id,
-            evidence=(
-                f"kernel-selected:{node.node_id}",
-                f"dependencies:{','.join(node.dependencies)}",
-            ),
-        )
+        await activate_next_work_graph_node(self, task, state)
 
     async def _activate_work_graph_node(
         self,
@@ -1578,256 +1525,18 @@ class AgentKernel:
         *,
         evidence: tuple[str, ...] = (),
     ) -> None:
-        """Record a kernel-selected milestone without claiming verification."""
-        graph = state.work_graph
-        if graph is None or node_id not in graph.nodes:
-            return
-        try:
-            graph.activate(node_id, evidence=tuple(f"service:{item}" for item in evidence))
-        except (KeyError, TypeError, ValueError) as exc:
-            _logger.warning("invalid work graph activation ignored: %s", exc)
-            return
-        await self._task_store.update_metadata(task.id, {"_task_work_graph": graph.to_record()})
-        await self._emit(
-            "WorkGraphUpdated",
-            {
-                "graph": graph.to_record(),
-                "digest": graph.digest(),
-                "node_id": node_id,
-                "status": graph.nodes[node_id].status,
-            },
-            task,
-        )
+        await activate_work_graph_node(self, task, state, node_id, evidence=evidence)
 
     async def _record_work_graph_execution_progress(self, task, state, result) -> None:
-        """Advance the active milestone from a governed successful result.
-
-        This is progress evidence, never objective completion. The kernel's
-        termination gate decides whether the active milestone may become
-        VERIFIED after required acceptance criteria pass.
-        """
-        graph = state.work_graph
-        if graph is None or not result.ok:
-            return
-        active = next(
-            (
-                node
-                for node in graph.nodes.values()
-                if node.kind == "milestone" and node.status == "IN_PROGRESS"
-            ),
-            None,
-        )
-        if active is None:
-            return
-        evidence = (f"service:capability_result:{result.call_id}:{result.capability_id}",)
-        try:
-            graph.update(active.node_id, status="IN_PROGRESS", evidence=evidence)
-        except (KeyError, TypeError, ValueError) as exc:
-            _logger.warning("work graph execution progress ignored: %s", exc)
-            return
-        await self._task_store.update_metadata(
-            task.id,
-            {"_task_work_graph": graph.to_record()},
-        )
-        await self._emit(
-            "WorkGraphUpdated",
-            {
-                "graph": graph.to_record(),
-                "digest": graph.digest(),
-                "node_id": active.node_id,
-                "status": "IN_PROGRESS",
-                "evidence": list(evidence),
-            },
-            task,
-        )
+        await record_work_graph_execution_progress(self, task, state, result)
 
     async def _record_work_graph_observation(self, task, state, result) -> None:
         """Apply explicitly supplied milestone evidence to the durable graph."""
-        graph = state.work_graph
-        metadata = dict(result.metadata or {})
-        observation = metadata.get("work_graph")
-        if graph is None or not isinstance(observation, Mapping):
-            return
-        node_id = str(observation.get("node_id") or "")
-        status = str(observation.get("status") or "")
-        if node_id not in graph.nodes or status not in {
-            "PENDING",
-            "IN_PROGRESS",
-            "VERIFIED",
-            "FAILED",
-            "BLOCKED",
-        }:
-            return
-        raw_evidence = observation.get("evidence")
-        if not isinstance(raw_evidence, (list, tuple)) or not all(
-            str(item).startswith("service:") for item in raw_evidence
-        ):
-            return
-        evidence = tuple(str(item) for item in raw_evidence)
-        if status == "VERIFIED" and not result.ok:
-            return
-        node = graph.nodes[node_id]
-        if status == "VERIFIED" and not node.activated:
-            return
-        checkpoint_id = None
-        checkpoint = None
-        if status == "VERIFIED":
-            if node.checkpoint_id:
-                checkpoint_id = node.checkpoint_id
-            elif (
-                getattr(self, "_checkpoint_manager", None) is not None
-                and getattr(task, "workspace", None) is not None
-            ):
-                try:
-                    checkpoint = await self._checkpoint_manager.capture(
-                        task_id=task.id,
-                        workspace_root=task.workspace.root,
-                        label=f"work-graph:{task.id}:{node_id}",
-                        metadata={
-                            "kind": "verified_work_milestone",
-                            "task_id": task.id,
-                            "node_id": node_id,
-                            "evidence": list(evidence),
-                        },
-                    )
-                except Exception as exc:
-                    _logger.warning(
-                        "could not checkpoint verified work milestone %s/%s: %s",
-                        task.id,
-                        node_id,
-                        exc,
-                    )
-                    return
-                checkpoint_id = (
-                    str(checkpoint.get("checkpoint_id") or checkpoint.get("id") or "").strip()
-                    or None
-                )
-                if checkpoint_id is None:
-                    _logger.warning("checkpoint manager returned no checkpoint id for %s", task.id)
-                    return
-        # Typed evidence references (audit item 8): "service:..." evidence
-        # strings are converted into resolved verification receipts so the
-        # graph can prove why a milestone became VERIFIED.
-        from athena.tasks.work_graph import EvidenceRef
-
-        # Resolver-backed graphs must cite the actual service-issued
-        # checkpoint manifest, not the diagnostic evidence label. The
-        # manifest id is the receipt identity; the workspace fingerprint is
-        # its immutable digest and the checkpoint timestamp is its revision.
-        if checkpoint_id:
-            evidence_refs: tuple[EvidenceRef, ...] = (
-                EvidenceRef(
-                    source_kind="verification_receipt",
-                    source_id=str(checkpoint_id),
-                    task_id=task.id,
-                    digest=str(
-                        (checkpoint or {}).get("manifest_digest")
-                        or (checkpoint or {}).get("workspace_fingerprint")
-                        or ""
-                    )
-                    or None,
-                    revision=str((checkpoint or {}).get("timestamp") or "") or None,
-                    verification_status="VERIFIED",
-                ),
-            )
-        else:
-            evidence_refs = tuple(
-                EvidenceRef(
-                    source_kind="verification_receipt",
-                    source_id=str(item),
-                    task_id=task.id,
-                    verification_status="VERIFIED",
-                )
-                for item in evidence
-            )
-        try:
-            graph.update(
-                node_id,
-                status=status,
-                evidence=evidence,
-                diagnosis=(str(observation["diagnosis"]) if observation.get("diagnosis") else None),
-                checkpoint_id=checkpoint_id,
-                evidence_refs=evidence_refs if status == "VERIFIED" else (),
-            )
-        except (KeyError, TypeError, ValueError) as exc:
-            _logger.warning("invalid work graph observation ignored: %s", exc)
-            return
-        await self._task_store.update_metadata(
-            task.id,
-            {"_task_work_graph": graph.to_record()},
-        )
-        await self._emit(
-            "WorkGraphUpdated",
-            {
-                "graph": graph.to_record(),
-                "digest": graph.digest(),
-                "node_id": node_id,
-                "status": status,
-            },
-            task,
-        )
+        await record_work_graph_observation(self, task, state, result)
 
     async def _verify_work_graph_on_complete(self, task, state, status) -> None:
-        """Close the graph after canonical objective proof.
-
-        A long task's milestone labels are planning obligations, not separate
-        user-visible acceptance criteria. Once the kernel/reality boundary has
-        proved the whole objective, the graph can close the already-activated
-        chain and then advance the dependent ready chain using that same
-        objective-level proof. Each milestone still gets its own durable
-        checkpoint and evidence event; no capability result alone reaches here.
-        """
-        graph = state.work_graph
-        if graph is None or status is not TaskStatus.COMPLETE:
-            return
-        # Close the current active node first, then walk the dependency graph.
-        while True:
-            active = next(
-                (
-                    node
-                    for node in graph.nodes.values()
-                    if node.kind == "milestone" and node.status == "IN_PROGRESS"
-                ),
-                None,
-            )
-            if active is not None:
-                await self._record_work_graph_observation(
-                    task,
-                    state,
-                    CapabilityResultBlock(
-                        call_id=f"termination:work-graph:{active.node_id}",
-                        capability_id="termination",
-                        ok=True,
-                        metadata={
-                            "work_graph": {
-                                "node_id": active.node_id,
-                                "status": "VERIFIED",
-                                "evidence": ["service:termination:objective-complete"],
-                            }
-                        },
-                    ),
-                )
-                if graph.nodes[active.node_id].status == "IN_PROGRESS":
-                    _logger.warning(
-                        "work graph milestone %s remained in progress after completion proof; "
-                        "checkpoint or observation boundary rejected the transition",
-                        active.node_id,
-                    )
-                    return
-                continue
-            ready = graph.ready_nodes()
-            if not ready:
-                break
-            node = ready[0]
-            await self._activate_work_graph_node(
-                task,
-                state,
-                node.node_id,
-                evidence=(
-                    f"kernel-completion-chain:{node.node_id}",
-                    f"dependencies:{','.join(node.dependencies)}",
-                ),
-            )
+        """Close the graph after canonical objective proof."""
+        await verify_work_graph_on_complete(self, task, state, status)
 
     def _approval_path(self, task, state, outcome: DispatchResult):
         return ContinuationCoordinator(self)._approval_path(task, state, outcome)
@@ -1985,22 +1694,6 @@ class AgentKernel:
 # --------------------------------------------------------------------------- #
 # Module helpers
 # --------------------------------------------------------------------------- #
-def _input_tokens_of(
-    response: ModelResponse,
-    request: ModelRequest,
-    *,
-    estimator: ModelTokenEstimator | None = None,
-) -> int:
-    """Return reported input tokens or a conservative fallback ledger value."""
-    try:
-        usage = response.usage
-    except AttributeError:
-        usage = None
-    count = int(getattr(usage, "input_tokens", None) or 0)
-    if count > 0:
-        return count
-    estimate = _estimate_input_tokens(request, estimator=estimator)
-    return estimate if estimate is not None else _display_input_estimate(request)
 
 
 def _compiled_work_evidence(compiled: CompiledContext, task_id: str) -> list[WorkEvidence]:
@@ -2022,126 +1715,6 @@ def _compiled_work_evidence(compiled: CompiledContext, task_id: str) -> list[Wor
 # Compatibility for integrations that imported the old private helper.
 def _compiled_has_observed_work(compiled: CompiledContext, task_id: str) -> bool:
     return bool(_compiled_work_evidence(compiled, task_id))
-
-
-def _estimate_input_tokens(
-    request: ModelRequest,
-    *,
-    estimator: ModelTokenEstimator | None = None,
-) -> int | None:
-    """Return the hard-admission bound for the complete request envelope."""
-    return (estimator or ModelTokenEstimator()).upper_bound(request)
-
-
-def _display_input_estimate(request: ModelRequest) -> int:
-    """Cheap fallback for usage display when a profile declares no bound."""
-    text = (
-        (request.system or "")
-        + "\n"
-        + "\n".join(
-            (
-                message.conversation_text()
-                if callable(getattr(message, "conversation_text", None))
-                else message.text()
-            )
-            or ""
-            for message in request.messages
-        )
-    )
-    return max(1, (len(text) + 3) // 4)
-
-
-def _output_tokens_of(response: ModelResponse) -> int:
-    """Return real output-token count when reported; else a chars/4 estimate.
-
-    Never approximates token count by block count (§19).
-    """
-    try:
-        usage = response.usage
-    except AttributeError:
-        usage = None
-    count = int(getattr(usage, "output_tokens", None) or 0)
-    if count > 0:
-        return count
-    return sum(len(getattr(b, "text", None) or "") for b in response.blocks) // 4
-
-
-def _actual_model_cost(
-    info,
-    response: ModelResponse,
-    request: ModelRequest,
-    *,
-    estimator: ModelTokenEstimator | None = None,
-) -> Decimal | None:
-    """Prefer provider cost, then declared model pricing, else unknown."""
-    usage = getattr(response, "usage", None)
-    reported = getattr(usage, "cost_usd", None)
-    if reported is not None:
-        try:
-            return Decimal(str(reported))
-        except (TypeError, ValueError):
-            pass
-    pricing = getattr(info, "cost", None)
-    if pricing is None:
-        return None
-    # A zero-token response legitimately costs zero when pricing is known.
-    input_tokens = int(getattr(usage, "input_tokens", 0) or 0) or _estimate_input_tokens(
-        request, estimator=estimator
-    )
-    output_tokens = int(getattr(usage, "output_tokens", 0) or 0) or _output_tokens_of(response)
-    if input_tokens is None:
-        return None
-    cache_read = int(getattr(usage, "cache_read_tokens", 0) or 0)
-    cache_write = int(getattr(usage, "cache_write_tokens", 0) or 0)
-    uncached = getattr(usage, "uncached_input_tokens", None)
-    if uncached is None:
-        uncached = max(input_tokens - cache_read - cache_write, 0)
-    else:
-        uncached = max(int(uncached), 0)
-    if pricing.per_1m_input is None and uncached:
-        return None
-    if cache_read and pricing.per_1m_cache_read_input is None:
-        return None
-    if cache_write and pricing.per_1m_cache_write_input is None:
-        return None
-    if pricing.per_1m_output is None and output_tokens:
-        return None
-    return (
-        Decimal(str(pricing.per_1m_input or 0)) * uncached
-        + Decimal(str(pricing.per_1m_cache_read_input or 0)) * cache_read
-        + Decimal(str(pricing.per_1m_cache_write_input or 0)) * cache_write
-        + Decimal(str(pricing.per_1m_output or 0)) * output_tokens
-    ) / Decimal(1_000_000)
-
-
-def _worst_case_cost(
-    info,
-    request: ModelRequest,
-    *,
-    estimator: ModelTokenEstimator | None = None,
-) -> Decimal | None:
-    """Estimate the bounded maximum cost from the actual compiled request."""
-    input_tokens = _estimate_input_tokens(request, estimator=estimator)
-    output_tokens = request.max_tokens or getattr(info, "max_output_tokens", None) or 4096
-    pricing = getattr(info, "cost", None)
-    if pricing is None or input_tokens is None:
-        return None
-    if pricing.per_1m_input is None or pricing.per_1m_output is None:
-        return None
-    cache_mode = str((request.metadata or {}).get("cache_mode") or "none").strip().lower()
-    input_rates = [Decimal(str(pricing.per_1m_input))]
-    if cache_mode not in {"", "none", "off"}:
-        if pricing.per_1m_cache_read_input is None or pricing.per_1m_cache_write_input is None:
-            return None
-        input_rates.extend(
-            [
-                Decimal(str(pricing.per_1m_cache_read_input)),
-                Decimal(str(pricing.per_1m_cache_write_input)),
-            ]
-        )
-    input_rate = max(input_rates)
-    output_rate = Decimal(str(pricing.per_1m_output))
-    return (input_rate * input_tokens + output_rate * output_tokens) / Decimal(1_000_000)
 
 
 def _budget_exhausted(state: RunState, budget: ResourceBudget) -> bool:

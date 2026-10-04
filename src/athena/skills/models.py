@@ -3,14 +3,13 @@
 Skills are instruction bundles injected into context (NOT executable
 capabilities) per BUILDSPEC sections 65-68. A :class:`Skill` is the parsed,
 validated representation of a portable ``SKILL.md``; a :class:`SkillCandidate`
-is a self-improvement draft proposed from a task transcript (section 68).
+is a self-improvement draft proposed from a task transcript; that draft type lives in
+:mod:.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import hashlib
-import json
 from typing import Any, Mapping
 
 from athena.protocol.messages import Provenance, TrustClass
@@ -43,48 +42,6 @@ class Skill:
         if not self.description:
             return self.name
         return f"{self.name} · {self.description}"
-
-
-@dataclass(frozen=True)
-class SkillCandidate:
-    """A self-improvement draft (SPEC 26, BUILDSPEC 68).
-
-    Produced by the hot loop; must pass validation and an explicit promotion
-    step before it becomes an active skill. Never silently applied.
-    """
-
-    draft: Skill
-    source_task_id: str
-    target_skill: str | None
-    rationale: str = ""
-    evidence: tuple[str, ...] = ()
-    confidence: float = 0.0
-    promotion_hint: bool = True
-    target_skill_version: int | None = None
-
-    @property
-    def propose_name(self) -> str:
-        return self.draft.name
-
-    @property
-    def id(self) -> str:
-        """Stable review identifier for this candidate.
-
-        Candidate drafts are immutable values.  Deriving the identifier from
-        their source task, name, and content lets the durable lifecycle
-        upsert the same proposal after a retry or service restart without
-        introducing a second mutable identity authority.
-        """
-        payload = {
-            "source_task_id": self.source_task_id,
-            "name": self.draft.name,
-            "body": self.draft.body,
-            "version": self.draft.version,
-        }
-        digest = hashlib.sha256(
-            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()[:24]
-        return f"skill_candidate_{digest}"
 
 
 @dataclass(frozen=True)
@@ -127,4 +84,4 @@ class ValidationResult:
     warnings: tuple[str, ...] = ()
 
 
-__all__ = ["Skill", "SkillCandidate", "SkillSelectionRecord", "ValidationResult"]
+__all__ = ["Skill", "SkillSelectionRecord", "ValidationResult"]

@@ -14,3 +14,8 @@ This package owns project profiles and the service-facing project index boundary
 ## Verification
 
 - Run project index/profile tests plus `./scripts/architecture-lint --quiet`.
+- `markers.py` owns the filename vocabulary the profile is read from: which
+  suffixes count as source, which well-known files imply a package system, and
+  the conventional entry files. A wrong extension here silently changes what the
+  planner proposes as a verification command, so the tables stay conservative
+  and live in one place.

@@ -9,8 +9,10 @@ validation (``validator``), and the persistent lifecycle (``lifecycle``).
 
 from __future__ import annotations
 
-from athena.skills.candidates import SkillCandidate, candidates_from_task
-from athena.skills.lifecycle import SkillLifecycle, SkillStore
+from athena.skills.candidate_model import SkillCandidate
+from athena.skills.candidates import candidates_from_task
+from athena.skills.lifecycle import SkillLifecycle
+from athena.skills.store import SkillStore
 from athena.skills.loader import SkillLoader
 from athena.skills.models import Skill, ValidationResult
 from athena.skills.selector import SkillSelector

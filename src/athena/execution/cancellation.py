@@ -9,6 +9,7 @@ become another responsibility of the manager coordinator.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 import logging
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
@@ -161,8 +162,18 @@ class CancellationRegistry:
                     self.pending_session_persistence.pop(sid, None)
                 else:
                     if close is not None:
-                        session = getattr(runtime, "_sessions", {}).get(sid)
-                        process_before = getattr(session, "process", None)
+                        # Post-close liveness proof requires a real process handle;
+                        # process_identity alone is insufficient. Unproven-kill
+                        # detection is preserved only for runtimes that expose a
+                        # real session.process (legacy contract).
+                        identity_fn = getattr(runtime, "process_identity", None)
+                        process_before = None
+                        if callable(identity_fn):
+                            identity = identity_fn(str(sid))
+                            if identity is not None:
+                                process_before = SimpleNamespace(
+                                    pid=identity[0], poll=lambda: None
+                                )
                         if asyncio.iscoroutinefunction(close):
                             await close(sid)
                         else:

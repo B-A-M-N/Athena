@@ -9,8 +9,9 @@ native and hosted surfaces.
 ## Ownership
 
 - `ProjectionState` is the one event-to-view reducer.
-- `schema.py` owns the versioned Python bridge contract and structured failure
-  envelope.
+- `schema.py` owns the versioned Python bridge contract.
+- `failure_schema.py` owns the structured failure envelope a frame carries; it is a
+  DTO and confers no authority to retry or degrade.
 - `native_bridge.py` serializes projection facts; it does not execute,
   authorize, infer, or repair runtime state. Its payload helpers
   (`operation_payload.py`, `code_diff.py`) are serialization seams, not
@@ -41,7 +42,8 @@ native and hosted surfaces.
 | `operation_payload.py` | Active-operation payload serialization, including operation-owned output |
 | `code_diff.py` | Typed positional diff hunks and active-line derivation |
 | `execution_projection.py` | Execution/runtime/mutation/verification event reducer; subordinate to `ProjectionState`. |
-| `schema.py` | Versioned native frame and failure contract |
+| `schema.py` | Versioned native frame contract |
+| `failure_schema.py` | Structured projection-failure envelope DTOs |
 | `native_bridge.py` | Python serializer for the native projection DTO |
 | `semantics.py` | Shared visual action vocabulary and event classification |
 | `scene.py` | Normalized OI scene and runtime/workspace trees |

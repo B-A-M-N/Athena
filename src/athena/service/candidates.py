@@ -527,7 +527,7 @@ class CandidateService:
         if branch is None:
             return "(candidate unavailable)"
         try:
-            changes = await self._ports.shadow_engine()._diff_trees_async(branch)
+            changes = await self._ports.shadow_engine().diff(branch)
         except Exception:
             return "(candidate diff unavailable)"
         chunks: list[str] = []

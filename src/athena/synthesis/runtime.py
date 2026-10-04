@@ -24,6 +24,20 @@ from athena.protocol.capabilities import (
 from athena.protocol.ids import new_id
 from athena.execution.process_tree import ProcessKillOutcome, kill_tree_async
 from athena.protocol.tasks import CapabilityPolicy, ResourceBudget, WorkspaceSpec
+from athena.synthesis.host_bridge import host_frame_response
+from athena.synthesis.host_call_log import decode_host_output, record_host_call
+from athena.synthesis.runtime_framing import (
+    ERROR as _ERROR,
+    HOST as _HOST,
+    HOST_FRAME,
+    RESULT as _RESULT,
+    classify_frame,
+    decode_error_frame,
+)
+from athena.synthesis.runtime_start import start_generated_process
+from athena.synthesis.runtime_stderr import mark_stderr, read_stderr_since, stderr_text_since
+from athena.synthesis.runtime_termination import release_process_handle, terminate_generated_process
+from athena.synthesis.host_admission import check_host_call_admission
 
 __all__ = [
     "GeneratedHostError",
@@ -80,16 +94,11 @@ class PersistentGeneratedSession:
     async def start(self) -> None:
         if self._process is not None:
             return
-        self._process = await asyncio.create_subprocess_exec(  # architecture-lint: allow subprocess-outside-approved-backends reason=generated runtime worker; architecture-exception: synthesis-runtime-worker
-            *self._argv,
+        self._process, self._stderr_task = await start_generated_process(
+            argv=self._argv,
             env=self._env,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            on_stderr=self._read_stderr,
         )
-        assert self._process.stderr is not None
-        self._stderr_task = asyncio.create_task(self._read_stderr(self._process.stderr))
 
     async def invoke(
         self,
@@ -103,7 +112,7 @@ class PersistentGeneratedSession:
             process = self._process
             if process is None or process.stdin is None or process.stdout is None:
                 return "", "persistent generated runtime is unavailable", 1
-            stderr_start = len(self._stderr)
+            stderr_start = mark_stderr(self._stderr)
             try:
                 process.stdin.write((payload + "\n").encode())
                 await process.stdin.drain()
@@ -123,24 +132,21 @@ class PersistentGeneratedSession:
                             (stderr or "persistent generated runtime exited"),
                             1,
                         )
-                    if line.startswith(b"__HOST__"):
+                    kind = classify_frame(line)
+                    if kind == _HOST:
                         response = await self._host_response(line, host)
                         process.stdin.write((json.dumps(response) + "\n").encode())
                         await process.stdin.drain()
                         continue
-                    if line.startswith(b"__RESULT__"):
+                    if kind == _RESULT:
                         output.append(line)
                         return (
                             b"".join(output).decode("utf-8", errors="replace"),
                             self._stderr_text(stderr_start),
                             0,
                         )
-                    if line.startswith(b"__ERROR__"):
-                        error = line[len(b"__ERROR__") :].decode("utf-8", errors="replace").strip()
-                        try:
-                            error = str(json.loads(error).get("error") or error)
-                        except (TypeError, ValueError):
-                            pass
+                    if kind == _ERROR:
+                        error = decode_error_frame(line)
                         return (
                             b"".join(output).decode("utf-8", errors="replace"),
                             error or self._stderr_text(stderr_start) or "generated run failed",
@@ -159,22 +165,14 @@ class PersistentGeneratedSession:
             return await self._terminate_unlocked()
 
     async def _terminate_unlocked(self) -> ProcessKillOutcome:
-        process = self._process
-        if process is None:
-            return ProcessKillOutcome(proven_dead=True, already_dead=True)
-        outcome = await kill_tree_async(process, timeout=1.0)
-        # A process that exited before cleanup cannot satisfy the stronger
-        # process-tree proof contract, but its session handle must still be
-        # retired when no owned descendants remain.  Keeping a dead handle in
-        # the session map would allow a later call to reuse a runtime that no
-        # longer exists; the conservative cleanup obligation remains owned by
-        # the process-tree outcome.
-        if outcome.proven_dead or (outcome.already_dead and not outcome.survivors):
-            self._process = None
-        if outcome.proven_dead and self._stderr_task is not None:
-            self._stderr_task.cancel()
-            await asyncio.gather(self._stderr_task, return_exceptions=True)
-            self._stderr_task = None
+        outcome, release = await terminate_generated_process(
+            self._process,
+            timeout=1.0,
+            kill_tree=kill_tree_async,
+            outcome_type=ProcessKillOutcome,
+        )
+        if release:
+            await release_process_handle(self, outcome)
         return outcome
 
     async def _host_response(
@@ -182,38 +180,18 @@ class PersistentGeneratedSession:
         line: bytes,
         host: "GeneratedToolHost | None",
     ) -> dict[str, Any]:
-        try:
-            request = json.loads(line[len(b"__HOST__") :])
-            if host is None:
-                raise GeneratedHostError("generated host is unavailable in this context")
-            value = await host.call(request["capability_id"], request["arguments"])
-            return {"ok": True, "value": value}
-        except Exception as exc:  # noqa: BLE001 - child receives a failed call
-            if isinstance(exc, GeneratedHostError):
-                return {"ok": False, "error": str(exc), "failure": exc.to_record()}
-            return {
-                "ok": False,
-                "error": str(exc),
-                "failure": {
-                    "code": "host_bridge_exception",
-                    "failure_class": "infrastructure_failure",
-                    "recovery_action": "inspect_environment_and_retry",
-                    "message": str(exc),
-                },
-            }
+        return await host_frame_response(
+            line,
+            host,
+            host_error=GeneratedHostError,
+            host_frame=HOST_FRAME,
+        )
 
     async def _read_stderr(self, stream: asyncio.StreamReader) -> None:
-        try:
-            while True:
-                chunk = await stream.read(4096)
-                if not chunk:
-                    return
-                self._stderr.append(chunk)
-        except asyncio.CancelledError:
-            return
+        await read_stderr_since(stream, self._stderr)
 
     def _stderr_text(self, start: int) -> str:
-        return b"".join(self._stderr[start:]).decode("utf-8", errors="replace")
+        return stderr_text_since(self._stderr, start)
 
 
 @dataclass
@@ -238,8 +216,8 @@ class GeneratedToolHost:
     call_depth: int = 0
     call_chain: tuple[str, ...] = ()
     max_depth: int = 4
-    # ``None`` is the validation/inference mode. A live generated executor
-    # receives the immutable capability set observed during validation.
+    # ``None`` is the validation/inference mode; a live executor receives the
+    # capability set observed during validation. See host_admission.py.
     allowed_capabilities: frozenset[str] | None = None
     inherited_effects: frozenset[EffectClass] = frozenset()
     inherited_capability_id: str | None = None
@@ -248,20 +226,17 @@ class GeneratedToolHost:
 
     async def call(self, capability_id: str, arguments: Any) -> Any:
         """Dispatch one native Athena capability and return its JSON value."""
-        if not isinstance(capability_id, str) or not capability_id.strip():
-            raise GeneratedHostError("host capability_id must be a non-empty string")
-        if not isinstance(arguments, dict):
-            raise GeneratedHostError("host capability arguments must be an object")
-        if self.allowed_capabilities is not None and capability_id not in self.allowed_capabilities:
-            raise GeneratedHostError(
-                f"host capability {capability_id!r} was not declared for this tool"
-            )
-        if self.call_depth >= self.max_depth:
-            raise GeneratedHostError(f"generated host call depth exceeded ({self.max_depth})")
-        if capability_id in self.call_chain:
-            raise GeneratedHostError(f"generated host call cycle detected for {capability_id!r}")
-        if self._calls >= self.max_calls:
-            raise GeneratedHostError(f"generated host call budget exceeded ({self.max_calls})")
+        check_host_call_admission(
+            capability_id=capability_id,
+            arguments=arguments,
+            allowed_capabilities=self.allowed_capabilities,
+            call_depth=self.call_depth,
+            max_depth=self.max_depth,
+            call_chain=self.call_chain,
+            calls_made=self._calls,
+            max_calls=self.max_calls,
+            error=GeneratedHostError,
+        )
         self._calls += 1
         request = CapabilityRequest(
             capability_id=capability_id,
@@ -288,52 +263,38 @@ class GeneratedToolHost:
                     inherited_capability_id=self.inherited_capability_id,
                 ),
             )
-        except Exception as exc:  # noqa: BLE001 - child boundary returns a failed call
-            self.calls.append(
-                {
-                    "capability_id": capability_id,
-                    "arguments": dict(arguments),
-                    "status": CapabilityResultStatus.FAILED.value,
-                    "error": str(exc),
-                }
+        except Exception as exc:  # rationale: child boundary returns a failed call
+            record_host_call(
+                self,
+                capability_id=capability_id,
+                arguments=arguments,
+                status=CapabilityResultStatus.FAILED.value,
+                error=str(exc),
             )
             raise GeneratedHostError(f"host call {capability_id!r} raised: {exc}") from exc
         if isinstance(result, SuspendedCall):
-            self.calls.append(
-                {
-                    "capability_id": capability_id,
-                    "arguments": dict(arguments),
-                    "status": "suspended",
-                }
+            record_host_call(
+                self, capability_id=capability_id, arguments=arguments, status="suspended"
             )
             raise GeneratedHostError(
                 "host call requires approval and cannot suspend generated execution"
             )
         if result.status is not CapabilityResultStatus.OK:
-            self.calls.append(
-                {
-                    "capability_id": capability_id,
-                    "arguments": dict(arguments),
-                    "status": result.status.value,
-                    "error": result.error or "unknown error",
-                }
+            record_host_call(
+                self,
+                capability_id=capability_id,
+                arguments=arguments,
+                status=result.status.value,
+                error=result.error or "unknown error",
             )
             raise GeneratedHostError(
                 f"host call {capability_id!r} failed: {result.error or 'unknown error'}"
             )
-        self.calls.append(
-            {
-                "capability_id": capability_id,
-                "arguments": dict(arguments),
-                "status": result.status.value,
-                "metadata": dict(result.metadata or {}),
-            }
+        record_host_call(
+            self,
+            capability_id=capability_id,
+            arguments=arguments,
+            status=result.status.value,
+            metadata=dict(result.metadata or {}),
         )
-        if not result.output:
-            return None
-        try:
-            return json.loads(result.output)
-        except json.JSONDecodeError:
-            # Native capabilities may intentionally return plain text. Keep
-            # that value JSON-compatible for the child protocol.
-            return result.output
+        return decode_host_output(result.output)

@@ -148,6 +148,9 @@ class ReasoningLoop:
                     detail = f"model unavailable: {detail}"
                 return await kernel._finalize(task, state, status, detail)
             except Exception as exc:  # rationale: kernel boundary preserves truthful terminal state
+                import traceback as _tb
+
+                _tb.print_exc()
                 return await kernel._finalize(
                     task, state, TaskStatus.FAILED, f"kernel failure: {exc}"
                 )

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 from athena.affordances.validation import ValidationTier
 from athena.protocol.capabilities import EffectClass
 from athena.protocol.tasks import MutationMode
+from athena.synthesis.dependency_binding import dependency_metadata, dependency_paths
 from athena.synthesis.helpers import (
     _MISSING,
     _apply_workspace_fixture,
@@ -110,13 +111,13 @@ class ValidationSandboxRunner:
         return self.result
 
     async def _prepare_dependencies(self) -> None:
-        dependency_metadata = self._e._dependency_metadata(
+        resolved_metadata = dependency_metadata(
             self.cap.required_dependencies,
             self.base_workspace_root,
         )
         self.cap.dependency_lock = {
             **dict(self.cap.dependency_lock or {}),
-            **dependency_metadata,
+            **resolved_metadata,
         }
 
     def _host(self, execution_root: str) -> GeneratedToolHost | None:
@@ -169,7 +170,7 @@ class ValidationSandboxRunner:
             _apply_workspace_fixture(case, execution_root)
             host = self._host(execution_root)
         before = _workspace_snapshot(execution_root) if execution_root else None
-        dependency_paths = self._e._dependency_paths(
+        resolved_paths = dependency_paths(
             self.cap.required_dependencies,
             execution_root,
             expected_fingerprint=None,
@@ -182,7 +183,7 @@ class ValidationSandboxRunner:
             timeout=self.timeout,
             workspace_root=execution_root,
             effects=self._e._authority_values(self.cap),
-            python_paths=dependency_paths,
+            python_paths=resolved_paths,
             host=host,
         )
         # Sandbox startup can consume the first budget. Retry infrastructure
@@ -204,7 +205,7 @@ class ValidationSandboxRunner:
                 timeout=self.timeout * 2,
                 workspace_root=execution_root,
                 effects=self._e._authority_values(self.cap),
-                python_paths=dependency_paths,
+                python_paths=resolved_paths,
                 host=host,
             )
         return (*output, execution_root, before, host)

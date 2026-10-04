@@ -18,10 +18,11 @@ MCP-origin tools receive only unambiguous case/underscore normalization.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
+from athena.models.compat.argument_recovery import recover_argument_object
+from athena.models.compat.type_coercion import coerce_declared_types
 
 __all__ = [
     "BUILTIN_ALIASES",
@@ -238,44 +239,11 @@ def _repair_pass(
     args, schema: Mapping[str, Any], ctx: _Ctx, *, mcp_origin: bool
 ) -> tuple[dict | None, bool]:
     """Apply the ordered safe rules once. Returns (obj, changed)."""
-    obj, changed = args, False
-
-    # Rule 1a: double-encoded JSON string.
-    if isinstance(obj, str):
-        stripped = obj.strip()
-        if stripped.startswith(("{", "[")):
-            try:
-                parsed = json.loads(stripped)
-                if isinstance(parsed, dict):
-                    obj = parsed
-                    changed = True
-                    ctx.rules.append("json_double_decode")
-            except (ValueError, TypeError):
-                pass
-
-    # Rule 1b: raw control characters inside JSON strings (lexical proof).
-    if isinstance(obj, str) and not changed and '"' in obj and re.search(r"[\n\r\t]", obj):
-        fixed = _escape_controls_in_strings(obj)
-        if fixed != obj:
-            try:
-                parsed = json.loads(fixed)
-                if isinstance(parsed, dict):
-                    obj = parsed
-                    changed = True
-                    ctx.rules.append("control_char_escape")
-            except (ValueError, TypeError):
-                pass
-
-    # Rule 1c: direct parse of non-dict (e.g. model sent a JSON array wrapper).
-    if isinstance(obj, str):
-        try:
-            parsed = json.loads(obj)
-            if isinstance(parsed, dict):
-                obj = parsed
-                changed = True
-                ctx.rules.append("json_string_parse")
-        except (ValueError, TypeError):
-            pass
+    # Rules 1a-1c: recover an argument object from a malformed envelope.
+    obj, changed, applied = recover_argument_object(
+        args, escape_controls=_escape_controls_in_strings
+    )
+    ctx.rules.extend(applied)
 
     if not isinstance(obj, dict):
         # Rule 3: root wrapping for single-primary-field tools.
@@ -316,39 +284,10 @@ def _repair_pass(
                 changed = True
                 ctx.rules.append(f"mcp_case:{variant}->{prop}")
 
-    # Rule 7: exact coercions where target type makes it unambiguous.
-    for prop, spec in props.items():
-        if prop not in obj:
-            continue
-        value = obj[prop]
-        expected = spec.get("type")
-        if expected == "number" and isinstance(value, str):
-            try:
-                num = float(value)
-                obj[prop] = int(num) if num.is_integer() else num
-                changed = True
-                ctx.rules.append(f"numeric_string:{prop}")
-            except ValueError:
-                pass
-        elif expected == "integer" and isinstance(value, str):
-            if re.fullmatch(r"-?\d+", value.strip()):
-                obj[prop] = int(value)
-                changed = True
-                ctx.rules.append(f"numeric_string:{prop}")
-        elif expected == "boolean" and isinstance(value, str):
-            low = value.strip().lower()
-            if low in ("true", "false"):
-                obj[prop] = low == "true"
-                changed = True
-                ctx.rules.append(f"bool_string:{prop}")
-        elif (
-            expected == "array"
-            and not isinstance(value, list)
-            and isinstance(value, (str, int, float, bool))
-        ):
-            obj[prop] = [value]
-            changed = True
-            ctx.rules.append(f"scalar_to_array:{prop}")
+    # Rule 7: exact coercions where the target type makes it unambiguous.
+    obj, applied = coerce_declared_types(obj, props)
+    changed = changed or bool(applied)
+    ctx.rules.extend(applied)
 
     # Rule 5/6: optional null / placeholder removal.
     for prop, spec in props.items():

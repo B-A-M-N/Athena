@@ -38,6 +38,11 @@ from athena.protocol.execution import (
     ExecutionRequest,
 )
 from athena.protocol.tasks import NetworkPolicy
+from athena.execution.process_ownership import process_start_identity
+from athena.execution.runtimes.session_identity import (
+    adopt_or_create_session,
+    request_matches_session,
+)
 
 __all__ = ["BaseRuntime"]
 
@@ -68,49 +73,41 @@ class BaseRuntime(metaclass=abc.ABCMeta):
     def _session_for(self, runtime_session_id: str) -> Any:
         return self._sessions[runtime_session_id]
 
-    def _adopt_or_create(self, request: ExecutionRequest) -> tuple[str, Any]:
-        """Return (session_id, session) for ``request``, creating a task-scoped
-        session synchronously if none exists (BHV-058 persistent default).
+    def process_identity(self, session_id: str) -> tuple[int, str] | None:
+        """Return ``(pid, start_identity)`` for a live runtime process."""
+        session = self._sessions.get(session_id)
+        process = getattr(session, "process", None)
+        if process is None or not hasattr(process, "pid") or not hasattr(process, "poll"):
+            return None
+        identity = process_start_identity(process.pid)
+        if identity is None or process.poll() is not None:
+            return None
+        return (process.pid, identity)
 
-        If ``request`` carries per-request cwd/env that differ from the
-        existing session's, a *new* session is spawned so the differences are
-        honored instead of silently dropped (BUILDSPEC 43). The new session is
-        tracked under a distinct id; it is still task-scoped and will be closed
-        on task cancellation.
-        """
-        sid = request.runtime_session_id
-        if sid:
-            session = self._sessions.get(sid)
-            if session is None:
-                raise PermissionError(f"unknown runtime session {sid}")
-            if self._session_tasks.get(sid) != request.task_id:
-                raise PermissionError(
-                    f"runtime session {sid} belongs to task "
-                    f"{self._session_tasks.get(sid)}, not {request.task_id}"
-                )
-            if not self._request_matches_session(request, session):
-                raise PermissionError(
-                    f"security-sensitive identity of runtime session {sid} cannot be changed"
-                )
-            return sid, session
-        scope = str(request.metadata.get("__runtime_session_scope") or "")
-        existing_sid = (
-            f"{self.name}_{scope}:{request.task_id}" if scope else f"{self.name}_{request.task_id}"
+    def owns_process(
+        self,
+        session_id: str,
+        pid: int,
+        start_identity: str | None = None,
+    ) -> bool:
+        """Return whether this runtime owns a live process for the session."""
+        owned = self.process_identity(session_id)
+        if owned is None:
+            return False
+        owned_pid, owned_identity = owned
+        if owned_pid != pid:
+            return False
+        return start_identity is None or owned_identity == str(start_identity)
+
+    def _adopt_or_create(self, request: ExecutionRequest) -> tuple[str, Any]:
+        return adopt_or_create_session(
+            self,
+            request,
+            make_session_for_request=self._make_session_for_request,
+            register_session=self._register_session,
+            sessions=self._sessions,
+            session_tasks=self._session_tasks,
         )
-        if existing_sid in self._sessions:
-            existing = self._sessions[existing_sid]
-            if self._request_matches_session(request, existing):
-                return existing_sid, existing
-            raise PermissionError(
-                f"security-sensitive identity of runtime session {existing_sid} cannot be changed"
-            )
-        runtime_session_id = existing_sid
-        self._register_session(
-            runtime_session_id,
-            self._make_session_for_request(request),
-            task_id=request.task_id,
-        )
-        return runtime_session_id, self._sessions[runtime_session_id]
 
     def _make_session_for_request(self, request: ExecutionRequest) -> Any:
         """Create a session while remaining compatible with small test runtimes."""
@@ -139,39 +136,7 @@ class BaseRuntime(metaclass=abc.ABCMeta):
         return self._make_session(**kwargs)
 
     def _request_matches_session(self, request: ExecutionRequest, session: Any) -> bool:
-        if request.cwd is not None and getattr(session, "cwd", None) != request.cwd:
-            return False
-        if request.env:
-            session_env = getattr(session, "env", {}) or {}
-            merged = dict(session_env)
-            merged.update(request.env)
-            if merged != session_env:
-                return False
-        if request.workspace_root is not None:
-            requested_root = os.path.realpath(os.path.abspath(request.workspace_root))
-            session_root = getattr(session, "sandbox_root", None)
-            if (
-                session_root is None
-                or os.path.realpath(os.path.abspath(session_root)) != requested_root
-            ):
-                return False
-        if request.network_policy is not None:
-            requested_network = getattr(request.network_policy, "value", request.network_policy)
-            if getattr(session, "network_policy", None) != requested_network:
-                return False
-        if request.writable_paths != getattr(session, "writable_paths", None):
-            return False
-        if tuple(request.read_only_paths) != tuple(getattr(session, "read_only_paths", ()) or ()):
-            return False
-        if tuple(request.toolchain_paths) != tuple(getattr(session, "toolchain_paths", ()) or ()):
-            return False
-        if tuple(request.writable_toolchain_paths) != tuple(
-            getattr(session, "writable_toolchain_paths", ()) or ()
-        ):
-            return False
-        if request.resource_limits != getattr(session, "resource_limits", None):
-            return False
-        return True
+        return request_matches_session(request, session)
 
     # ------------------------------------------------------------------ #
     # Runtime protocol (async)

@@ -55,7 +55,7 @@ class StubDispatchIface:
     def __init__(self, sink):
         self._sink = sink
 
-    async def dispatch(self, task, calls):
+    async def dispatch(self, task, calls, *, runtime_remaining_s=None, provenance=None):
         calls = list(calls or [])
         self._sink.extend(calls)
         results = tuple(
@@ -306,7 +306,7 @@ async def test_speculative_failure_gets_one_kernel_owned_changed_recovery_attemp
         def __init__(self):
             self.calls = []
 
-        async def dispatch(self, task, calls):
+        async def dispatch(self, task, calls, *, runtime_remaining_s=None, provenance=None):
             self.calls.extend(calls)
             if len(self.calls) == 1:
                 return DispatchResult(

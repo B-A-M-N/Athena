@@ -59,7 +59,8 @@ from athena.models.router import ModelRouter
 from athena.policy.credentials import SecretManager
 from athena.policy.engine import PolicyEngine
 from athena.scheduler.scheduler import Scheduler
-from athena.skills.lifecycle import SkillLifecycle, SkillStore
+from athena.skills.lifecycle import SkillLifecycle
+from athena.skills.store import SkillStore
 from athena.kernel.continuations import ContinuationStore
 from athena.state.approvals import ApprovalStore
 from athena.state.database import Database
@@ -107,40 +108,21 @@ from athena.protocol.tasks import (
 from athena.protocol.task_codec import decode_criteria, encode_criteria
 
 from athena.service.candidates import CandidateService
-from athena.service.direct_execution import DirectExecutionPorts, DirectExecutionService
-from athena.service.interaction import OperatorInteractionService
-from athena.service.task_api import TaskAPI
-from athena.service.task_intake import TaskIntake
-from athena.service.operator_query import OperatorQueryService
-from athena.service.pack_api import PackAPI
-from athena.service.recovery import RecoveryCoordinator
-from athena.service.reasoning_support import ReasoningSupport
-from athena.service.task_inspection import TaskInspectionService
-from athena.service.verification_support import VerificationSupport
-from athena.service.mutation_support import MutationSupport
-from athena.service.affordance_support import AffordanceSupport
-from athena.service.task_observation import TaskObservationService
-from athena.service.user_turn_support import UserTurnSupport
-from athena.service.steering import TaskSteeringService
 from athena.service.workspace_reader import WorkspaceInstructionReader
-from athena.service.resource_cleanup_support import ResourceCleanupSupport
-from athena.service.capability_profile_support import CapabilityProfileSupport
 from athena.service.fusion_composition import FusionComposition
 from athena.service.hermes_runtime import HermesRuntime, HermesRuntimePorts
 from athena.service.lifecycle import ServiceLifecycle
-from athena.service.self_host import SelfHostService
-from athena.service.provider_runtime import ProviderRuntime
 from athena.service.provider_recovery import ProviderOutcomeRecoveryAPI
 from athena.service.readiness import ServiceReadinessAPI
 from athena.service.watchers import ServiceWatchAPI
 from athena.service.watch_ports import WatchPorts
-from athena.service.mcp_runtime import MCPRuntime
 from athena.service.config import (
     AthenaConfig,
     HermesSupervisionMode,
     MCPConfig,
     ProviderConfig,
 )
+from athena.service.mechanism_composition import bind_mechanisms
 
 __all__ = ["AthenaService"]
 
@@ -287,6 +269,7 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
         self._resource_obligation_store: Any = None
         self._pending_finalization_store: Any = None
         self._shutdown_status: dict[str, Any] = {"state": "not_started"}
+        # Stashed by the stop phases so the status phase can report them.
         self._budgets: BudgetTracker | None = None
         self._cancellations: CancellationManager | None = None
         self._delegation: DelegationManager | None = None
@@ -315,79 +298,7 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
         self._router: ModelRouter | None = None
         # Self-host orchestration mechanism (P1-10): constructed against
         # the facade; every authority seam still resolves through self.
-        self._self_host = SelfHostService(self)
-        self._candidates = CandidateService(self)
-        self._provider_runtime = ProviderRuntime(self)
-        self._reasoning_support = ReasoningSupport(usage_store=lambda: self._provider_usage_store)
-        self._capability_profile_support = CapabilityProfileSupport(
-            config=self.config,
-            registry=lambda: self._registry,
-            mcp_status=self.mcp_status,
-            skill_get=self._skill_get_for_profile,
-            pack_inspect=self._pack_inspect_for_profile,
-            delegate_preflight=lambda name: self._delegate_registry.preflight(name),
-        )
-        self._mcp_runtime = MCPRuntime(self)
-        # Facades are stable mechanism objects; constructing them per API call
-        # obscures ownership and needlessly recreates the same service binding.
-        self._task_api = TaskAPI(self)
-        self._task_inspection = TaskInspectionService(
-            get_task=self.get_task,
-            get_result=self.get_result,
-            stream_events=self.stream_events,
-        )
-        self._task_observation = TaskObservationService(
-            task_store=lambda: self._store_tasks,
-            task_api=self._task_api,
-            schedule_store=lambda: self._store_schedules,
-            workflow_store=lambda: self._workflow_store,
-            default_workspace=self._default_workspace,
-            cache_namespace=self.config.cache_namespace,
-            sessions=lambda: self._sessions,
-            browser=lambda: self._browser,
-            event_store=lambda: self._store_events,
-        )
-        self._user_turn_support = UserTurnSupport(lambda: self._store_messages)
-        self._task_steering = TaskSteeringService(
-            store=lambda: self._steering_store,
-            task_manager=lambda: self._task_manager,
-            get_status=self.get_task_status,
-            worker=lambda: self._worker,
-            principal_id=self.config.cache_namespace,
-        )
-        self._resource_cleanup = ResourceCleanupSupport(
-            finalizer=lambda: self._resource_finalizer,
-            task_manager=lambda: self._task_manager,
-            pending_store=lambda: self._pending_finalization_store,
-            startup_health=self._startup_health,
-        )
-        self._verification_support = VerificationSupport(
-            events=lambda: self._store_events,
-            executions=lambda: self._store_executions,
-            mutations=lambda: self._store_mutations,
-            research=lambda: self._research_store,
-            get_result=self.get_result,
-            world_state=self.world_state,
-        )
-        self._mutation_support = MutationSupport(
-            project_index=lambda: self._project_index_coordinator,
-            world_states=lambda: self._world_states,
-            world_state_store=lambda: self._world_state_store,
-        )
-        self._affordance_support = AffordanceSupport(
-            fabric=lambda: self._fabric,
-            scratch=self._scratch,
-            workflow_store=lambda: self._workflow_store,
-        )
-        self._task_intake = TaskIntake(self)
-        self._direct_execution = DirectExecutionService(ports=DirectExecutionPorts(self))
-        self._interaction = OperatorInteractionService(self)
-        self._operator_query = OperatorQueryService(self)
-        self._recovery = RecoveryCoordinator(self)
-        self._pack_api = PackAPI(
-            manager=lambda: self._pack_manager,
-            workspace_root=lambda: self.config.workspace_root,
-        )
+        bind_mechanisms(self)
 
         self._mcp_clients: list[MCPClient] = []
         # Injection seam retained for transport fixtures and host adapters;
@@ -1554,7 +1465,7 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
             )
         if self._shadow.dispatcher is None and self._dispatcher is not None:
             self._shadow.bind(self._dispatcher)
-        self._shadow.bind_service(self)
+        self._shadow.bind_approval_ports(self)
         environment = getattr(self, "_verification_environment", None)
         if environment is not None:
             self._shadow.bind_verification_environment(environment)

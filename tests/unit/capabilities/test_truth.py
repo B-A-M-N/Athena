@@ -52,7 +52,7 @@ class _Service:
 
 @pytest.mark.asyncio
 async def test_truth_status_unifies_claim_and_generated_proof_staleness():
-    capability = TruthCapability(_Service())
+    capability = TruthCapability(world_state=_Service().world_state, fabric=_Service()._fabric, research_store=None)
     result = await capability.invoke(
         CapabilityRequest(
             capability_id="truth",
@@ -74,7 +74,7 @@ async def test_truth_status_unifies_claim_and_generated_proof_staleness():
 
 @pytest.mark.asyncio
 async def test_truth_explain_returns_one_claim_proof():
-    capability = TruthCapability(_Service())
+    capability = TruthCapability(world_state=_Service().world_state, fabric=_Service()._fabric, research_store=None)
     result = await capability.invoke(
         CapabilityRequest(
             capability_id="truth",
@@ -93,7 +93,7 @@ async def test_truth_explain_returns_one_claim_proof():
 
 @pytest.mark.asyncio
 async def test_truth_dependencies_returns_claim_proof_inputs():
-    capability = TruthCapability(_Service())
+    capability = TruthCapability(world_state=_Service().world_state, fabric=_Service()._fabric, research_store=None)
     result = await capability.invoke(
         CapabilityRequest(
             capability_id="truth",

@@ -24,7 +24,6 @@ class ContextSupport:
         emit: Callable[..., Awaitable[None]],
         recovery_hint: Callable[[Any], dict[str, Any]],
         generated_recovery_hint: Callable[[Any], dict[str, Any]],
-        textable_messages: Callable[[list[Message]], list[Message]],
     ) -> None:
         self._compiler = compiler
         self._messages = messages
@@ -32,14 +31,13 @@ class ContextSupport:
         self._emit = emit
         self._recovery_hint = recovery_hint
         self._generated_recovery_hint = generated_recovery_hint
-        self._textable_messages = textable_messages
 
     async def compile(self, task: Any, *, context_window: int | None = None) -> Any:
         context_task = self._with_recovery_context(task)
         recent = await self._load_recent(task)
         compiled = await self._compiler.compile(
             context_task,
-            recent_messages=self._textable_messages(recent),
+            recent_messages=recent,
             workspace=context_task.workspace.root if context_task.workspace else None,
             context_window=context_window,
         )
@@ -85,7 +83,7 @@ class ContextSupport:
             if loader is None:
                 loader = self._messages.list_session_messages
             return await loader(task.session_id)
-        except Exception as exc:
+        except Exception as exc:  # rationale: any transcript read failure is a context-integrity breach, not a partial context
             raise ContextIntegrityError(
                 f"canonical transcript unavailable for session {task.session_id}",
                 cause=exc,

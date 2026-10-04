@@ -14,17 +14,25 @@ from athena.context.compiler import CompiledContext
 from athena.models.router import ModelSelection
 
 if TYPE_CHECKING:
-    from athena.kernel.kernel import AgentKernel
+    pass
 
 __all__ = ["inference_metadata", "replay_metadata"]
 
 
 def inference_metadata(
-    kernel: AgentKernel,
+    ports: Any,
     selection: ModelSelection,
 ) -> dict[str, Any]:
-    """Describe the configured wire/cache route for one model selection."""
-    profile = kernel._registry.profile_for(selection.provider)
+    """Describe the configured wire/cache route for one model selection.
+
+    Takes the inference port bundle directly.  The registry is optional, so a
+    bundle without one reports the bare provider identity rather than raising
+    and taking the caller down with it.
+    """
+    registry = getattr(ports, "registry", None)
+    if registry is None:
+        return {"provider_profile_id": selection.provider}
+    profile = registry.profile_for(selection.provider)
     if profile is None:
         return {"provider_profile_id": selection.provider}
     fingerprint = getattr(profile, "fingerprint", None)
@@ -32,7 +40,7 @@ def inference_metadata(
         fingerprint() if callable(fingerprint) else str(getattr(profile, "id", selection.provider))
     )
     profile_id = str(getattr(profile, "id", selection.provider))
-    model_profile = kernel._registry.model_profile_for(selection.provider, selection.model)
+    model_profile = registry.model_profile_for(selection.provider, selection.model)
     from athena.models.compat.profiles import resolve_compatibility_profile
 
     compatibility = resolve_compatibility_profile(
@@ -61,7 +69,7 @@ def inference_metadata(
 
 
 def replay_metadata(
-    kernel: AgentKernel,
+    ports: Any,
     compiled: CompiledContext,
     selection: ModelSelection,
 ) -> dict[str, Any]:
@@ -75,7 +83,7 @@ def replay_metadata(
         return {"replay_receipts": (), "replay_compatible": True}
     last = receipts[-1]
     current_profile = str(
-        inference_metadata(kernel, selection).get("provider_profile_id", selection.provider)
+        inference_metadata(ports, selection).get("provider_profile_id", selection.provider)
     )
     last_profile = str(last.get("provider_profile_id") or "")
     last_model = str(last.get("model_id") or "")

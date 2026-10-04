@@ -192,7 +192,7 @@ class RecoveryManager:
                         ) from exc
                 if row.get("task_id"):
                     try:
-                        persist_hint = getattr(self._tasks, "persist_runtime_recovery_hint", None)
+                        persist_hint = self._tasks.persist_runtime_recovery_hint
                         if persist_hint is not None:
                             await persist_hint(
                                 str(row["task_id"]),

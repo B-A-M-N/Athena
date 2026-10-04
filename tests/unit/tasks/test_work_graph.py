@@ -7,6 +7,11 @@ from athena.kernel.kernel import AgentKernel
 from athena.tasks.work_graph import EvidenceRef, TaskWorkGraph, WorkGraphError
 
 
+class _AcceptAllResolver:
+    def resolve(self, ref):
+        return "VERIFIED"
+
+
 def _graph() -> TaskWorkGraph:
     graph = TaskWorkGraph("task")
     graph.initialize(objective="repair parser", acceptance_criteria=("edge case",))
@@ -27,6 +32,7 @@ def _graph() -> TaskWorkGraph:
 def test_work_graph_retains_verified_milestone_and_invalidates_dependents():
     graph = _graph()
     graph.activate("baseline", evidence=("kernel-selected",))
+    graph.evidence_resolver = _AcceptAllResolver()
     graph.update(
         "baseline",
         status="VERIFIED",
@@ -43,6 +49,7 @@ def test_work_graph_retains_verified_milestone_and_invalidates_dependents():
     )
     assert graph.ready_nodes() == (graph.nodes["implementation"],)
     graph.activate("implementation", evidence=("kernel-selected",))
+    graph.evidence_resolver = _AcceptAllResolver()
     graph.update(
         "implementation",
         status="VERIFIED",
@@ -76,6 +83,7 @@ def test_work_graph_rejects_cycles_unknown_dependencies_and_verified_early():
 def test_work_graph_restart_round_trip_preserves_identity():
     graph = _graph()
     graph.activate("baseline", evidence=("kernel-selected",))
+    graph.evidence_resolver = _AcceptAllResolver()
     graph.update(
         "baseline",
         status="VERIFIED",
@@ -90,7 +98,7 @@ def test_work_graph_restart_round_trip_preserves_identity():
         ),
         checkpoint_id="cp",
     )
-    restored = TaskWorkGraph.from_record(graph.to_record())
+    restored = TaskWorkGraph.from_record(graph.to_record(), evidence_resolver=_AcceptAllResolver())
     assert restored.digest() == graph.digest()
     assert restored.nodes["baseline"].checkpoint_id == "cp"
 
@@ -113,12 +121,26 @@ async def test_kernel_records_typed_milestone_observation_and_persists_graph():
         events.append((type_, payload))
 
     class Checkpoints:
+        def __init__(self):
+            self.manifest = None
+
         async def capture(self, **kwargs):
-            return {
+            self.manifest = {
+                "manifest_version": 2,
                 "id": "checkpoint-1",
+                "task_id": "task-observation",
                 "workspace_fingerprint": "digest-1",
-                "timestamp": "rev-1",
+                "metadata": {"kind": "verified_work_milestone", "task_id": "task-observation"},
             }
+            from athena.causal.checkpoint import checkpoint_evidence_digest
+
+            self.manifest["manifest_digest"] = checkpoint_evidence_digest(self.manifest)
+            return self.manifest
+
+        def _inspect_sync(self, checkpoint_id: str):
+            if self.manifest is None or self.manifest.get("id") != checkpoint_id:
+                raise KeyError(checkpoint_id)
+            return self.manifest
 
     kernel = SimpleNamespace(_task_store=_Tasks(), _emit=emit, _checkpoint_manager=Checkpoints())
     state = SimpleNamespace(work_graph=graph)
@@ -157,15 +179,25 @@ async def test_kernel_captures_canonical_checkpoint_for_verified_milestone(tmp_p
     graph.add_milestone("baseline", title="baseline")
     graph.activate("baseline", evidence=("kernel-selected",))
     checkpoint = {
+        "manifest_version": 2,
         "id": "canonical-checkpoint-1",
+        "task_id": "task-checkpoint",
         "workspace_fingerprint": "digest-1",
-        "timestamp": "rev-1",
+        "metadata": {"kind": "verified_work_milestone", "task_id": "task-checkpoint"},
     }
+    from athena.causal.checkpoint import checkpoint_evidence_digest
+
+    checkpoint["manifest_digest"] = checkpoint_evidence_digest(checkpoint)
     captured = []
 
     class Checkpoints:
         async def capture(self, **kwargs):
             captured.append(kwargs)
+            return checkpoint
+
+        def _inspect_sync(self, checkpoint_id: str):
+            if checkpoint.get("id") != checkpoint_id:
+                raise KeyError(checkpoint_id)
             return checkpoint
 
     class Tasks:
@@ -206,6 +238,7 @@ def test_work_graph_verification_requires_kernel_activation():
     with pytest.raises(WorkGraphError):
         graph.update("baseline", status="VERIFIED", evidence_refs=())
     graph.activate("baseline", evidence=("kernel-selected",))
+    graph.evidence_resolver = _AcceptAllResolver()
     graph.update(
         "baseline",
         status="VERIFIED",
@@ -246,6 +279,7 @@ async def test_interrupted_complex_task_preserves_verified_milestone_and_revises
         acceptance_criteria=("hidden behavior passes",),
     )
     graph.activate("architecture", evidence=("kernel-selected:architecture",))
+    graph.evidence_resolver = _AcceptAllResolver()
     graph.update(
         "architecture",
         status="VERIFIED",
@@ -260,6 +294,7 @@ async def test_interrupted_complex_task_preserves_verified_milestone_and_revises
         ),
     )
     graph.activate("baseline", evidence=("kernel-selected:baseline",))
+    graph.evidence_resolver = _AcceptAllResolver()
     graph.update(
         "baseline",
         status="FAILED",
@@ -272,7 +307,7 @@ async def test_interrupted_complex_task_preserves_verified_milestone_and_revises
     assert graph.nodes["baseline"].diagnosis != ""
 
     # Serialize the interrupted state exactly as the task store would.
-    restored = TaskWorkGraph.from_record(graph.to_record())
+    restored = TaskWorkGraph.from_record(graph.to_record(), evidence_resolver=_AcceptAllResolver())
     assert restored.digest() == failed_digest
     assert restored.ready_nodes() == ()
 
@@ -282,6 +317,7 @@ async def test_interrupted_complex_task_preserves_verified_milestone_and_revises
         status="IN_PROGRESS",
         diagnosis="the visible test is stale; adapter contract is the actual baseline",
     )
+    restored.evidence_resolver = _AcceptAllResolver()
     restored.update(
         "baseline",
         status="VERIFIED",

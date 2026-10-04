@@ -213,6 +213,14 @@ class MutationStore:
         )
         return [_decode_mutation(r) for r in rows]
 
+    async def list_recent_mutations(self, task_id: str, *, limit: int = 10) -> list[dict]:
+        """Return the most recent mutations for a task (bounded at the repository)."""
+        rows = await self._db.fetch_all(
+            "SELECT * FROM mutations WHERE task_id = ? ORDER BY created_at DESC LIMIT ?",
+            (task_id, int(limit)),
+        )
+        return [_decode_mutation(r) for r in reversed(rows)]
+
     async def list_by_status(self, status: str) -> list[dict]:
         rows = await self._db.fetch_all(
             "SELECT * FROM mutations WHERE status = ? ORDER BY created_at DESC",

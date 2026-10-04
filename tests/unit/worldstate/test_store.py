@@ -17,7 +17,9 @@ def db_path(tmp_path):
 
 
 async def _open(path):
-    return Database(path)
+    db = Database(path)
+    await db._ensure_ready()
+    return db
 
 
 async def test_persistence_across_restart(db_path):
@@ -222,3 +224,219 @@ async def test_invariant_definitions_and_results_survive_store_reload(db_path):
     assert results[0]["invariant_id"] == invariant_id
     assert results[0]["passed"] is True
     await db.close()
+
+
+async def test_normalized_dependency_ancestor_relation_and_legacy_backfill(db_path):
+    db = await _open(db_path)
+    try:
+        store = WorldStateStore(db)
+        parent = await store.save_claim(
+            {
+                "id": "c-parent",
+                "task_id": "t1",
+                "text": "directory stable",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on_paths": ["src/"],
+            }
+        )
+        child = await store.save_claim(
+            {
+                "id": "c-child",
+                "task_id": "t1",
+                "text": "file stable",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on": [{"kind": "workspace_path", "reference": "src/athena/store.py"}],
+            }
+        )
+        unrelated = await store.save_claim(
+            {
+                "id": "c-unrelated",
+                "task_id": "t1",
+                "text": "unrelated path",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on_paths": ["docs/"],
+            }
+        )
+        # Migration 062 backfills only the legacy string-row envelope.
+        parent_rows = await db.fetch_all(
+            "SELECT reference FROM claim_dependencies WHERE claim_id = ?", (parent,)
+        )
+        assert [row["reference"] for row in parent_rows] == ["src/"]
+        assert await db.fetch_one(
+            "SELECT 1 FROM claim_dependencies WHERE claim_id = ?", (unrelated,)
+        )
+
+        flipped = await store.invalidate_for_paths("t1", ["src/athena/store.py"])
+        assert set(flipped) == {parent, child}
+
+        # A legacy row created after migration application is covered by the
+        # relation fallback and does not depend on a repeated migration.
+        legacy = await db.execute(
+            "INSERT INTO claims(id, task_id, text, status, evidence, depends_on_paths, created_at)"
+            " VALUES ('c-legacy', 't1', 'legacy', 'VERIFIED', '{}', '[\"src/\"]', '2020')"
+        )
+        assert legacy.rowcount == 1
+        flipped = await store.invalidate_for_paths("t1", ["src/other.py"])
+        assert "c-legacy" in flipped
+    finally:
+        await db.close()
+
+
+async def test_legacy_path_claims_are_relation_indexed_and_invalidated(db_path):
+    """Legacy string-path claims must be JOIN-matchable, not JSON-only."""
+    db = await _open(db_path)
+    try:
+        store = WorldStateStore(db)
+        claim = await store.save_claim(
+            {
+                "id": "c-legacy-path",
+                "task_id": "t1",
+                "text": "legacy directory claim",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on_paths": ["src/"],
+            }
+        )
+        rows = await db.fetch_all(
+            "SELECT kind, reference FROM claim_dependencies WHERE claim_id = ?", (claim,)
+        )
+        assert [(r["kind"], r["reference"]) for r in rows] == [("workspace_path", "src/")]
+        assert await store.invalidate_for_paths("t1", ["src/athena/store.py"]) == [claim]
+    finally:
+        await db.close()
+
+
+async def test_multi_path_invalidation_matches_every_change(db_path):
+    """Every change in a batch contributes a clause, not only the first."""
+    db = await _open(db_path)
+    try:
+        store = WorldStateStore(db)
+        first = await store.save_claim(
+            {
+                "id": "c-first",
+                "task_id": "t1",
+                "text": "first",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on_paths": ["alpha/"],
+            }
+        )
+        second = await store.save_claim(
+            {
+                "id": "c-second",
+                "task_id": "t1",
+                "text": "second",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on_paths": ["beta/"],
+            }
+        )
+        untouched = await store.save_claim(
+            {
+                "id": "c-untouched",
+                "task_id": "t1",
+                "text": "untouched",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on_paths": ["gamma/"],
+            }
+        )
+        flipped = await store.invalidate_for_paths("t1", ["alpha/x.py", "beta/y.py"])
+        assert set(flipped) == {first, second}
+        assert untouched not in flipped
+    finally:
+        await db.close()
+
+
+async def test_path_wildcards_do_not_widen_invalidation(db_path):
+    """A path containing LIKE wildcards matches literally, not as a pattern."""
+    db = await _open(db_path)
+    try:
+        store = WorldStateStore(db)
+        literal = await store.save_claim(
+            {
+                "id": "c-literal",
+                "task_id": "t1",
+                "text": "literal wildcard path",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on_paths": ["src/100%"],
+            }
+        )
+        sibling = await store.save_claim(
+            {
+                "id": "c-sibling",
+                "task_id": "t1",
+                "text": "similar but different path",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on_paths": ["src/1000"],
+            }
+        )
+        flipped = await store.invalidate_for_paths("t1", ["src/100%"])
+        assert flipped == [literal]
+        assert sibling not in flipped
+    finally:
+        await db.close()
+
+
+async def test_version_pinned_dependency_survives_identical_revision(db_path):
+    """A ref pinning exactly the reported version is not superseded."""
+    db = await _open(db_path)
+    try:
+        store = WorldStateStore(db)
+        pinned = await store.save_claim(
+            {
+                "id": "c-pinned",
+                "task_id": "t1",
+                "text": "pinned artifact revision",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on": [
+                    {
+                        "kind": "artifact",
+                        "reference": "art-1",
+                        "revision": "rev-1",
+                    }
+                ],
+            }
+        )
+        assert (
+            await store.invalidate_dependencies(
+                "t1",
+                [DependencyChange(DependencyKind.ARTIFACT, "art-1", revision="rev-1")],
+            )
+            == []
+        )
+        # A different revision is a real change.
+        flipped = await store.invalidate_dependencies(
+            "t1", [DependencyChange(DependencyKind.ARTIFACT, "art-1", revision="rev-2")]
+        )
+        assert flipped == [pinned]
+    finally:
+        await db.close()
+
+
+async def test_unpinned_dependency_is_invalidated_by_reported_revision(db_path):
+    db = await _open(db_path)
+    try:
+        store = WorldStateStore(db)
+        unpinned = await store.save_claim(
+            {
+                "id": "c-unpinned",
+                "task_id": "t1",
+                "text": "artifact without a pinned revision",
+                "status": "VERIFIED",
+                "evidence": {},
+                "depends_on": [{"kind": "artifact", "reference": "art-2"}],
+            }
+        )
+        flipped = await store.invalidate_dependencies(
+            "t1", [DependencyChange(DependencyKind.ARTIFACT, "art-2", revision="rev-9")]
+        )
+        assert flipped == [unpinned]
+    finally:
+        await db.close()

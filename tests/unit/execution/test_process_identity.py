@@ -22,6 +22,14 @@ class _Runtime:
     def __init__(self) -> None:
         self._sessions = {"session-1": _Session()}
 
+    def owns_process(self, session_id: str, pid: int, start_identity: str | None = None) -> bool:
+        session = self._sessions.get(session_id)
+        if session is None:
+            return False
+        return session.process.pid == pid and (
+            start_identity is None or process_start_identity(pid) == start_identity
+        )
+
 
 def test_owned_process_requires_matching_start_identity():
     manager = ExecutionManager()

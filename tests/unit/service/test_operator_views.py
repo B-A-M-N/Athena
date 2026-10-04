@@ -19,7 +19,8 @@ from athena.service.service import AthenaService
 from athena.service.operator_query import OperatorQueryService
 from athena.models.registry import ProviderRegistry
 from athena.affordances.models import AffordanceScope
-from athena.skills.models import Skill, SkillCandidate
+from athena.skills.candidate_model import SkillCandidate
+from athena.skills.models import Skill
 from athena.workflows.models import Workflow, WorkflowStep
 
 

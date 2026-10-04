@@ -26,6 +26,15 @@ from athena.protocol.execution import (
     ExecutionEventType,
     ExecutionExitStatus,
 )
+from athena.execution.runtimes.worker_payload import write_worker_payload
+from athena.execution.runtimes.worker_frames import (
+    DIED,
+    DONE,
+    FAILED,
+    TIMED_OUT,
+    classify_node_frame,
+    poll_worker,
+)
 
 _WORKER_SOURCE = r"""
 import json, sys, traceback
@@ -230,14 +239,12 @@ class _PythonSession:
             return
         message = json.dumps({"source": code})
         try:
-            if process.stdin is None:
-                raise BrokenPipeError("python worker stdin is unavailable")
-            process.stdin.write(f"{len(message)}\n")
-            process.stdin.write(message)
-            process.stdin.flush()
-        except (
-            Exception
-        ):  # rationale: worker I/O loss is converted to an observable execution event
+            write_worker_payload(
+                process,
+                message,
+                framing="node_split",
+            )
+        except Exception:  # rationale: worker I/O loss is converted to an observable execution event
             yield ExecutionEvent(
                 type=ExecutionEventType.STDERR,
                 execution_id=execution_id,
@@ -255,56 +262,22 @@ class _PythonSession:
 
         deadline = time.monotonic() + timeout.total_seconds() if timeout else None
         while True:
-            try:
-                frame = self.frames.get(timeout=0.1)
-            except queue.Empty:
-                if process.poll() is not None:
-                    self.frames = queue.Queue()
-                    yield ExecutionEvent(
-                        type=ExecutionEventType.EXITED,
-                        execution_id=execution_id,
-                        exit_status=ExecutionExitStatus.FAILED,
-                        exit_code=1,
-                    )
-                    return
-                if deadline and time.monotonic() > deadline:
-                    self.timeout_kill()
-                    yield from self._drain(timeout=0.5, execution_id=execution_id)
-                    yield ExecutionEvent(
-                        type=ExecutionEventType.EXITED,
-                        execution_id=execution_id,
-                        exit_status=ExecutionExitStatus.TIMED_OUT,
-                        exit_code=None,
-                    )
-                    return
-                continue
-            ftype = frame.get("type")
-            if ftype == "done":
-                # Check explicit success/failure from worker
-                ok = frame.get("ok", True)
-                if not ok:
-                    yield ExecutionEvent(
-                        type=ExecutionEventType.EXITED,
-                        execution_id=execution_id,
-                        exit_status=ExecutionExitStatus.FAILED,
-                        exit_code=1,
-                    )
-                    return
-                break
-            if ftype == "out":
-                if frame.get("data"):
-                    yield ExecutionEvent(
-                        type=ExecutionEventType.STDOUT,
-                        execution_id=execution_id,
-                        data=frame["data"],
-                    )
-            elif ftype == "err":
+            outcome, detail = poll_worker(
+                get_item=self.frames.get,
+                process=process,
+                deadline=deadline,
+                classify=classify_node_frame,
+            )
+            if outcome == DIED:
+                self.frames = queue.Queue()
                 yield ExecutionEvent(
-                    type=ExecutionEventType.STDERR,
+                    type=ExecutionEventType.EXITED,
                     execution_id=execution_id,
-                    data=frame.get("data", ""),
+                    exit_status=ExecutionExitStatus.FAILED,
+                    exit_code=1,
                 )
-            if deadline and time.monotonic() > deadline:
+                return
+            if outcome == TIMED_OUT:
                 self.timeout_kill()
                 yield from self._drain(timeout=0.5, execution_id=execution_id)
                 yield ExecutionEvent(
@@ -314,6 +287,26 @@ class _PythonSession:
                     exit_code=None,
                 )
                 return
+            if outcome == FAILED:
+                yield ExecutionEvent(
+                    type=ExecutionEventType.EXITED,
+                    execution_id=execution_id,
+                    exit_status=ExecutionExitStatus.FAILED,
+                    exit_code=1,
+                )
+                return
+            if outcome == DONE:
+                break
+            if detail:
+                yield ExecutionEvent(
+                    type=(
+                        ExecutionEventType.STDOUT
+                        if detail["stream"] == "stdout"
+                        else ExecutionEventType.STDERR
+                    ),
+                    execution_id=execution_id,
+                    data=detail["data"],
+                )
         yield ExecutionEvent(
             type=ExecutionEventType.EXITED,
             execution_id=execution_id,

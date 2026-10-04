@@ -46,7 +46,7 @@ class _ControlledFusionDispatch:
         self.calls = 0
         self.verification_results: list[bool] = []
 
-    async def dispatch(self, task, calls):
+    async def dispatch(self, task, calls, *, runtime_remaining_s=None, provenance=None):
         self.calls += 1
         call = calls[0]
         if self.calls == 1:

@@ -275,7 +275,7 @@ class _RecordingShim:
     def __init__(self, sink):
         self._sink = sink
 
-    async def dispatch(self, task, calls):
+    async def dispatch(self, task, calls, *, runtime_remaining_s=None, provenance=None):
         from athena.kernel.dispatch import DispatchResult
         from athena.protocol.messages import CapabilityResultBlock
 

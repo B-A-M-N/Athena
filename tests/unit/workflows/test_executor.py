@@ -646,7 +646,7 @@ async def test_verified_external_receipt_resumes_workflow_without_redispatch(tmp
         },
         transaction_id="external-tx-2",
     )
-    await store.mark_item_applying(run_id, "write", 0)
+    await store.step_transactions.mark_item_applying(run_id, "write", 0)
     reconciled = await store.reconcile_external_effect(
         run_id,
         workflow_id="workflow-external",
@@ -1403,7 +1403,7 @@ async def test_generic_external_effect_recovery_without_capability_name_list(tmp
     assert prepared["external_transaction_id"] == transaction_id
 
     # Crash: item is APPLYING, receipt arrives on restart.
-    await store.mark_item_applying(run_id, "fire", 0)
+    await store.step_transactions.mark_item_applying(run_id, "fire", 0)
     reconciled = await store.reconcile_external_effect(
         run_id,
         workflow_id="workflow-generic-external",

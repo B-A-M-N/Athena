@@ -35,3 +35,15 @@ Run reality, dispatcher, shadow, and completion tests.
 | `branch_registry.py` | Active/ephemeral branch maps, restart rehydration, and branch cleanup; subordinate to `RealityGate`. |
 | `routing.py` | Immutable route record and deterministic workspace-argument translation; subordinate to `RealityGate`. |
 | `routing_operations.py` | Branch and checkpoint route mechanics selected by `RealityGate`; no disposition or policy authority. |
+- `proof_identity.py` owns proof comparison and criterion reduction: typed
+  provenance is the only authority on independence (command text grants none),
+  and deduplication keeps the stronger proof.
+- `verification_lookups.py` owns the two soft-failing read-only lookups --
+  reliability telemetry emission and project-index impact. Neither may fail a
+  caller; a missing impact yields a weaker plan, not a failure.
+- `candidate_impact.py` measures what a candidate actually changed. Best-effort:
+  an unavailable shadow diff or project index yields an empty result, not a
+  failure. The caller's use of it is strict -- a mutation objective with no changed
+  resources is refused.
+- `verification_events.py` emits verification progress. Events are observable
+  progress, not evidence; the durable record is what was actually proven.

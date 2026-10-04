@@ -59,7 +59,7 @@ class EvidenceRef:
     # Serialized status is a projection/cache.  Resolver-backed graphs ignore
     # it; unresolver-backed graphs retain the kernel-issued revision/digest
     # contract for round-trip identity.
-    verification_status: str = "VERIFIED"
+    verification_status: str = "UNRESOLVED"
 
     def to_record(self) -> dict[str, Any]:
         return {
@@ -79,7 +79,7 @@ class EvidenceRef:
             revision=data.get("revision"),
             digest=data.get("digest"),
             task_id=data.get("task_id"),
-            verification_status=str(data.get("verification_status") or "VERIFIED"),
+            verification_status=str(data.get("verification_status") or "UNRESOLVED"),
         )
 
 
@@ -282,30 +282,22 @@ class TaskWorkGraph:
                     "to verify; raw evidence strings are not proof"
                 )
 
-            def _resolved_status(ref: EvidenceRef) -> str:
-                if self.evidence_resolver is not None:
-                    return self.evidence_resolver.resolve(ref)
-                # Structured revision+digest metadata is not a resolver, but it
-                # remains the graph's internal service boundary for checkpoint
-                # receipts created by the kernel.  Restart re-proves VERIFIED.
-                return (
-                    "VERIFIED"
-                    if ref.verification_status == "VERIFIED"
-                    and bool(ref.digest)
-                    and bool(ref.revision)
-                    else "UNRESOLVED"
-                )
-
+            if self.evidence_resolver is None:
+                raise WorkGraphError("VERIFIED transition requires authoritative evidence resolver")
             resolved: list[EvidenceRef] = []
+            unresolved_ids: list[str] = []
             for ref in evidence_refs:
-                if _resolved_status(ref) != "VERIFIED":
-                    raise WorkGraphError(
-                        f"work node {node_id!r} has unverified evidence: "
-                        f"{[r.source_id for r in evidence_refs if _resolved_status(r) != 'VERIFIED']}"
-                    )
+                resolved_status = self.evidence_resolver.resolve(ref)
+                if resolved_status != "VERIFIED":
+                    unresolved_ids.append(ref.source_id)
+                    continue
                 if ref.verification_status != "VERIFIED":
                     ref = dataclass_replace(ref, verification_status="VERIFIED")
                 resolved.append(ref)
+            if unresolved_ids:
+                raise WorkGraphError(
+                    f"work node {node_id!r} has unverified evidence: {unresolved_ids}"
+                )
             evidence_refs = tuple(resolved)
         if status in {WorkNodeStatus.FAILED, WorkNodeStatus.BLOCKED} and not diagnosis:
             raise WorkGraphError(f"work node {node_id!r} requires a changed diagnosis")
@@ -438,6 +430,7 @@ class TaskWorkGraph:
         record: dict[str, Any],
         *,
         evidence_resolver: EvidenceResolutionPort | None = None,
+        allow_legacy_verified: bool = False,
     ) -> "TaskWorkGraph":
         schema_version = int(record.get("schema_version") or 0)
         if schema_version not in (1, 2):
@@ -449,6 +442,13 @@ class TaskWorkGraph:
         )
         for raw in record.get("nodes") or ():
             node = WorkNode.from_record(dict(raw))
+            if (
+                node.status == WorkNodeStatus.VERIFIED
+                and schema_version >= 2
+                and evidence_resolver is None
+                and not allow_legacy_verified
+            ):
+                raise WorkGraphError("verified work graph requires evidence resolver")
             graph.nodes[node.node_id] = node
         graph._validate()
         return graph

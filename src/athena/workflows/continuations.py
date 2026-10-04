@@ -46,7 +46,7 @@ class WorkflowContinuationCoordinator:
             for row in rows:
                 run_id = str(row.get("run_id") or "")
                 step_id = str(row.get("step_id") or "")
-                await store.mark_item_complete(
+                await store.step_transactions.mark_item_complete(
                     run_id,
                     step_id,
                     int(row.get("item_index", 0)),
@@ -77,7 +77,7 @@ class WorkflowContinuationCoordinator:
             for item in records:
                 if not isinstance(item, Mapping) or item.get("call_id") != call_id:
                     continue
-                await store.mark_item_complete(
+                await store.step_transactions.mark_item_complete(
                     run_id,
                     step_id,
                     int(item.get("item_index", 0)),

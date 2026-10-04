@@ -206,6 +206,54 @@ class RecoveryDispatchMechanism:
         )
         return None
 
+    async def record_dispatch_failures(
+        self,
+        task: Any,
+        state: Any,
+        calls: list[CapabilityCallBlock],
+        results: list[Any],
+    ) -> str | None:
+        """Record bounded recovery evidence for failed dispatch results.
+
+        Returns the terminal reason when either bounded recovery track has
+        been exhausted, otherwise ``None``. The kernel keeps the decision to
+        finalize; this only supplies the durable evidence and the verdict.
+        """
+        exhausted = False
+        for result in results:
+            if not isinstance(result, CapabilityResultBlock):
+                continue
+            if result.capability_id == "fusion":
+                recorded = await self.record_speculative_failure(task, state, result)
+                exhausted = exhausted or (
+                    recorded
+                    and state.speculative_recovery_attempts >= state.speculative_recovery_limit
+                )
+            elif result.capability_id.startswith("synth_"):
+                original_call = next(
+                    (call for call in calls if call.call_id == result.call_id),
+                    None,
+                )
+                recorded = await self.record_generated_failure(task, state, result, original_call)
+                exhausted = exhausted or (
+                    recorded and state.generated_recovery_attempts >= state.generated_recovery_limit
+                )
+        if not exhausted:
+            return None
+        reason = "bounded recovery produced another failed candidate"
+        await self._emit(
+            "SpeculativeRecoveryStopped",
+            {
+                "reason": reason,
+                "attempts": max(
+                    state.speculative_recovery_attempts,
+                    state.generated_recovery_attempts,
+                ),
+            },
+            task,
+        )
+        return reason
+
     @staticmethod
     def _fingerprint(value: Any) -> str:
         import json

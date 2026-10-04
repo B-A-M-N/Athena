@@ -383,6 +383,7 @@ def encode_context_refs(refs: tuple[ContextRef, ...] | None) -> str:
                 "source_id": ref.source_id,
                 "summary": ref.summary,
                 "mime_type": ref.mime_type,
+                "required": ref.required,
             }
             for ref in (refs or ())
         ],
@@ -402,6 +403,7 @@ def decode_context_refs(raw: Any) -> tuple[ContextRef, ...]:
                 source_id=item.get("source_id"),
                 summary=item.get("summary"),
                 mime_type=item.get("mime_type"),
+                required=bool(item.get("required", True)),
             )
         )
     return tuple(result)

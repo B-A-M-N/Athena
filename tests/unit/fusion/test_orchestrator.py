@@ -11,7 +11,6 @@ import pytest
 
 from dataclasses import replace as dc_replace
 
-from athena.fusion import FusionOrchestrator
 from athena.protocol.tasks import AgentRequest, AutonomyLevel
 from athena.service.service import AthenaService
 
@@ -55,7 +54,7 @@ async def test_verified_fusion_candidate_awaits_reality_promotion(fused):
         "UPDATE tasks SET acceptance_criteria = ? WHERE id = ?",
         (json.dumps(criteria), task_id),
     )
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
 
     result = await fusion.run_experiment(
         task_id=task_id,
@@ -100,7 +99,7 @@ async def test_composed_fusion_candidate_reaches_reality_commit_seam(fused):
         "UPDATE tasks SET acceptance_criteria = ? WHERE id = ?",
         (json.dumps(criteria), task_id),
     )
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
     result = await fusion.run_experiment(
         task_id=task_id,
         proposal=[
@@ -150,7 +149,7 @@ async def test_m03_branch_synthesis_is_admitted_task_locally(fused):
         "UPDATE tasks SET acceptance_criteria = ? WHERE id = ?",
         (json.dumps(criteria), task_id),
     )
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
     experiment = await fusion.run_experiment(
         task_id=task_id,
         proposal=[
@@ -168,17 +167,13 @@ async def test_m03_branch_synthesis_is_admitted_task_locally(fused):
         auto_fork_on_failure=False,
     )
     assert experiment.status == "CANDIDATE_READY", experiment.error
-    from athena.protocol.fusion import SynthesisFromBranchRequest
 
     branch = fusion.shadow.get_branch(experiment.branch_id)
-    outcome = await fusion.synthesize_from_branch(
-        SynthesisFromBranchRequest(
-            branch_id=branch.id,
-            task_id=task_id,
-            mutations=tuple(dict(m) for m in branch.mutations),
-            verification=tuple(dict(v) for v in branch.verification),
-        )
+    from athena.capabilities.fusion_operations import (
+        build_synthesis_request as _build_synthesis_request,
     )
+
+    outcome = await fusion.synthesize_from_branch(_build_synthesis_request(branch, task_id))
     assert outcome["admitted"] is True
     assert outcome["branch_id"] == experiment.branch_id
     assert outcome["workflow_id"]
@@ -186,7 +181,7 @@ async def test_m03_branch_synthesis_is_admitted_task_locally(fused):
 
 async def test_invariant_violation_blocks_commit_after_canonical_proof(fused):
     svc, ws, task_id = fused
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
     criteria = [
         {
             "id": "v-file",
@@ -223,7 +218,7 @@ async def test_invariant_violation_blocks_commit_after_canonical_proof(fused):
 
 async def test_model_probe_cannot_replace_canonical_proof(fused):
     svc, ws, task_id = fused
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
 
     with pytest.raises(TypeError, match="criteria_probes"):  # model arg removed
         await fusion.run_experiment(
@@ -248,7 +243,7 @@ async def test_model_probe_cannot_replace_canonical_proof(fused):
 
 async def test_fork_from_event_with_checkpoint(fused):
     svc, ws, task_id = fused
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
     timeline = await fusion.forker.timeline(task_id)
     assert timeline, "parent has events to fork from"
     seq = timeline[-1]["sequence"]
@@ -267,7 +262,7 @@ async def test_fork_from_event_with_checkpoint(fused):
 
 async def test_fusion_checkpoint_carries_semantic_state(fused):
     svc, ws, task_id = fused
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
 
     manifest = await fusion.capture_checkpoint(
         task_id=task_id,
@@ -290,7 +285,7 @@ async def test_fusion_checkpoint_carries_semantic_state(fused):
 async def test_synthesized_capability_with_shadow_provenance(fused):
     """Synthesis integrated with the orchestrator's proof chain."""
     svc, ws, task_id = fused
-    # FusionOrchestrator(svc) is the canonical entrypoint; the synthesis path is
+    # svc.fusion_orchestrator() is the canonical entrypoint; the synthesis path is
     # exercised through the capability adapter in test_fusion_capability.py.
     # Direct synthesis without a branch is now the synthesis engine's job.
     # This test exercises the branch path; for standalone synthesis use
@@ -344,7 +339,7 @@ async def test_synthesized_capability_binds_validation_to_exact_branch(fused):
         "UPDATE tasks SET acceptance_criteria = ? WHERE id = ?",
         (json.dumps(criteria), task_id),
     )
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
     experiment = await fusion.run_experiment(
         task_id=task_id,
         proposal=[
@@ -365,16 +360,11 @@ async def test_synthesized_capability_binds_validation_to_exact_branch(fused):
     branch = fusion.shadow.get_branch(experiment.branch_id)
     assert branch is not None
     before = await fusion.shadow.workspace_fingerprint(branch.shadow_workspace.root)
-    from athena.protocol.fusion import SynthesisFromBranchRequest
-
-    outcome = await fusion.synthesize_from_branch(
-        SynthesisFromBranchRequest(
-            branch_id=branch.id,
-            task_id=task_id,
-            mutations=tuple(dict(m) for m in branch.mutations),
-            verification=tuple(dict(v) for v in branch.verification),
-        )
+    from athena.capabilities.fusion_operations import (
+        build_synthesis_request as _build_synthesis_request,
     )
+
+    outcome = await fusion.synthesize_from_branch(_build_synthesis_request(branch, task_id))
     assert outcome["branch_id"] == branch.id
     assert outcome["workspace_fingerprint"] == before
     assert outcome["verification_environment"] is None
@@ -393,16 +383,11 @@ async def test_fusion_orchestrator_accepts_explicit_ports(tmp_path):
     )
     checkpoints = CheckpointManager(root=str(tmp_path / "ckpts"))
 
-    fusion = FusionOrchestrator(
-        ports={
-            "shadow": shadow,
-            "checkpoints": checkpoints,
-            "store_tasks": None,
-            "default_workspace": None,
-            "world_state_factory": None,
-            "synthesis_ref": None,
-        }
-    )
+    from athena.fusion.ports import FusionPorts
+    fusion = FusionOrchestrator(FusionPorts(
+        shadow=shadow,
+        checkpoints=checkpoints,
+    ))
     assert fusion.service is None
     assert fusion.shadow is shadow
     assert fusion.checkpoints is checkpoints
@@ -412,7 +397,6 @@ async def test_composed_generated_capability_speculative_reality_and_provenance(
     """Qualify branch→workflow materialization, speculative reality, and provenance."""
     from athena.kernel.termination import TerminationDecision
     from athena.protocol.tasks import TaskStatus
-    from athena.protocol.fusion import SynthesisFromBranchRequest
 
     svc, ws, task_id = fused
     criteria = [
@@ -427,7 +411,7 @@ async def test_composed_generated_capability_speculative_reality_and_provenance(
         "UPDATE tasks SET acceptance_criteria = ? WHERE id = ?",
         (json.dumps(criteria), task_id),
     )
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
     experiment = await fusion.run_experiment(
         task_id=task_id,
         proposal=[
@@ -448,14 +432,11 @@ async def test_composed_generated_capability_speculative_reality_and_provenance(
     branch = fusion.shadow.get_branch(experiment.branch_id)
     assert branch is not None
 
-    generated = await fusion.synthesize_from_branch(
-        SynthesisFromBranchRequest(
-            branch_id=branch.id,
-            task_id=task_id,
-            mutations=tuple(dict(m) for m in branch.mutations),
-            verification=tuple(dict(v) for v in branch.verification),
-        )
+    from athena.capabilities.fusion_operations import (
+        build_synthesis_request as _build_synthesis_request,
     )
+
+    generated = await fusion.synthesize_from_branch(_build_synthesis_request(branch, task_id))
     assert generated["admitted"] is True
     workflow_id = generated["workflow_id"]
     assert workflow_id
@@ -486,7 +467,7 @@ async def test_composed_generated_capability_speculative_reality_and_provenance(
 async def test_composed_branch_synthesis_rejects_cross_branch_workspace(fused):
     """A branch evidence bundle cannot materialize another branch's mechanism."""
     svc, ws, task_id = fused
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
     criteria = [
         {
             "id": "branch-source",
@@ -525,17 +506,14 @@ async def test_composed_branch_synthesis_rejects_cross_branch_workspace(fused):
     first = fusion.shadow.get_branch(first_id)
     second = fusion.shadow.get_branch(second_id)
     assert first is not None and second is not None
-    from athena.protocol.fusion import SynthesisFromBranchRequest
+    from athena.capabilities.fusion_operations import (
+        build_synthesis_request as _build_synthesis_request,
+    )
 
     # A request for branch one with branch two's task binding is rejected
     # by the branch registry identity check. This proves that branch
     # evidence is bound to exactly one branch/task identity.
-    wrong_task_request = SynthesisFromBranchRequest(
-        branch_id=first.id,
-        task_id="some-other-task",
-        mutations=tuple(dict(m) for m in first.mutations),
-        verification=tuple(dict(v) for v in first.verification),
-    )
+    wrong_task_request = _build_synthesis_request(first, "some-other-task")
     with pytest.raises(ValueError, match="unavailable for this task"):
         await fusion.synthesize_from_branch(wrong_task_request)
     # No workflow or capability is created in the real workspace.
@@ -546,7 +524,7 @@ async def test_composed_generation_cancellation_keeps_branch_and_reality_clean(f
     import asyncio
 
     svc, ws, task_id = fused
-    fusion = FusionOrchestrator(svc)
+    fusion = svc.fusion_orchestrator()
     criteria = [
         {
             "id": "branch-source",
@@ -585,17 +563,12 @@ async def test_composed_generation_cancellation_keeps_branch_and_reality_clean(f
         return await original_validate(*args, **kwargs)
 
     monkeypatch.setattr(svc._synthesis, "validate", slow_validate)
-    from athena.protocol.fusion import SynthesisFromBranchRequest
+    from athena.capabilities.fusion_operations import (
+        build_synthesis_request as _build_synthesis_request,
+    )
 
     pending = asyncio.create_task(
-        fusion.synthesize_from_branch(
-            SynthesisFromBranchRequest(
-                branch_id=branch.id,
-                task_id=task_id,
-                mutations=tuple(dict(m) for m in branch.mutations),
-                verification=tuple(dict(v) for v in branch.verification),
-            )
-        )
+        fusion.synthesize_from_branch(_build_synthesis_request(branch, task_id))
     )
     await asyncio.sleep(0)
     pending.cancel()

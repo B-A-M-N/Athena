@@ -108,6 +108,8 @@ class TraceBundle:
             environment_fingerprint=str(data.get("environment_fingerprint") or ""),
         )
         provided_digest = str(data.get("bundle_digest") or "")
-        if provided_digest and provided_digest != bundle.digest():
+        if not provided_digest:
+            raise ValueError("TraceBundle requires bundle_digest")
+        if provided_digest != bundle.digest():
             raise ValueError("TraceBundle digest mismatch")
         return bundle

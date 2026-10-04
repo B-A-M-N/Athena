@@ -21,7 +21,18 @@ from typing import Any, List, Mapping
 from athena.protocol.events import EventCategory, make_event
 from athena.protocol.ids import new_id
 from athena.protocol.messages import Provenance, SourceType, TrustClass, utcnow
-from athena.skills.models import Skill, SkillCandidate
+from athena.skills.candidate_codec import (
+    candidate_from_record as _candidate_from_record,
+    candidate_record as _candidate_record,
+)
+from athena.skills.evidence_rows import (
+    OUTCOME_COLUMNS,
+    outcome_row,
+    selection_rows,
+)
+from athena.skills.outcome_evidence import accumulate_outcome, classify_outcome
+from athena.skills.candidate_model import SkillCandidate
+from athena.skills.models import Skill
 from athena.skills.candidate_lifecycle import SkillCandidateLifecycle
 from athena.skills.validator import SkillValidator
 from athena.state.database import Database
@@ -278,52 +289,13 @@ class SkillLifecycle:
         tool arguments.  It is a qualification record, never an authority to
         activate a skill.
         """
-        count = 0
-        for record in records:
-            skill_id = str(record.get("skill_id") or "").strip()
-            if not skill_id:
-                continue
-            try:
-                version = int(record.get("version") or 1)
-            except (TypeError, ValueError):
-                continue
-            payload = {
-                "record_kind": "skill_selection",
-                "skill_id": skill_id,
-                "version": version,
-                "task_id": str(task_id),
-                "task_class": str(record.get("task_class") or "general"),
-                "environment_fingerprint": str(record.get("environment_fingerprint") or ""),
-                "score": float(record.get("score") or 0.0),
-                "applicable": bool(record.get("applicable")),
-                "selected": bool(record.get("selected")),
-                "reason": str(record.get("reason") or ""),
-                "evidence": [str(item) for item in (record.get("evidence") or ())],
-            }
+        rows = selection_rows(records, task_id=task_id)
+        for row in rows:
             await self._db.execute(
-                "INSERT INTO skill_evidence("
-                "id, skill_id, version, task_id, task_class, "
-                "environment_fingerprint, evidence_kind, outcome, passed, "
-                "cancelled, verified, payload, created_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    new_id("skill_evidence"),
-                    skill_id,
-                    version,
-                    str(task_id),
-                    payload["task_class"],
-                    payload["environment_fingerprint"],
-                    "selection",
-                    "selected" if payload["selected"] else "eligible",
-                    None,
-                    False,
-                    None,
-                    json.dumps(payload, sort_keys=True),
-                    utcnow().isoformat(),
-                ),
+                f"INSERT INTO skill_evidence({OUTCOME_COLUMNS}) VALUES({', '.join('?' * 14)})",
+                row,
             )
-            count += 1
-        return count
+        return len(rows)
 
     async def record_outcome(
         self,
@@ -353,38 +325,18 @@ class SkillLifecycle:
                 "expected_version": version,
                 "active_version": skill.version,
             }
+        classification = classify_outcome(passed, failure)
+        cancelled = classification.cancelled
+        verified = classification.verified
         metadata = dict(skill.metadata)
         athena = dict(metadata.get("athena") or {})
-        evidence = dict(athena.get("evidence") or {})
-        status = str((failure or {}).get("status") or "COMPLETE")
-        cancelled = status.casefold() == "cancelled"
-        verified = bool((failure or {}).get("verified", status == "COMPLETE"))
-        outcome_kind = (
-            "cancelled"
-            if cancelled
-            else "verification_passed"
-            if verified and passed
-            else "verification_failed"
+        evidence = accumulate_outcome(
+            dict(athena.get("evidence") or {}),
+            classification,
+            version=version,
+            task_id=task_id,
+            failure=failure,
         )
-        evidence_key = (
-            "cancelled_reuses" if cancelled else "verified_reuses" if passed else "failed_reuses"
-        )
-        evidence[evidence_key] = int(evidence.get(evidence_key) or 0) + 1
-        history = list(evidence.get("outcomes") or [])
-        history.append(
-            {
-                "task_id": task_id,
-                "passed": passed if not cancelled else None,
-                "cancelled": cancelled,
-                "verified": verified,
-                "failure": dict(failure or {}),
-                "version": version,
-                "at": utcnow().isoformat(),
-            }
-        )
-        evidence["outcomes"] = history[-32:]
-        evidence["refinement_required"] = bool(evidence.get("failed_reuses"))
-        evidence["reliability"] = _reliability_score(evidence)
         athena["evidence"] = evidence
         metadata["athena"] = athena
         await self._db.execute(
@@ -392,26 +344,19 @@ class SkillLifecycle:
             (json.dumps(metadata), utcnow().isoformat(), skill_id, version),
         )
         await self._db.execute(
-            "INSERT INTO skill_evidence("
-            "id, skill_id, version, task_id, task_class, "
-            "environment_fingerprint, evidence_kind, outcome, passed, "
-            "cancelled, verified, materially_contributed, payload, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                new_id("skill_evidence"),
-                skill_id,
-                version,
-                str(task_id or ""),
-                str(task_class or "unknown"),
-                str(environment_fingerprint or ""),
-                "outcome",
-                outcome_kind,
-                None if cancelled else passed,
-                cancelled,
-                verified,
-                materially_contributed,
-                json.dumps({"failure": dict(failure or {})}, sort_keys=True),
-                utcnow().isoformat(),
+            f"INSERT INTO skill_evidence({OUTCOME_COLUMNS}) VALUES({', '.join('?' * 14)})",
+            outcome_row(
+                skill_id=skill_id,
+                version=version,
+                task_id=task_id,
+                task_class=task_class,
+                environment_fingerprint=environment_fingerprint,
+                outcome_kind=classification.outcome_kind,
+                passed=None if cancelled else passed,
+                cancelled=cancelled,
+                verified=verified,
+                materially_contributed=materially_contributed,
+                failure=failure,
             ),
         )
         await self._emit(
@@ -564,16 +509,6 @@ class SkillLifecycle:
         await self._emit(ev_type, payload, task_id=task_id)
 
 
-def _reliability_score(evidence: Mapping[str, Any]) -> float:
-    """Return a bounded empirical reuse signal, never proposal confidence."""
-    passed = int(evidence.get("verified_reuses") or 0)
-    failed = int(evidence.get("failed_reuses") or 0)
-    total = passed + failed
-    if total == 0:
-        return 0.0
-    return round(max(0.0, min(1.0, (passed + 0.5) / (total + 1.0))), 6)
-
-
 def _candidate_draft_record(skill: Skill) -> dict[str, Any]:
     return {
         "id": skill.id,
@@ -588,157 +523,4 @@ def _candidate_draft_record(skill: Skill) -> dict[str, Any]:
     }
 
 
-def _candidate_record(row: Mapping[str, Any]) -> dict[str, Any]:
-    try:
-        draft = json.loads(str(row.get("draft") or "{}"))
-    except (TypeError, ValueError):
-        draft = {}
-    try:
-        evidence = json.loads(str(row.get("evidence") or "[]"))
-    except (TypeError, ValueError):
-        evidence = []
-    try:
-        metadata = json.loads(str(row.get("metadata") or "{}"))
-    except (TypeError, ValueError):
-        metadata = {}
-    return {
-        "id": str(row.get("id") or ""),
-        "type": "skill",
-        "name": str(row.get("name") or draft.get("name") or ""),
-        "draft": draft,
-        "source_task": str(row.get("source_task_id") or ""),
-        "evidence": evidence if isinstance(evidence, list) else [],
-        "observation_count": 1,
-        "last_observed_at": row.get("updated_at"),
-        "proposed_scope": draft.get("scope") or "user",
-        "trust": draft.get("trust") or TrustClass.AGENT_CURATED.value,
-        "conflicts": [],
-        "required_action": "operator_review",
-        "lifecycle_state": str(row.get("lifecycle_state") or "PENDING_REVIEW"),
-        "rationale": str(row.get("rationale") or ""),
-        "confidence": float(row.get("confidence") or 0.0),
-        "promoted_skill_id": row.get("promoted_skill_id"),
-        "target_skill": row.get("target_skill_id"),
-        "target_skill_version": row.get("target_skill_version"),
-        "metadata": metadata if isinstance(metadata, dict) else {},
-    }
-
-
-def _candidate_from_record(row: Mapping[str, Any]) -> SkillCandidate:
-    raw = json.loads(str(row.get("draft") or "{}"))
-    try:
-        trust = TrustClass(str(raw.get("trust") or TrustClass.AGENT_CURATED.value))
-    except ValueError:
-        trust = TrustClass.AGENT_CURATED
-    draft = Skill(
-        id=str(raw.get("id") or ""),
-        name=str(raw.get("name") or row.get("name") or ""),
-        description=str(raw.get("description") or ""),
-        body=str(raw.get("body") or ""),
-        triggers=tuple(str(item) for item in raw.get("triggers") or ()),
-        scope=str(raw.get("scope") or "user"),
-        trust=trust,
-        version=int(raw.get("version") or 1),
-        metadata=dict(raw.get("metadata") or {}),
-    )
-    try:
-        evidence = json.loads(str(row.get("evidence") or "[]"))
-    except (TypeError, ValueError):
-        evidence = []
-    return SkillCandidate(
-        draft=draft,
-        source_task_id=str(row.get("source_task_id") or ""),
-        target_skill=(str(row["target_skill_id"]) if row.get("target_skill_id") else None),
-        rationale=str(row.get("rationale") or ""),
-        evidence=tuple(str(item) for item in evidence or ()),
-        confidence=float(row.get("confidence") or 0.0),
-        target_skill_version=(
-            int(row["target_skill_version"])
-            if row.get("target_skill_version") is not None
-            else None
-        ),
-    )
-
-
-class SkillStore:
-    """Facade for the :class:`~athena.capabilities.skills.SkillsCapability`
-    wrapper and the context compiler (``search`` / ``trigger`` / ``load_active``).
-    Prefers a persistent :class:`SkillLifecycle`; falls back to a loader for
-    read-only search.
-    """
-
-    def __init__(self, loader=None, lifecycle=None) -> None:
-        self._loader = loader
-        self._lifecycle = lifecycle
-
-    async def search(self, query: str = "", *, limit: int = 10) -> list[Skill]:
-        if self._lifecycle is not None:
-            return await self._lifecycle.search(query=query, limit=limit)
-        loaded = await self._loader.load() if self._loader else []
-        if not query:
-            return loaded[:limit]
-        q = query.lower()
-        return [s for s in loaded if q in f"{s.name} {s.description} {s.body}".lower()][:limit]
-
-    async def trigger(
-        self, skill_id: str, arguments: Mapping[str, Any], *, task_id: str | None = None
-    ) -> Skill:
-        if self._lifecycle is not None:
-            return await self._lifecycle.trigger(skill_id, arguments, task_id=task_id)
-        raise KeyError(f"no such skill: {skill_id}")
-
-    async def record_selection_evidence(
-        self, records: list[dict[str, Any]], *, task_id: str
-    ) -> int:
-        if self._lifecycle is not None:
-            return await self._lifecycle.record_selection_evidence(records, task_id=task_id)
-        return 0
-
-    async def record_outcome(self, skill_id: str, **kwargs: Any) -> dict[str, Any]:
-        if self._lifecycle is not None:
-            return await self._lifecycle.record_outcome(skill_id, **kwargs)
-        return {"status": "unavailable", "skill_id": skill_id}
-
-    async def load_active(self) -> list[Skill]:
-        if self._lifecycle is not None:
-            return await self._lifecycle.list(active_only=True)
-        return await self._loader.load_active() if self._loader else []
-
-    async def refresh_file_backed(self) -> dict[str, Any]:
-        """Refresh file-backed skills without mutating the current turn.
-
-        The loader owns parsing and conflict detection. This facade only
-        reconciles newly discovered name/version pairs into the durable
-        lifecycle; unchanged-version content conflicts remain report-only.
-        """
-        if self._loader is None:
-            return {"status": "unavailable", "refreshed": 0, "installed": 0, "conflicts": []}
-        refreshed, conflicts = self._loader.refresh()
-        installed = 0
-        if self._lifecycle is not None:
-            existing = await self._lifecycle.list()
-            known = {(skill.name, skill.version) for skill in existing}
-            for skill in refreshed:
-                key = (skill.name, skill.version)
-                if key in known:
-                    continue
-                if any(
-                    conflict.get("name") == skill.name and conflict.get("version") == skill.version
-                    for conflict in conflicts
-                ):
-                    continue
-                await self._lifecycle.install(skill)
-                known.add(key)
-                installed += 1
-        result = {
-            "status": "conflicts" if conflicts else "refreshed",
-            "refreshed": len(refreshed),
-            "installed": installed,
-            "conflicts": conflicts,
-        }
-        if self._lifecycle is not None and self._lifecycle._refresh_event_sink is not None:
-            await self._lifecycle._refresh_event_sink(result)
-        return result
-
-
-__all__ = ["SkillLifecycle", "SkillStore"]
+__all__ = ["SkillLifecycle"]
