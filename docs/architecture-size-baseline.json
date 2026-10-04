@@ -448,7 +448,7 @@
       "SSHBackend": 263
     },
     "fusion/orchestrator.py": {
-      "FusionOrchestrator": 578
+      "FusionOrchestrator": 564
     },
     "kernel/continuations_coordinator.py": {
       "ContinuationCoordinator": 814
@@ -641,7 +641,7 @@
       "_run_step": 235
     },
     "fusion/orchestrator.py": {
-      "run_experiment": 208
+      "run_experiment": 203
     },
     "shadow/commit_mechanisms.py": {
       "rollback_partial_commit": 36

@@ -2,27 +2,6 @@
   "waivers": [
     {
       "family": "python",
-      "path": "reality/coordinator.py",
-      "old_budget": 662,
-      "new_budget": 668,
-      "rationale": "convergence refactor: added typed ports, public impact_for, and WorldStatePorts decomposition"
-    },
-    {
-      "family": "python",
-      "path": "service/service.py",
-      "old_budget": 1687,
-      "new_budget": 1696,
-      "rationale": "convergence refactor: added typed ports, public impact_for, and WorldStatePorts decomposition"
-    },
-    {
-      "family": "python",
-      "path": "worldstate/core.py",
-      "old_budget": 431,
-      "new_budget": 448,
-      "rationale": "convergence refactor: added typed ports, public impact_for, and WorldStatePorts decomposition"
-    },
-    {
-      "family": "python",
       "path": "shadow/engine.py",
       "old_budget": 1061,
       "new_budget": 1078,
