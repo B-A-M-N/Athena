@@ -295,3 +295,45 @@ async def test_multi_lock_cancellation_does_not_strand_locks():
     assert len(locks) == 2
     fresh.release_many(locks)
     assert len(fresh) == 0
+
+
+# --- Audit A-01: dispatcher late-complexity ledger regression -------------
+
+def _a01_dispatcher():
+    from athena.capabilities.dispatcher import CapabilityDispatcher
+    from athena.capabilities.registry import CapabilityRegistry
+    from athena.policy.engine import PolicyEngine
+
+    return CapabilityDispatcher(
+        CapabilityRegistry(),
+        PolicyEngine(),
+    )
+
+
+def test_release_task_sync_clears_all_task_indexes():
+    dispatcher = _a01_dispatcher()
+    task_id = "a01-terminal"
+    from asyncio import Semaphore
+
+    dispatcher._execution_semaphores[task_id] = Semaphore(1)
+    dispatcher._runtime_speculative_tasks.add(task_id)
+    dispatcher._late_complexity_escalations.add(task_id)
+    dispatcher._complexity_ledger[task_id] = "ledger-evidence"
+
+    dispatcher.release_task_sync(task_id)
+
+    assert task_id not in dispatcher._execution_semaphores
+    assert task_id not in dispatcher._runtime_speculative_tasks
+    assert task_id not in dispatcher._late_complexity_escalations
+    assert task_id not in dispatcher._complexity_ledger
+
+
+def test_mark_late_complexity_escalation_preserves_ledger():
+    dispatcher = _a01_dispatcher()
+    task_id = "a01-escalated"
+    dispatcher._complexity_ledger[task_id] = "ledger-before"
+
+    dispatcher.mark_late_complexity_escalation(task_id)
+
+    assert task_id in dispatcher._late_complexity_escalations
+    assert dispatcher._complexity_ledger[task_id] == "ledger-before"

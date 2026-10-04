@@ -56,3 +56,83 @@ def test_non_english_objective_is_not_definite_response():
     """A non-English objective is not classified as response-only by default."""
     task = _task("このファイルを修正してください")
     assert is_action_turn(task) is True
+
+
+# --- Audit A-04/A-05: structured disclosure drives fallback ----------------
+
+def test_disclosure_inputs_read_mapping_not_getattr():
+    from athena.context.disclosure import _disclosure_inputs_from_task
+
+    task = _task(
+        "cfg",
+        work_intent=WorkIntent.MUTATION,
+    )
+    task = TaskSpec(
+        id="t-inputs",
+        objective="cfg",
+        work_intent=WorkIntent.MUTATION,
+        metadata={
+            "_capability_needs": ({"required_capability": "fs"},),
+            "_discovery_gaps": (),
+        },
+    )
+    inputs = _disclosure_inputs_from_task(task)
+    assert inputs.exact_capability_ids == ("fs",)
+    assert inputs.work_intent is WorkIntent.MUTATION
+
+
+def test_structured_capability_beats_lexical_miss():
+    from athena.context.disclosure import fallback_bundle
+
+    class _D:
+        def __init__(self, id):
+            self.id = id
+
+    descriptors = [_D("fs"), _D("execute"), _D("capabilities")]
+    task = TaskSpec(
+        id="t-lex",
+        objective="actualiza la configuración",
+        work_intent=WorkIntent.MUTATION,
+        metadata={"_capability_needs": ({"required_capability": "fs"},)},
+    )
+    bundle = fallback_bundle(descriptors, task)
+    assert "fs" in {d.id for d in bundle}
+    assert "capabilities" in {d.id for d in bundle}
+
+
+def test_non_english_intent_gets_foundational_surface():
+    from athena.context.disclosure import fallback_bundle
+
+    class _D:
+        def __init__(self, id):
+            self.id = id
+
+    descriptors = [_D("fs"), _D("execute"), _D("capabilities")]
+    for objective in ("edit the config", "actualiza la configuración", "cfg"):
+        task = TaskSpec(
+            id="t-int",
+            objective=objective,
+            work_intent=WorkIntent.MUTATION,
+            metadata={},
+        )
+        bundle = fallback_bundle(descriptors, task)
+        assert {"fs", "execute"} <= {d.id for d in bundle}, objective
+
+
+def test_response_turn_lexical_not_used():
+    from athena.context.disclosure import fallback_bundle
+
+    class _D:
+        def __init__(self, id):
+            self.id = id
+
+    descriptors = [_D("fs"), _D("capabilities")]
+    task = TaskSpec(
+        id="t-resp",
+        objective="fix the failing test",
+        work_intent=WorkIntent.RESPONSE,
+        metadata={},
+    )
+    bundle = fallback_bundle(descriptors, task)
+    assert "fs" not in {d.id for d in bundle}
+    assert "capabilities" in {d.id for d in bundle}

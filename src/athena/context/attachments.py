@@ -45,15 +45,60 @@ from athena.protocol.messages import (
 )
 from athena.protocol.tasks import TaskSpec
 
-def required_file_check(ref_uri: str) -> bool:
-    """Return True for an existing file (already readable), False for a virtual URI."""
-    import os
-    if not os.path.isabs(ref_uri):
-        return False
-    return not os.path.exists(ref_uri)
+__all__ = ["process_attachments", "resolve_attached_file"]
 
 
-__all__ = ["process_attachments"]
+def resolve_attached_file(task: TaskSpec, ref_uri: str) -> str:
+    """Resolve a required local-file attachment to a contained, readable path.
+
+    Relative references anchor to the task workspace.  The resolved path must
+    exist, be a regular file, and stay inside the workspace when one is set.
+    Raises :class:`ContextIntegrityError` on any boundary violation so callers
+    can fail closed or degrade visibly for optional refs.
+    """
+    from pathlib import Path
+
+    path = Path(ref_uri)
+    if not path.is_absolute():
+        if task.workspace is None:
+            raise ContextIntegrityError(
+                f"relative file attachment has no workspace: {ref_uri}"
+            )
+        path = Path(task.workspace.root) / path
+
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as exc:
+        raise ContextIntegrityError(
+            f"attached file does not exist: {ref_uri}", cause=exc
+        ) from exc
+
+    if task.workspace is not None:
+        try:
+            root = Path(task.workspace.root).resolve(strict=True)
+        except OSError as exc:
+            raise ContextIntegrityError(
+                f"workspace root unavailable: {task.workspace.root}", cause=exc
+            ) from exc
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            raise ContextIntegrityError(
+                f"attached file escapes workspace: {ref_uri}"
+            ) from None
+
+    if not resolved.is_file():
+        raise ContextIntegrityError(f"attached file is not a regular file: {ref_uri}")
+
+    try:
+        with resolved.open("rb"):
+            pass
+    except OSError as exc:
+        raise ContextIntegrityError(
+            f"attached file is not readable: {ref_uri}", cause=exc
+        ) from exc
+
+    return str(resolved)
 
 
 async def process_attachments(
@@ -87,12 +132,16 @@ async def process_attachments(
         elif isinstance(att, dict):
             from athena.protocol.tasks import ContextRef
 
+            required = att.get("required", True)
+            if not isinstance(required, bool):
+                raise ValueError("attachment required must be a boolean")
             att = ContextRef(
                 kind=str(att.get("kind", "file")),
                 ref=str(att.get("ref", att.get("uri", ""))),
                 source_id=att.get("source_id"),
                 summary=att.get("summary"),
                 mime_type=att.get("mime_type"),
+                required=required,
             )
             # Fall through to the same canonical ContextRef handling.
             entries.extend(
@@ -170,12 +219,14 @@ async def process_attachments(
                         block = ArtifactRefBlock(type="artifact_ref", uri=ref.uri, ref=ref)
                         ref_uri = ref.uri
                 if block is None:
-                    if att.kind == "file" and required_file_check(ref_uri):
-                        raise FileNotFoundError(f"file not found: {ref_uri}")
+                    if att.kind == "file":
+                        ref_uri = resolve_attached_file(task, ref_uri)
                     # file/session/task refs become explicit file_ref blocks
                     block = _block_for(att.kind, str(ref_uri), mime)
             except Exception as exc:
-                required = bool(getattr(att, "required", True))
+                required = getattr(att, "required", True)
+                if not isinstance(required, bool):
+                    raise ValueError("attachment required must be a boolean")
                 if required:
                     raise ContextIntegrityError(
                         f"required attachment unavailable: {att.kind} {ref_uri}",

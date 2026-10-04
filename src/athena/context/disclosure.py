@@ -22,17 +22,20 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from athena.context.fallback import fallback_bundle_ids as _fallback_bundle_ids
 from athena.context.scoring import DEFAULT_FALLBACK_BUNDLE as _DEFAULT_FALLBACK_BUNDLE
 from athena.protocol.capabilities import CapabilityDescriptor
 from athena.protocol.errors import CapabilityReadinessError
+from athena.protocol.evidence import WorkIntent
 from athena.protocol.tasks import TaskSpec, capability_id_permitted
 from athena.strategy import is_explicit_response_turn
 
 __all__ = [
     "REFLECTION_CAPABILITY_ID",
+    "CapabilityDisclosureInputs",
     "load_capability_surface",
     "ensure_reflection_visible",
     "fallback_bundle",
@@ -43,25 +46,51 @@ __all__ = [
 REFLECTION_CAPABILITY_ID = "capabilities"
 
 
-def _disclosure_inputs_from_task(task: TaskSpec) -> dict:
+@dataclass(frozen=True)
+class CapabilityDisclosureInputs:
+    """Structured inputs that govern capability fallback disclosure.
+
+    The natural-language objective is a ranking signal; these fields are the
+    authority for what a miss must keep visible.
+    """
+
+    work_class: Any | None
+    work_intent: WorkIntent | None
+    exact_capability_ids: tuple[str, ...]
+    capability_needs: tuple[Mapping[str, Any], ...]
+    discovery_gaps: tuple[Mapping[str, Any], ...]
+
+
+def _disclosure_inputs_from_task(task: TaskSpec) -> CapabilityDisclosureInputs:
     """Derive structured disclosure inputs from the task contract."""
     plan = getattr(task, "execution_plan", None)
     work_class = getattr(plan, "work_class", None) if plan is not None else None
     work_intent = getattr(task, "work_intent", None)
+    metadata = task.metadata or {}
     capability_needs = tuple(
-        getattr(task.metadata or {}, "_capability_needs", ())
-        or ()
+        item
+        for item in (metadata.get("_capability_needs", ()) or ())
+        if isinstance(item, Mapping)
     )
     discovery_gaps = tuple(
-        getattr(task.metadata or {}, "_discovery_gaps", ())
-        or ()
+        item
+        for item in (metadata.get("_discovery_gaps", ()) or ())
+        if isinstance(item, Mapping)
     )
-    return {
-        "work_class": work_class,
-        "work_intent": str(getattr(work_intent, "value", work_intent) or "") or None,
-        "capability_needs": capability_needs,
-        "discovery_gaps": discovery_gaps,
-    }
+    exact_ids = tuple(
+        dict.fromkeys(
+            str(item.get("required_capability") or "")
+            for item in (*capability_needs, *discovery_gaps)
+            if item.get("required_capability")
+        )
+    )
+    return CapabilityDisclosureInputs(
+        work_class=work_class,
+        work_intent=work_intent if isinstance(work_intent, WorkIntent) else None,
+        exact_capability_ids=exact_ids,
+        capability_needs=capability_needs,
+        discovery_gaps=discovery_gaps,
+    )
 
 
 def is_definite_response_turn(task: TaskSpec) -> bool:
@@ -78,11 +107,16 @@ def is_definite_response_turn(task: TaskSpec) -> bool:
 
 def is_action_turn(task: TaskSpec) -> bool:
     """Return whether the task is structurally a work-bearing turn."""
-    if getattr(getattr(task, "work_intent", None), "value", None) in (
+    intent = getattr(task, "work_intent", None)
+    intent_value = getattr(intent, "value", None)
+    if intent_value == "response":
+        return False
+    if intent_value in (
         "execution",
         "mutation",
         "external_action",
         "artifact",
+        "observation",
     ):
         return True
     return not is_explicit_response_turn(task.objective)
@@ -106,18 +140,40 @@ def ensure_reflection_visible(
     return [*selected, reflection]
 
 
+_INTENT_FALLBACK_BUNDLES: dict[str, tuple[str, ...]] = {
+    WorkIntent.EXECUTION.value: ("fs", "execute"),
+    WorkIntent.MUTATION.value: ("fs", "execute"),
+    WorkIntent.EXTERNAL_ACTION.value: ("execute",),
+    WorkIntent.ARTIFACT.value: ("fs",),
+    WorkIntent.OBSERVATION.value: ("memory", "session_search"),
+}
+
+
 def fallback_bundle(
     descriptors: list[CapabilityDescriptor],
     task: TaskSpec,
 ) -> list[CapabilityDescriptor]:
     """Assemble the smallest need-compatible fallback surface for a miss.
 
-    The bundle always leads with the reflection affordance (so the model can
-    still search explicitly) and adds at most the primitives that match the
-    turn's apparent need.  Total disclosure stays far below the full registry.
+    Structured inputs are the authority: exact required capability IDs and
+    typed work intent select the primitives.  Lexical objective analysis is
+    a legacy signal used only for unclassified tasks.  The bundle always
+    leads with the reflection affordance and stays far below the full
+    registry.
     """
     available = {descriptor.id for descriptor in descriptors}
-    needed = _fallback_bundle_ids(task.objective)
+    inputs = _disclosure_inputs_from_task(task)
+    # Structured exact requirements first, then typed intent, then lexical.
+    needed: list[str] = list(inputs.exact_capability_ids)
+    for capability_id in _INTENT_FALLBACK_BUNDLES.get(
+        inputs.work_intent.value if inputs.work_intent is not None else "", ()
+    ):
+        if capability_id not in needed:
+            needed.append(capability_id)
+    if not inputs.exact_capability_ids and inputs.work_intent is None:
+        for capability_id in _fallback_bundle_ids(task.objective):
+            if capability_id not in needed:
+                needed.append(capability_id)
     bundle: list[CapabilityDescriptor] = []
     for capability_id in needed:
         if capability_id in available:
@@ -129,7 +185,7 @@ def fallback_bundle(
     # default workspace-observation bundle rather than shipping reflection
     # alone -- a bare affordance is not a way to look.
     primitives = [item for item in bundle if item.id != REFLECTION_CAPABILITY_ID]
-    if not primitives:
+    if not primitives and inputs.work_intent is None:
         for capability_id in _DEFAULT_FALLBACK_BUNDLE:
             if capability_id in available:
                 descriptor = next((item for item in descriptors if item.id == capability_id), None)

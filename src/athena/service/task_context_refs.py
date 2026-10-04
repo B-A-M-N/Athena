@@ -15,6 +15,9 @@ def context_refs_from_attachments(attachments) -> list[ContextRef]:
         if isinstance(att, ContextRef):
             refs.append(att)
         elif hasattr(att, "uri") and hasattr(att, "mime_type"):
+            required = getattr(att, "required", True)
+            if not isinstance(required, bool):
+                raise ValueError("attachment required must be a boolean")
             refs.append(
                 ContextRef(
                     kind="artifact",
@@ -22,9 +25,13 @@ def context_refs_from_attachments(attachments) -> list[ContextRef]:
                     source_id=getattr(att, "id", None),
                     summary=getattr(att, "producer", None),
                     mime_type=getattr(att, "mime_type", None),
+                    required=required,
                 )
             )
         elif isinstance(att, dict):
+            required = att.get("required", True)
+            if not isinstance(required, bool):
+                raise ValueError("attachment required must be a boolean")
             refs.append(
                 ContextRef(
                     kind=att.get("kind", "artifact"),
@@ -32,6 +39,7 @@ def context_refs_from_attachments(attachments) -> list[ContextRef]:
                     source_id=att.get("source_id"),
                     summary=att.get("summary"),
                     mime_type=att.get("mime_type"),
+                    required=required,
                 )
             )
     return refs

@@ -206,12 +206,11 @@ class CapabilityDispatcher:
         self._execution_semaphores.pop(task_id, None)
         self._runtime_speculative_tasks.discard(task_id)
         self._late_complexity_escalations.discard(task_id)
+        self._complexity_ledger.pop(task_id, None)
+
     def mark_late_complexity_escalation(self, task_id: str) -> None:
         """Mark a task as having escalated in complexity after admission."""
         self._late_complexity_escalations.add(task_id)
-
-
-        self._complexity_ledger.pop(task_id, None)
 
     # ------------------------------------------------------------------ #
     # Event emission

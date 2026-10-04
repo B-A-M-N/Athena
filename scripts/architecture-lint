@@ -1079,7 +1079,7 @@ def _architecture_reference(root: Path) -> str | None:
                 merge_base = _git_output(root, "merge-base", "HEAD", candidate)
                 if merge_base:
                     return merge_base
-    return _git_output(root, "rev-parse", "--verify", "HEAD^{commit}")
+    return _git_output(root, "rev-parse", "--verify", "HEAD^")
 
 
 def _load_budget_map(value: object, *, label: str) -> tuple[dict[str, int] | None, str | None]:
