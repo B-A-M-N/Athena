@@ -2,10 +2,17 @@
   "waivers": [
     {
       "family": "python",
-      "path": "state/database.py",
-      "old_budget": 979,
-      "new_budget": 1002,
-      "rationale": "reader quarantine and health diagnostics added"
+      "path": "service/service.py",
+      "old_budget": 1696,
+      "new_budget": 1725,
+      "rationale": "CoreWiringResult composition boundary: registration returns typed result instead of setattr on owner"
+    },
+    {
+      "family": "python",
+      "path": "service/core_capabilities.py",
+      "old_budget": 481,
+      "new_budget": 499,
+      "rationale": "CoreWiringResult dataclass added for typed composition boundary"
     }
   ]
 }

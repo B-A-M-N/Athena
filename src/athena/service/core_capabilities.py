@@ -18,9 +18,36 @@ from athena.capabilities.git import GitCapability
 from athena.capabilities.memory import MemoryCapability
 from athena.capabilities.skills import SkillsCapability
 from athena.policy.credentials import SecretError
+from dataclasses import dataclass
+
 from athena.service.core_capability_ports import CoreCapabilityComposition
 
 _logger = logging.getLogger("athena.service")
+
+
+@dataclass(frozen=True)
+class CoreWiringResult:
+    """Mutable wiring state produced by capability registration.
+
+    The caller (service composition root) owns its own attribute writes;
+    this result carries the constructed resources so registration never
+    reaches into owner internals.
+    """
+
+    synthesis: Any = None
+    checkpoints: Any = None
+    terminals: Any = None
+    debugger: Any = None
+    database: Any = None
+    watches: Any = None
+    watch_registry: Any = None
+    external_delegate_manager: Any = None
+    optional_capability_health: Any = None
+    processes: Any = None
+    computer: Any = None
+    browser: Any = None
+    computer_health: Any = None
+    browser_health: Any = None
 
 
 async def register_core_capabilities(
@@ -32,7 +59,7 @@ async def register_core_capabilities(
     memory: Any,
     skills_store: Any,
     research_store: Any | None = None,
-) -> None:
+) -> CoreWiringResult:
     ports = CoreCapabilityComposition(
         execution=execution,
         dispatcher=getattr(owner, "_dispatcher", None),
@@ -165,7 +192,6 @@ async def register_core_capabilities(
     fabric = ports.fabric
     if fabric is None:
         raise RuntimeError("capability fabric is not constructed")
-    setattr(owner, "_synthesis", ports.synthesis)
     ports.synthesis.bind_proof_sink(fabric.update_generated_proof)
     registry.register(
         ScratchCapability(
@@ -443,34 +469,9 @@ async def register_core_capabilities(
     from athena.capabilities.fusion import FusionCapability
 
     if ports.checkpoints is not None:
-        setattr(owner, "_checkpoints", ports.checkpoints)
-    registry.register(FusionCapability(ports.fusion_orchestrator()))
+        registry.register(FusionCapability(ports.fusion_orchestrator()))
 
     # Write back mutable wiring state so other authorities can read it.
-    if ports.terminals is not None:
-        setattr(owner, "_terminals", ports.terminals)
-    if ports.debugger is not None:
-        setattr(owner, "_debugger", ports.debugger)
-    if ports.database is not None:
-        setattr(owner, "_database", ports.database)
-    if ports.watches is not None:
-        setattr(owner, "_watches", ports.watches)
-    if ports.watch_registry is not None:
-        setattr(owner, "_watch_registry", ports.watch_registry)
-    if ports.external_delegate_manager is not None:
-        setattr(owner, "_external_delegate_manager", ports.external_delegate_manager)
-    if ports.optional_capability_health is not None:
-        setattr(owner, "_optional_capability_health", ports.optional_capability_health)
-    if ports.processes is not None:
-        setattr(owner, "_processes", ports.processes)
-    if ports.computer is not None:
-        setattr(owner, "_computer", ports.computer)
-    if ports.browser is not None:
-        setattr(owner, "_browser", ports.browser)
-    if ports.computer_health is not None:
-        setattr(owner, "_computer_health", ports.computer_health)
-    if ports.browser_health is not None:
-        setattr(owner, "_browser_health", ports.browser_health)
 
     # Capability-owned resource teardown (P1-32).
     if ports.terminals is not None:
@@ -479,3 +480,20 @@ async def register_core_capabilities(
         ports.register_shutdown_hook("debugger_sessions", ports.debugger.close_all)
     if ports.watch_registry is not None:
         ports.register_shutdown_hook("watch_registry", ports.watch_registry.close)
+
+    return CoreWiringResult(
+        synthesis=ports.synthesis,
+        checkpoints=ports.checkpoints,
+        terminals=ports.terminals,
+        debugger=ports.debugger,
+        database=ports.database,
+        watches=ports.watches,
+        watch_registry=ports.watch_registry,
+        external_delegate_manager=ports.external_delegate_manager,
+        optional_capability_health=ports.optional_capability_health,
+        processes=ports.processes,
+        computer=ports.computer,
+        browser=ports.browser,
+        computer_health=ports.computer_health,
+        browser_health=ports.browser_health,
+    )

@@ -316,7 +316,7 @@
     "service/budget_cleanup.py": 69,
     "service/candidates.py": 882,
     "service/config.py": 1402,
-    "service/core_capabilities.py": 481,
+    "service/core_capabilities.py": 499,
     "service/interaction.py": 570,
     "service/lifecycle.py": 359,
     "service/mcp_runtime.py": 291,
@@ -331,7 +331,7 @@
     "service/recovery.py": 208,
     "service/resource_finalizer.py": 604,
     "service/self_host.py": 308,
-    "service/service.py": 1696,
+    "service/service.py": 1725,
     "service/stop_sequence.py": 44,
     "service/task_api.py": 388,
     "service/task_intake.py": 283,
@@ -487,7 +487,7 @@
       "SelfHostService": 268
     },
     "service/service.py": {
-      "AthenaService": 1537
+      "AthenaService": 1566
     },
     "shadow/engine.py": {
       "ShadowEngine": 901

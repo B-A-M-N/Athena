@@ -1397,7 +1397,7 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
         """Compose core capabilities through the extracted registration owner."""
         from athena.service.core_capabilities import register_core_capabilities
 
-        await register_core_capabilities(
+        wiring = await register_core_capabilities(
             self,
             registry=registry,
             workspace=workspace,
@@ -1406,6 +1406,35 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
             skills_store=skills_store,
             research_store=research_store,
         )
+        # The composition root owns its own attribute writes.
+        if wiring.synthesis is not None:
+            self._synthesis = wiring.synthesis
+        if wiring.checkpoints is not None:
+            self._checkpoints = wiring.checkpoints
+        if wiring.terminals is not None:
+            self._terminals = wiring.terminals
+        if wiring.debugger is not None:
+            self._debugger = wiring.debugger
+        if wiring.database is not None:
+            self._database = wiring.database
+        if wiring.watches is not None:
+            self._watches = wiring.watches
+        if wiring.watch_registry is not None:
+            self._watch_registry = wiring.watch_registry
+        if wiring.external_delegate_manager is not None:
+            self._external_delegate_manager = wiring.external_delegate_manager
+        if wiring.optional_capability_health is not None:
+            self._optional_capability_health = wiring.optional_capability_health
+        if wiring.processes is not None:
+            self._processes = wiring.processes
+        if wiring.computer is not None:
+            self._computer = wiring.computer
+        if wiring.browser is not None:
+            self._browser = wiring.browser
+        if wiring.computer_health is not None:
+            self._computer_health = wiring.computer_health
+        if wiring.browser_health is not None:
+            self._browser_health = wiring.browser_health
 
     def register_shutdown_hook(self, name: str, hook) -> None:
         """Register a capability-owned resource teardown (P1-32)."""
