@@ -157,7 +157,9 @@ async def test_self_host_restart_rehydrates_verified_candidate_before_apply(serv
         state_root=str(engine._state_root),
     )
     restored_gate = RealityGate(restored_engine)
+    svc._dispatcher.unseal()
     svc._dispatcher.set_reality_gate(restored_gate)
+    svc._dispatcher.seal()
     restored = restored_engine.get_branch(branch.id)
 
     assert restored is not None

@@ -111,7 +111,11 @@ async def register_core_capabilities(
     )
     from athena.capabilities.artifacts import ArtifactCapability
 
-    registry.register(FilesystemCapability(workspace))
+    registry.register(FilesystemCapability(
+        workspace,
+        mutation_store=ports.store_mutations,
+        artifact_store=ports.artifacts,
+    ))
 
     registry.register(GitCapability(candidate_resolver=ports.candidate_git_view))
     if ports.artifacts is not None:
@@ -468,8 +472,12 @@ async def register_core_capabilities(
     )
     from athena.capabilities.fusion import FusionCapability
 
-    if ports.checkpoints is not None:
-        registry.register(FusionCapability(ports.fusion_orchestrator()))
+    if ports.checkpoints is not None and getattr(owner, "_checkpoints", None) is None:
+        # FusionCapability construction is lazy through the owner's
+        # fusion_orchestrator(); the composition root must see the
+        # checkpoint manager before the orchestrator captures it.
+        owner._checkpoints = ports.checkpoints
+    registry.register(FusionCapability(ports.fusion_orchestrator()))
 
     # Write back mutable wiring state so other authorities can read it.
 

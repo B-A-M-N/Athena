@@ -167,8 +167,14 @@ class CapabilityDispatcher:
 
         Once sealed, set_reality_gate/set_budget_tracker/set_health/
         set_event_source raise — composition must happen before dispatch.
+        Call :meth:`unseal` only during recovery reconciliation, then seal
+        again once the restored authorities are bound.
         """
         self._sealed = True
+
+    def unseal(self) -> None:
+        """Allow authority rebinding for recovery reconciliation only."""
+        self._sealed = False
 
     def _check_sealed(self) -> None:
         if self._sealed:

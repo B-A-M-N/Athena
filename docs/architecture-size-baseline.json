@@ -43,7 +43,7 @@
     "capabilities/diagnostics.py": 127,
     "capabilities/dispatch_helpers.py": 257,
     "capabilities/dispatch_mechanisms.py": 1295,
-    "capabilities/dispatcher.py": 1049,
+    "capabilities/dispatcher.py": 1055,
     "capabilities/environment.py": 62,
     "capabilities/environment_common.py": 580,
     "capabilities/environment_database.py": 924,
@@ -316,7 +316,7 @@
     "service/budget_cleanup.py": 69,
     "service/candidates.py": 882,
     "service/config.py": 1402,
-    "service/core_capabilities.py": 499,
+    "service/core_capabilities.py": 507,
     "service/interaction.py": 570,
     "service/lifecycle.py": 359,
     "service/mcp_runtime.py": 291,
@@ -412,7 +412,7 @@
       "CapabilityFabric": 363
     },
     "capabilities/dispatcher.py": {
-      "CapabilityDispatcher": 954
+      "CapabilityDispatcher": 960
     },
     "capabilities/environment_database.py": {
       "DatabaseCapability": 881
@@ -532,7 +532,7 @@
       "invoke": 263
     },
     "capabilities/dispatcher.py": {
-      "_dispatch_prepared_core": 399
+      "_dispatch_prepared_core": 398
     },
     "capabilities/environment_database.py": {
       "_database_transaction": 401
@@ -613,7 +613,7 @@
       "config_to_dict": 211
     },
     "service/core_capabilities.py": {
-      "register_core_capabilities": 455
+      "register_core_capabilities": 454
     },
     "service/lifecycle.py": {
       "_start_impl": 4

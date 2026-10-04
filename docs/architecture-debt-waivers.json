@@ -3,9 +3,16 @@
     {
       "family": "python",
       "path": "capabilities/dispatcher.py",
-      "old_budget": 1030,
-      "new_budget": 1049,
+      "old_budget": 1049,
+      "new_budget": 1055,
       "rationale": "seal mechanism added for runtime authority convergence"
+    },
+    {
+      "family": "python",
+      "path": "service/core_capabilities.py",
+      "old_budget": 499,
+      "new_budget": 507,
+      "rationale": "FS executor receives stores at construction (composition boundary)"
     }
   ]
 }
