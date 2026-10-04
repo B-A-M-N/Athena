@@ -69,6 +69,11 @@ class StartupPhaseRunner:
             authorities=authorities,
             execution=execution,
         )
+        # A-13: runtime authority dependencies are bound only during startup
+        # composition; once the dispatcher is sealed, they cannot be rebound.
+        seal = getattr(authorities.dispatcher, "seal", None)
+        if callable(seal):
+            seal()
         await self._recover_and_reconcile(
             coordinator=reasoning["coordinator"],
             finalizer=reasoning["finalizer"],

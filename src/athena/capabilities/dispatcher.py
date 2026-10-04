@@ -160,9 +160,25 @@ class CapabilityDispatcher:
         self._result_cache_limit = 2048
         self._result_cache_mechanism = DispatchResultCache(self)
         self._event_source: Any = None
+        self._sealed = False
+
+    def seal(self) -> None:
+        """Lock runtime authority bindings after startup composition.
+
+        Once sealed, set_reality_gate/set_budget_tracker/set_health/
+        set_event_source raise — composition must happen before dispatch.
+        """
+        self._sealed = True
+
+    def _check_sealed(self) -> None:
+        if self._sealed:
+            raise RuntimeError(
+                "dispatcher is sealed: runtime authority cannot be rebound after startup"
+            )
 
     def set_reality_gate(self, gate) -> None:
         """Bind the execution authority that resolves speculative workspaces."""
+        self._check_sealed()
         self._reality_gate = gate
         bind_runtime_escalations = getattr(gate, "bind_dispatcher", None)
         if callable(bind_runtime_escalations):
@@ -170,10 +186,12 @@ class CapabilityDispatcher:
 
     def set_budget_tracker(self, budgets) -> None:
         """Bind the hierarchical execution-budget authority."""
+        self._check_sealed()
         self._budgets = budgets
 
     def set_health(self, health) -> None:
         """Bind the runtime health registry used for circuit breaking."""
+        self._check_sealed()
         self._health = health
 
     async def reconstruct_complexity_from_events(self, task_id: str) -> dict[str, Any] | None:
@@ -194,6 +212,7 @@ class CapabilityDispatcher:
 
     def set_event_source(self, event_source: Any) -> None:
         """Bind the canonical durable event store for restart reconstruction."""
+        self._check_sealed()
         self._event_source = event_source
 
     def release_task_sync(self, task_id: str) -> None:

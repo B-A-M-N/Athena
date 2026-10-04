@@ -2,17 +2,10 @@
   "waivers": [
     {
       "family": "python",
-      "path": "service/service.py",
-      "old_budget": 1696,
-      "new_budget": 1725,
-      "rationale": "CoreWiringResult composition boundary: registration returns typed result instead of setattr on owner"
-    },
-    {
-      "family": "python",
-      "path": "service/core_capabilities.py",
-      "old_budget": 481,
-      "new_budget": 499,
-      "rationale": "CoreWiringResult dataclass added for typed composition boundary"
+      "path": "capabilities/dispatcher.py",
+      "old_budget": 1030,
+      "new_budget": 1049,
+      "rationale": "seal mechanism added for runtime authority convergence"
     }
   ]
 }
