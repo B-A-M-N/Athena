@@ -33,7 +33,7 @@ _BROAD_WORK_PATTERNS = (
     ),
 )
 _QUESTION_PATTERN = re.compile(
-    r"^(?:how|what|why|when|where|who|which|can|could|should|is|are|do|does|did)\b"
+    r"^(?:how|what|why|when|where|who|which|can|could|should|is|are|do\s+(?!not|n't)|does|did)\b"
     r"|\?\s*$"
 )
 _CREATIVE_PATTERN = re.compile(
