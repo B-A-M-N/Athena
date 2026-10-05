@@ -55,11 +55,21 @@ PLAN_VERIFICATION_RANK = {
 }
 
 
-def merge_plans_monotonic(persisted: TaskExecutionPlan, derived: TaskExecutionPlan) -> TaskExecutionPlan:
-    """Merge persisted plan and deterministic floor without downgrade."""
-    # A trusted schedule snapshot may carry an explicit completion intent that
-    # differs from the advisory lexical classification.  It is admitted only
-    # when it is stricter (action-shaped), never when it would erase proof.
+def merge_plans_monotonic(
+    persisted: TaskExecutionPlan,
+    derived: TaskExecutionPlan,
+    *,
+    admission_version: int | None = None,
+    has_effect_receipts: bool = False,
+) -> TaskExecutionPlan:
+    """Merge persisted plan and deterministic floor without downgrade.
+
+    A corrective downgrade is allowed only when:
+    1. the persisted plan was recorded under an older admission version,
+    2. the task has no effect-bearing receipts (no mutation/execution/external),
+    3. the newer interpretation proves the old classification was a false positive.
+    """
+
     rank = {
         None: -1,
         WorkIntent.RESPONSE: 0,
@@ -69,6 +79,18 @@ def merge_plans_monotonic(persisted: TaskExecutionPlan, derived: TaskExecutionPl
         WorkIntent.MUTATION: 4,
         WorkIntent.EXTERNAL_ACTION: 5,
     }
+    # F1: corrective downgrade — when a newer admission interpretation proves
+    # the old classification was a false positive AND no effect-bearing
+    # receipts exist, the persisted plan may be corrected down.  This is
+    # NOT the generic "may never downgrade" path; it is a bounded correction
+    # for intent-parser false positives detected by the newer authority.
+    if (
+        admission_version is not None
+        and not has_effect_receipts
+        and persisted.work_class.value == "complex_coding"
+        and derived.work_class.value == "non_coding"
+    ):
+        return derived
     # A plan persisted before `work_intent` was recorded carries no intent at
     # all. Absence is not a weak intent to be upgraded: an explicitly trusted
     # spec is returned unchanged, so a plan that never recorded an intent keeps

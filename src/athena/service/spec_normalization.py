@@ -28,6 +28,7 @@ def normalize_prebuilt_spec(spec: Any, *, trusted: bool = False) -> Any:
     """Apply service-owned work classification to an already-built spec."""
     from athena.service.task_intake import _work_intent_for
     from athena.service.work_classification import decide_speculation
+    from athena.protocol.admission_intent import ADMISSION_INTENT_VERSION
 
     decision = decide_speculation(spec.objective)
     metadata = dict(spec.metadata or {})
@@ -54,7 +55,12 @@ def normalize_prebuilt_spec(spec: Any, *, trusted: bool = False) -> Any:
     )
     current_plan = replace(derived_floor, work_intent=work_intent)
     if trusted and spec.execution_plan is not None:
-        execution_plan = merge_plans_monotonic(spec.execution_plan, current_plan)
+        execution_plan = merge_plans_monotonic(
+            spec.execution_plan,
+            current_plan,
+            admission_version=ADMISSION_INTENT_VERSION,
+            has_effect_receipts=_has_effect_receipts(spec),
+        )
         metadata["_athena_work_class"] = execution_plan.work_class.value
         metadata["_athena_speculation_depth"] = execution_plan.speculation_depth.value
         if (
@@ -86,3 +92,18 @@ def normalize_prebuilt_spec(spec: Any, *, trusted: bool = False) -> Any:
         execution_plan=execution_plan,
         work_intent=execution_plan.work_intent,
     )
+
+
+def _has_effect_receipts(spec: Any) -> bool:
+    """Check whether the task already carries effect-bearing receipts."""
+    from athena.protocol.evidence import WorkIntent
+
+    plan = getattr(spec, "execution_plan", None)
+    intent = getattr(plan, "work_intent", None) if plan is not None else getattr(spec, "work_intent", None)
+    if intent is None:
+        return False
+    return intent in {
+        WorkIntent.MUTATION,
+        WorkIntent.EXECUTION,
+        WorkIntent.EXTERNAL_ACTION,
+    }

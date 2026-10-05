@@ -13,7 +13,14 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-__all__ = ["AdmissionIntent", "resolve_admission_intent"]
+__all__ = ["ADMISSION_INTENT_VERSION", "AdmissionIntent", "resolve_admission_intent"]
+
+#: Bump when admission interpretation semantics change.  A persisted task
+#: recorded under an older version may be corrected down when the newer
+#: authority proves the old classification was a false positive AND no
+#: effect-bearing receipts exist.  Once real effects have happened, the
+#: monotonic rule wins.
+ADMISSION_INTENT_VERSION = 2
 
 
 # Mutation verbs shared with work classification and turn intent.
@@ -30,7 +37,9 @@ _NEGATION_GLOBAL = re.compile(
     r"\b(?:make\s+(?:no|zero)\s+(?:edits?|changes?|modifications?|mutations?)|"
     r"\bno\s+(?:edits?|changes?|modifications?|mutations?)\b|"
     r"\bread[- ]?only\b|"
-    r"without\s+(?:editing|modifying|changing|writing|making\s+(?:any\s+)?(?:edits?|changes?)))",
+    r"without\s+(?:editing|modifying|changing|writing|making\s+(?:any\s+)?(?:edits?|changes?))|"
+    r"(?:do\s+not|don'?t)\s+(?:edit|modify|change|fix|write|delete|remove|create|make|alter|touch)"
+    r"\s+(?:anything|anything\s+else|any\s+files?|any\s+code|the\s+repo|the\s+repository))",
     re.IGNORECASE,
 )
 
@@ -93,6 +102,7 @@ class AdmissionIntent:
     negation_targets: frozenset[str]
     has_global_negation: bool
     observation_requested: bool
+    version: int = ADMISSION_INTENT_VERSION
 
 
 def resolve_admission_intent(objective: str) -> AdmissionIntent:
@@ -104,6 +114,7 @@ def resolve_admission_intent(objective: str) -> AdmissionIntent:
             negation_targets=frozenset(),
             has_global_negation=False,
             observation_requested=False,
+            version=ADMISSION_INTENT_VERSION,
         )
     clauses = [c.strip() for c in _CLAUSE_SPLIT.split(raw) if c.strip()]
 
@@ -155,4 +166,5 @@ def resolve_admission_intent(objective: str) -> AdmissionIntent:
         negation_targets=frozenset(negation_targets),
         has_global_negation=has_global_negation,
         observation_requested=observation_requested,
+        version=ADMISSION_INTENT_VERSION,
     )

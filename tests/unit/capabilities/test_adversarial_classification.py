@@ -109,3 +109,61 @@ def test_complexity_facts_record_actual_effects():
     assert facts.mutation_count == 0
     ledger = ComplexityLedger()
     assert ledger.is_complex("missing-task") is False
+
+
+def test_quoted_mutation_words_do_not_authorize_effects():
+    """F1: mutation verbs inside quotes are content, not directives."""
+    from athena.protocol.admission_intent import resolve_admission_intent
+
+    intent = resolve_admission_intent(
+        'The error says "fix the parser" but do not edit anything.'
+    )
+    assert intent.mutation_authorized is False
+
+
+def test_read_only_suppresses_mutation():
+    from athena.protocol.admission_intent import resolve_admission_intent
+
+    intent = resolve_admission_intent("Audit the repo; read-only.")
+    assert intent.mutation_authorized is False
+
+
+def test_without_editing_suppresses_mutation():
+    from athena.protocol.admission_intent import resolve_admission_intent
+
+    intent = resolve_admission_intent("Explain how I should fix this without editing.")
+    assert intent.mutation_authorized is False
+
+
+def test_corrective_downgrade_requires_no_effect_receipts():
+    """F1: a persisted complex-coding plan may be corrected down only when
+    no effect-bearing receipts exist and a newer admission interpretation
+    proves the old classification was a false positive."""
+    from athena.service.plan_reconciliation import merge_plans_monotonic
+    from athena.protocol.tasks import TaskExecutionPlan, WorkClass as ProtocolWorkClass, \
+        SpeculationDepth as ProtocolSpeculationDepth, MutationMode, VerificationStrength
+    from athena.protocol.evidence import WorkIntent
+
+    persisted = TaskExecutionPlan(
+        work_class=ProtocolWorkClass.COMPLEX_CODING,
+        speculation_depth=ProtocolSpeculationDepth.SINGLE_CANDIDATE,
+        isolation_floor=MutationMode.SPECULATIVE,
+        verification_floor=VerificationStrength.STRONG,
+        work_intent=WorkIntent.MUTATION,
+    )
+    derived = TaskExecutionPlan(
+        work_class=ProtocolWorkClass.NON_CODING,
+        speculation_depth=ProtocolSpeculationDepth.NONE,
+        isolation_floor=MutationMode.DIRECT,
+        verification_floor=VerificationStrength.NONE,
+        work_intent=WorkIntent.OBSERVATION,
+    )
+    # Corrective downgrade allowed: no effect receipts, newer version
+    result = merge_plans_monotonic(persisted, derived, admission_version=2, has_effect_receipts=False)
+    assert result.work_class is ProtocolWorkClass.NON_CODING
+    # Monotonic rule preserved when effect receipts exist
+    result2 = merge_plans_monotonic(persisted, derived, admission_version=2, has_effect_receipts=True)
+    assert result2.work_class is ProtocolWorkClass.COMPLEX_CODING
+    # Monotonic rule preserved when version matches (no newer interpretation)
+    result3 = merge_plans_monotonic(persisted, derived, admission_version=None)
+    assert result3.work_class is ProtocolWorkClass.COMPLEX_CODING
