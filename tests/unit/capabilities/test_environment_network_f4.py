@@ -50,3 +50,18 @@ async def test_ss_command_success_empty_output_returns_ok(op, monkeypatch):
     result = await _invoke(op)
     assert result.status is CapabilityResultStatus.OK
     assert result.output == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["listeners", "connections"])
+async def test_ss_normal_rows_return_ok(op, monkeypatch):
+    """Successful ss with rows is a successful observation."""
+    rows = "tcp\tLISTEN\t0\t128\t0.0.0.0:22\n"
+    def fake_run(cmd, **kwargs):
+        return (0, rows, "")
+    from athena.capabilities import environment as _facade
+    monkeypatch.setattr(_facade, "_run", fake_run)
+    result = await _invoke(op)
+    assert result.status is CapabilityResultStatus.OK
+    assert "LISTEN" in result.output
+

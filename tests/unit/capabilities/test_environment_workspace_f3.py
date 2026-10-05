@@ -85,3 +85,29 @@ async def test_non_git_workspace_uses_mtime_heuristic(tmp_path):
     result = await _invoke(capability, str(tmp_path))
     assert result.status is CapabilityResultStatus.OK
     assert result.metadata["source"] == "mtime_heuristic"
+
+
+@pytest.mark.asyncio
+async def test_untracked_file_shows_in_dirty_repo(git_repo):
+    """Untracked files are legitimate dirty-repo output."""
+    tracked = git_repo / "tracked.txt"
+    tracked.write_text("base")
+    subprocess.run(["git", "-C", str(git_repo), "add", "tracked.txt"], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(git_repo), "commit", "-m", "init"], capture_output=True, check=True)
+    (git_repo / "untracked.txt").write_text("new")
+    capability = WorkspaceCapability()
+    result = await _invoke(capability, str(git_repo))
+    assert result.status is CapabilityResultStatus.OK
+    assert "untracked.txt" in result.output
+
+
+@pytest.mark.asyncio
+async def test_permission_failure_returns_failed_not_mtime(git_repo, monkeypatch):
+    """Git permission failure must not become an mtime claim."""
+    from athena.capabilities import environment as _facade
+    def fake_run(cmd, **kwargs):
+        return (128, "", "fatal: unable to read tree")
+    monkeypatch.setattr(_facade, "_run", fake_run)
+    capability = WorkspaceCapability()
+    result = await _invoke(capability, str(git_repo))
+    assert result.status is CapabilityResultStatus.FAILED

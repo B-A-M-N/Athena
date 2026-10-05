@@ -82,11 +82,27 @@ class CapabilityProfileSupport:
                     reason = "capability registry is not initialized"
                 else:
                     try:
-                        descriptor = registry.resolve(
-                            aliases.get(identifier.casefold(), identifier)
-                        )
+                        # F6: capability:network.listeners — an operation-level
+                        # requirement.  The whole capability may be coarse-
+                        # available while the specific operation is not.
+                        op = None
+                        resolved_id = aliases.get(identifier.casefold(), identifier)
+                        if "." in resolved_id:
+                            resolved_id, op = resolved_id.rsplit(".", 1)
+                        descriptor = registry.resolve(resolved_id)
                         if descriptor.availability is not Availability.AVAILABLE:
                             reason = f"capability is {descriptor.availability.value}"
+                        elif op is not None:
+                            executor = registry.executor_for(resolved_id)
+                            readiness = getattr(
+                                getattr(executor, "underlying_executor", executor),
+                                "operation_readiness",
+                                None,
+                            )
+                            if callable(readiness):
+                                op_status = readiness().get(op)
+                                if op_status and op_status.get("status") == "unavailable":
+                                    reason = op_status.get("reason") or f"operation {op} is unavailable"
                     except Exception:
                         reason = "capability is not registered"
             elif kind == "delegate":
@@ -175,6 +191,9 @@ class CapabilityProfileSupport:
                     reason = "delegate is not configured"
             elif kind == "capability":
                 resolved_name = aliases.get(identifier.casefold(), identifier)
+                op = None
+                if "." in resolved_name:
+                    resolved_name, op = resolved_name.rsplit(".", 1)
                 if registry is None:
                     reason = "capability registry is not initialized"
                 else:
@@ -185,6 +204,17 @@ class CapabilityProfileSupport:
                     else:
                         if descriptor.availability is not Availability.AVAILABLE:
                             reason = f"capability is {descriptor.availability.value}"
+                        elif op is not None:
+                            executor = registry.executor_for(resolved_name)
+                            readiness = getattr(
+                                getattr(executor, "underlying_executor", executor),
+                                "operation_readiness",
+                                None,
+                            )
+                            if callable(readiness):
+                                op_status = readiness().get(op)
+                                if op_status and op_status.get("status") == "unavailable":
+                                    reason = op_status.get("reason") or f"operation {op} is unavailable"
             else:
                 reason = f"unknown capability requirement kind: {kind}"
             if reason is None:

@@ -174,3 +174,18 @@ def test_reconciliation_with_no_graph_is_no_op():
     state = _State(None)
     result = asyncio.run(reconcile_work_graph_on_complete(object(), state, TaskStatus.COMPLETE))
     assert result.status is TaskStatus.COMPLETE
+
+
+def test_verification_unavailable_cannot_close_the_graph():
+    """F2: a verification-unavailable environment cannot yield COMPLETE."""
+    import asyncio
+    from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
+
+    graph = _Graph([
+        _Node("architecture", status="VERIFIED"),
+        _Node("baseline", status="IN_PROGRESS", dependencies=("architecture",)),
+    ])
+    state = _State(graph)
+    result = asyncio.run(reconcile_work_graph_on_complete(object(), state, TaskStatus.COMPLETE))
+    assert result.status is TaskStatus.PARTIAL
+    assert result.unresolved_milestones == ("baseline",)

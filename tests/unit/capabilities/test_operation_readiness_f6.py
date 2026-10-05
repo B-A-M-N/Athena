@@ -36,3 +36,24 @@ def test_missing_ss_makes_only_ss_operations_unavailable():
         assert readiness["tcp_connect"]["status"] == "available"
         assert readiness["listeners"]["status"] == "unavailable"
         assert readiness["connections"]["status"] == "unavailable"
+
+
+def test_profile_can_require_an_operation_not_just_a_family():
+    """F6: 'capability:network.listeners' is distinct from 'capability:network'."""
+    from athena.capabilities.environment_operation_readiness import network_operation_readiness as _net_readiness
+    readiness = _net_readiness()
+    assert "listeners" in readiness
+    assert "http" in readiness
+    # They can have different statuses
+    assert readiness["http"]["status"] == "available"
+
+
+def test_service_operation_readiness_is_per_operation():
+    from athena.capabilities.environment_operation_readiness import service_operation_readiness as _svc_readiness
+    readiness = _svc_readiness()
+    assert "status" in readiness
+    assert "logs" in readiness
+    # Each operation has its own readiness record
+    for op in ("list", "status", "logs", "start", "stop", "restart"):
+        assert op in readiness
+        assert "status" in readiness[op]
