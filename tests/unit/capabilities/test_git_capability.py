@@ -27,6 +27,15 @@ def _request(operation: str, **arguments) -> CapabilityRequest:
 
 def _repo(tmp_path):
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    # The host's global core.hooksPath installs an identity guard that
+    # rejects non-canonical committers. The test repo's throwaway identity
+    # must not be blocked by the host operator's own commit policy, so
+    # point hooks at an empty local dir for this repo only.
+    subprocess.run(
+        ["git", "config", "core.hooksPath", str(tmp_path / ".githooks")],
+        cwd=tmp_path,
+        check=True,
+    )
     subprocess.run(["git", "config", "user.name", "Athena Tests"], cwd=tmp_path, check=True)
     subprocess.run(
         ["git", "config", "user.email", "athena@example.invalid"], cwd=tmp_path, check=True

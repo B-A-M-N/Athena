@@ -35,6 +35,8 @@ from athena.protocol.tasks import (
 )
 
 __all__ = [
+    "autonomy_value",
+    "budget_usage_payload",
     "decode_artifact_refs",
     "decode_context_refs",
     "decode_mutation_refs",
@@ -153,3 +155,34 @@ def decode_result(row: dict[str, Any]) -> TaskResult | None:
             mutations=int(usage.get("mutations", 0)),
         ),
     )
+
+
+def autonomy_value(spec: Any) -> str:
+    """Return the durable autonomy label from task metadata.
+
+    Kept beside the other durable-task serializers so the lifecycle manager
+    remains a transition authority rather than a serializer owner.
+    """
+
+    meta = getattr(spec, "metadata", None) or {}
+    value = meta.get("autonomy")
+    if callable(value):
+        try:
+            return str(value)
+        except Exception:
+            return "supervised"
+    return str(value or "supervised")
+
+
+def budget_usage_payload(usage: Any) -> dict[str, Any]:
+    """Return the canonical durable usage document for a protocol result."""
+    return {
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "model_calls": usage.model_calls,
+        "cost_usd": str(usage.cost_usd) if usage.cost_known else None,
+        "cost_known": usage.cost_known,
+        "duration_ms": usage.duration_ms,
+        "executions": usage.executions,
+        "mutations": usage.mutations,
+    }

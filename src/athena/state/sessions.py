@@ -14,6 +14,7 @@ from athena.protocol.messages import (
     SourceType,
     utcnow,
 )
+from athena.protocol.task_authority_codec import encode_execution_plan
 from athena.protocol.task_codec import (
     encode_budget,
     encode_capability_policy,
@@ -28,8 +29,7 @@ from athena.protocol.tasks import (
     Criterion,
     ModelPolicy,
     ResourceBudget,
-    TaskSpec,
-    TaskStatus,
+    TaskExecutionPlan,
     WorkspaceSpec,
 )
 # The block codec is owned by `state.block_codec`; the underscored aliases keep
@@ -333,6 +333,10 @@ def _serialize_delivery(d) -> str | None:
     return encode_delivery(d)
 
 
+def _serialize_execution_plan(plan: TaskExecutionPlan) -> str | None:
+    return encode_execution_plan(plan)
+
+
 _JSON_FIELDS = (
     "acceptance_criteria",
     "context_refs",
@@ -347,73 +351,9 @@ _JSON_FIELDS = (
     "unresolved",
     "usage",
     "metadata",
+    "execution_plan",
+    "work_intent",
 )
-
-
-class TaskRepository:
-    def __init__(self, db: Database) -> None:
-        self._db = db
-
-    async def create(self, task: TaskSpec) -> None:
-        now = utcnow().isoformat()
-        await self._db.execute(
-            "INSERT INTO tasks("
-            "id, session_id, parent_task_id, status, autonomy, objective, "
-            "acceptance_criteria, context_refs, workspace, capability_policy, "
-            "model_policy, resource_budget, deadline, delivery, "
-            "created_at, updated_at, metadata"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                task.id,
-                task.session_id,
-                task.parent_task_id,
-                TaskStatus.CREATED.value,
-                "supervised",
-                task.objective,
-                _serialize_criteria(task.acceptance_criteria),
-                _serialize_context_refs(task.context_refs),
-                _serialize_workspace(task.workspace),
-                _serialize_capability_policy(task.capability_policy),
-                _serialize_model_policy(task.model_policy),
-                _serialize_resource_budget(task.resource_budget),
-                task.deadline.isoformat() if task.deadline else None,
-                _serialize_delivery(task.delivery),
-                now,
-                now,
-                json.dumps(dict(task.metadata)),
-            ),
-        )
-
-    async def transition(self, task_id: str, new_status: TaskStatus) -> None:
-        async with self._db.transaction():
-            row = await self._db.fetch_one_raw("SELECT status FROM tasks WHERE id = ?", (task_id,))
-            if row is None:
-                raise KeyError(f"Task not found: {task_id}")
-            current = TaskStatus(row["status"])
-            allowed = current.legal_transitions()
-            if new_status not in allowed:
-                raise ValueError(
-                    f"Illegal transition {current.value} -> {new_status.value}; "
-                    f"allowed: {sorted(s.value for s in allowed)}"
-                )
-            now = utcnow().isoformat()
-            await self._db.execute_raw(
-                "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?",
-                (new_status.value, now, task_id),
-            )
-
-    async def get(self, task_id: str) -> dict | None:
-        row = await self._db.fetch_one("SELECT * FROM tasks WHERE id = ?", (task_id,))
-        if row is None:
-            return None
-        return _decode_task_row(row)
-
-    async def list_for_session(self, session_id: str) -> list[dict]:
-        rows = await self._db.fetch_all(
-            "SELECT * FROM tasks WHERE session_id = ? ORDER BY created_at ASC",
-            (session_id,),
-        )
-        return [_decode_task_row(row) for row in rows]
 
 
 def _decode_task_row(row: dict) -> dict:
@@ -475,5 +415,4 @@ __all__ = [
     "EventRepository",
     "SessionRepository",
     "SessionSpec",
-    "TaskRepository",
 ]

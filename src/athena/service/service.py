@@ -113,6 +113,7 @@ from athena.service.fusion_composition import FusionComposition
 from athena.service.hermes_runtime import HermesRuntime, HermesRuntimePorts
 from athena.service.lifecycle import ServiceLifecycle
 from athena.service.provider_recovery import ProviderOutcomeRecoveryAPI
+from athena.service import task_admission
 from athena.service.readiness import ServiceReadinessAPI
 from athena.service.watchers import ServiceWatchAPI
 from athena.service.watch_ports import WatchPorts
@@ -612,6 +613,9 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
             voice=voice,
             response_format=response_format,
         )
+
+    async def admit_task_spec(self, spec: TaskSpec, *, trusted: bool = False) -> TaskSpec:
+        return await task_admission.admit_task_spec(self, spec, trusted=trusted)
 
     async def submit_spec(
         self,

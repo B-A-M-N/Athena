@@ -87,12 +87,12 @@ class TaskIntake:
         metadata = dict(spec.metadata or {})
         workspace = spec.workspace
         work_intent = spec.work_intent or _work_intent_for(spec.objective)
+        from athena.service.task_admission_floor import admitted_mutation_mode as _adm
+        floor = _adm(decision.work_class, workspace.mutation_mode if workspace else None)
         current_plan = TaskExecutionPlan(
             work_class=ProtocolWorkClass(decision.work_class.value),
             speculation_depth=ProtocolSpeculationDepth(decision.depth.value),
-            isolation_floor=(
-                workspace.mutation_mode if workspace is not None else MutationMode.DIRECT
-            ),
+            isolation_floor=floor,
             verification_floor=(
                 VerificationStrength.STRONG
                 if decision.work_class is WorkClass.COMPLEX_CODING
@@ -103,9 +103,7 @@ class TaskIntake:
         derived_floor = TaskExecutionPlan(
             work_class=ProtocolWorkClass(decision.work_class.value),
             speculation_depth=ProtocolSpeculationDepth(decision.depth.value),
-            isolation_floor=(
-                workspace.mutation_mode if workspace is not None else MutationMode.DIRECT
-            ),
+            isolation_floor=floor,
             verification_floor=(
                 VerificationStrength.STRONG
                 if decision.work_class is WorkClass.COMPLEX_CODING
@@ -139,6 +137,7 @@ class TaskIntake:
                 workspace=workspace,
                 metadata=metadata,
                 execution_plan=execution_plan,
+                work_intent=execution_plan.work_intent or work_intent,
             )
         # Trusted framework metadata may supply protected authority fields,
         # but it never bypasses deterministic safety floors. Apply the floors
@@ -157,6 +156,7 @@ class TaskIntake:
             workspace=workspace,
             metadata=metadata,
             execution_plan=execution_plan,
+            work_intent=execution_plan.work_intent,
         )
 
     def __init__(self, service: Any, *, ports: TaskIntakePorts | None = None) -> None:

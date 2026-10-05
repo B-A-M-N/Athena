@@ -97,7 +97,7 @@ async def test_task_manager_admits_before_creating_session_or_task() -> None:
             task_store=tasks,
             events=EventStore(db),
             sessions=sessions,
-            admission=reject,
+            readiness_guard=reject,
         )
         spec = TaskSpec(id="admission-task", objective="must not persist", session_id="new-session")
 

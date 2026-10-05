@@ -283,6 +283,48 @@ _CONTINUATION_PHRASES = (
     "second one",
 )
 
+# Mutation verbs shared with the work-class classifier's _MUTATION_PATTERNS.
+# A verb that makes WorkClass.of() say "this mutates source" must make
+# resolve_turn_intent() say "this is a mutation turn" -- otherwise a task
+# admitted as complex_coding can carry a RESPONSE intent and lose its
+# causal evidence obligation at termination.
+_MUTATION_TERMS = frozenset(
+    {
+        "implement",
+        "add",
+        "build",
+        "create",
+        "introduce",
+        "migrate",
+        "upgrade",
+        "integrate",
+        "redesign",
+        "rewrite",
+        "refactor",
+        "fix",
+        "repair",
+        "correct",
+        "update",
+        "rename",
+        "adjust",
+        "change",
+        "edit",
+        "patch",
+        "write",
+        "remove",
+        "delete",
+        "cleanup",
+        "save",
+        "persist",
+        "apply",
+        "make",
+        "move",
+        "set",
+        "compose",
+        "commit",
+    }
+)
+
 _TARGET_TERMS = frozenset(
     {
         "artifact",
@@ -427,31 +469,7 @@ def resolve_turn_intent(objective: str) -> TurnIntent:
         return TurnIntent(EXECUTION, True, "explicit execution/test frame")
     if terms & {"send", "schedule", "notify", "email", "deploy", "publish"} and target:
         return TurnIntent(EXTERNAL_ACTION, True, "explicit external side-effect frame")
-    if (
-        terms
-        & {
-            "create",
-            "delete",
-            "remove",
-            "edit",
-            "fix",
-            "patch",
-            "write",
-            "save",
-            "persist",
-            "change",
-            "modify",
-            "update",
-            "apply",
-            "build",
-            "make",
-            "move",
-            "set",
-            "compose",
-            "commit",
-        }
-        and target
-    ):
+    if terms & _MUTATION_TERMS and target:
         return TurnIntent(MUTATION, True, "explicit persistent mutation frame")
     if "set" in terms and "then" in terms:
         if terms & {"read", "inspect", "show", "check"}:
@@ -476,27 +494,7 @@ def resolve_turn_intent(objective: str) -> TurnIntent:
         return TurnIntent(OBSERVATION, True, "explicit observation frame")
 
     if _IMPERATIVE_FRAME.search(raw):
-        if terms & {
-            "create",
-            "delete",
-            "remove",
-            "edit",
-            "fix",
-            "patch",
-            "write",
-            "save",
-            "persist",
-            "change",
-            "modify",
-            "update",
-            "apply",
-            "build",
-            "make",
-            "move",
-            "set",
-            "compose",
-            "commit",
-        }:
+        if terms & _MUTATION_TERMS:
             return TurnIntent(MUTATION, True, "imperative mutation frame")
         if terms & {"run", "execute", "exec", "pytest", "test", "tests"}:
             return TurnIntent(EXECUTION, True, "imperative execution frame")

@@ -100,7 +100,7 @@ async def test_cancel_propagates_to_execution_manager_for_every_descendant(env):
 async def test_interrupt_sets_interrupted_recoverable(env):
     manager, cancellations, sessions = env
     task = await _create(manager, sessions, "interrupt me")
-    await manager.acquire(task.id)
+    await manager.acquire_for_test_only(task.id)
 
     status = await cancellations.interrupt(task.id)
     assert status == TaskStatus.INTERRUPTED
@@ -131,7 +131,7 @@ async def test_runtime_failure_never_reports_cancelled(env):
 async def test_cancel_of_final_task_preserves_actual_status(env):
     manager, cancellations, sessions = env
     task = await _create(manager, sessions, "already complete")
-    await manager.acquire(task.id)
+    await manager.acquire_for_test_only(task.id)
     await manager.finalize(task, status=TaskStatus.COMPLETE, summary="done")
 
     assert await cancellations.cancel(task.id) == TaskStatus.COMPLETE
@@ -209,7 +209,7 @@ async def test_cancel_tree_does_not_call_runtime_for_final_descendant(env):
     cancellations._exec = spy
     parent = await _create(manager, sessions, "parent")
     child = await _create(manager, sessions, "already done", parent=parent.id)
-    await manager.acquire(child.id)
+    await manager.acquire_for_test_only(child.id)
     await manager.finalize(child, status=TaskStatus.COMPLETE, summary="done")
 
     await cancellations.cancel(parent.id)

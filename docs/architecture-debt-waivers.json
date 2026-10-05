@@ -13,6 +13,83 @@
       "old_budget": 499,
       "new_budget": 507,
       "rationale": "FS executor receives stores at construction (composition boundary)"
+    },
+    {
+      "family": "python",
+      "path": "service/reasoning_components.py",
+      "old_budget": 225,
+      "new_budget": 226,
+      "rationale": "delegate admission port injection (one constructor arg)"
+    },
+    {
+      "family": "python",
+      "path": "service/service.py",
+      "old_budget": 1725,
+      "new_budget": 1729,
+      "rationale": "admit_task_spec facade port delegates to task_admission module"
+    },
+    {
+      "family": "python",
+      "path": "service/task_intake.py",
+      "old_budget": 283,
+      "new_budget": 285,
+      "rationale": "normalize_spec synchronizes top-level work_intent with admission plan"
+    },
+    {
+      "family": "python",
+      "path": "acp/adapter.py",
+      "old_budget": 487,
+      "new_budget": 493,
+      "rationale": "explicit typed ACP terminal projection"
+    },
+    {
+      "family": "python",
+      "path": "affordances/validation.py",
+      "old_budget": 379,
+      "new_budget": 406,
+      "rationale": "tool-identity-bound validation cache"
+    },
+    {
+      "family": "python",
+      "path": "capabilities/dependency.py",
+      "old_budget": 941,
+      "new_budget": 971,
+      "rationale": "transactional dependency lock handling"
+    },
+    {
+      "family": "python",
+      "path": "execution/process_tree.py",
+      "old_budget": 524,
+      "new_budget": 631,
+      "rationale": "true async execution-owned spawn primitive with containment enforcement"
+    },
+    {
+      "family": "python",
+      "path": "models/router.py",
+      "old_budget": 327,
+      "new_budget": 328,
+      "rationale": "fail-closed malformed readiness"
+    },
+    {
+      "family": "python",
+      "path": "synthesis/child_runtime.py",
+      "old_budget": 442,
+      "new_budget": 457,
+      "rationale": "execution-owned async generated spawn"
+    },
+    {
+      "family": "python",
+      "path": "synthesis/runtime.py",
+      "old_budget": 300,
+      "new_budget": 302,
+      "rationale": "persistent generated session resource limits"
+    },
+    {
+      "family": "python",
+      "path": "tasks/delegation.py",
+      "old_budget": 790,
+      "new_budget": 824,
+      "rationale": "ceiling-based delegation budgets"
     }
   ]
 }

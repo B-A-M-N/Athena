@@ -85,7 +85,7 @@ async def register_schedule_capabilities(
     scheduler = Scheduler(
         store=lifecycle.ports.store_schedules,
         task_manager=task_manager,
-        admission=lifecycle.ports.require_task_ready,
+        readiness_guard=lifecycle.ports.require_task_ready,
         intake=lifecycle.ports.submit_spec,
         max_concurrent=cfg.scheduler_max_concurrent,
         loop_interval_seconds=cfg.scheduler_interval_seconds,

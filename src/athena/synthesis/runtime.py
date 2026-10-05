@@ -79,9 +79,10 @@ class PersistentGeneratedSession:
     parent-side :class:`GeneratedToolHost` and canonical dispatcher.
     """
 
-    def __init__(self, argv: list[str], env: dict[str, str]) -> None:
+    def __init__(self, argv: list[str], env: dict[str, str], limits=None) -> None:
         self._argv = tuple(argv)
         self._env = dict(env)
+        self._limits = limits
         self._process: asyncio.subprocess.Process | None = None
         self._stderr_task: asyncio.Task | None = None
         self._stderr: list[bytes] = []
@@ -98,6 +99,7 @@ class PersistentGeneratedSession:
             argv=self._argv,
             env=self._env,
             on_stderr=self._read_stderr,
+            limits=self._limits,
         )
 
     async def invoke(

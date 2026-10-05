@@ -74,3 +74,6 @@ ui-reference/
 .release-evidence/
 .release-toolchain/
 native-desktop-acceptance.json
+
+# Local-only HarvardCodex orchestration profile
+.harvardcodex/

@@ -285,7 +285,10 @@ class GeneratedSourceValidator:
         return self._tool_timeouts.get(tool, self._timeout)
 
     def _cache_key(self, source: str, tier: ValidationTier) -> str:
-        tools = tuple((tool, shutil.which(tool) or "") for tool in ("ruff", "mypy"))
+        tools = tuple(
+            (tool, self._tool_identity(tool))
+            for tool in ("ruff", "mypy")
+        )
         material = repr(
             (
                 source,
@@ -296,6 +299,30 @@ class GeneratedSourceValidator:
             )
         ).encode("utf-8")
         return hashlib.sha256(material).hexdigest()
+
+    def _tool_identity(self, tool: str) -> str:
+        """Return path plus executable identity for validation proof.
+
+        In-place binary replacement at the same pathname must invalidate prior
+        proof. File identity covers normal tool upgrades; content hashing is
+        bounded to regular files.
+        """
+        path = shutil.which(tool)
+        if not path:
+            return ""
+        real = os.path.realpath(path)
+        try:
+            stat = os.stat(real)
+            digest = hashlib.sha256()
+            with open(real, "rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    digest.update(chunk)
+            return (
+                f"{real}:{stat.st_dev}:{stat.st_ino}:{stat.st_size}:"
+                f"{stat.st_mtime_ns}:{digest.hexdigest()}"
+            )
+        except OSError:
+            return real
 
 
 def _run_tool(command: list[str], *, cwd: str, timeout: float) -> _ToolResult:

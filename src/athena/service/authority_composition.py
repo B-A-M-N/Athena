@@ -155,7 +155,7 @@ class AuthorityComposer:
             events=events,
             sessions=store_components.sessions,
             budgets=budgets,
-            admission=self._ports.require_task_ready,
+            readiness_guard=self._ports.require_task_ready,
             principal_id=cfg.cache_namespace,
             finalizations=store_components.pending_finalization_store,
             steering_store=store_components.steering_store,

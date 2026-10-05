@@ -174,6 +174,7 @@ async def build_reasoning_components(
         cancellations=cancellations,
         steering_store=ports.steering_store,
         execution_manager=execution,
+        admission=ports.admit_task_spec,
         principal_id=cfg.cache_namespace,
     )
     ports.delegation = delegation

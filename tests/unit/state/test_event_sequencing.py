@@ -33,7 +33,7 @@ async def _create_task(events: EventStore) -> TaskSpec:
     )
     await manager.create(spec)
     await manager.enqueue(spec.id)
-    await manager.acquire(spec.id)
+    await manager.acquire_for_test_only(spec.id)
     return spec
 
 

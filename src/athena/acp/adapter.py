@@ -18,7 +18,6 @@ The transport is intentionally thin: ACP envelope <-> Athena Message/Event.
 from __future__ import annotations
 
 import inspect
-import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Mapping
@@ -44,7 +43,6 @@ from athena.protocol.tasks import (
     AutonomyLevel,
     CapabilityPolicy,
     DeliverySpec,
-    FINAL_STATUSES,
     PAUSED_STATUSES,
     MutationMode,
     NetworkPolicy,
@@ -99,24 +97,28 @@ EV_TASK_ERROR = "task.error"
 
 _STATUS_TO_ACP_ENV: dict[str, str] = {
     status.value: (
-        EV_TASK_FINISHED
-        if status in FINAL_STATUSES
-        else EV_TASK_ERROR
+        EV_TASK_ERROR
         if status in {TaskStatus.FAILED, TaskStatus.CANCELLED}
+        else EV_TASK_FINISHED
+        if status in {TaskStatus.COMPLETE, TaskStatus.PARTIAL}
         else EV_TASK_MESSAGE
         if status in PAUSED_STATUSES
         else EV_TASK_STARTED
     )
     for status in TaskStatus
 }
-_FINAL_EVENT_TYPES = frozenset(
-    {
-        "TaskCompleted",
-        "TaskPartial",
-        "TaskFailed",
-        "TaskCancelled",
-    }
-)
+# Preserve the typed Athena outcome rather than projecting every terminal
+# envelope onto a boolean success vocabulary.
+_STATUS_TO_ACP_PAYLOAD_STATUS = {
+    TaskStatus.COMPLETE.value: "completed",
+    TaskStatus.PARTIAL.value: "partial",
+    TaskStatus.FAILED.value: "failed",
+    TaskStatus.CANCELLED.value: "cancelled",
+}
+_SUCCESS_FINAL_EVENTS = frozenset({"TaskCompleted", "TaskPartial"})
+_ERROR_FINAL_EVENTS = frozenset({"TaskFailed", "TaskCancelled"})
+_SUCCESS_STATUS_BY_EVENT = {"TaskCompleted": "completed", "TaskPartial": "partial"}
+_ERROR_STATUS_BY_EVENT = {"TaskFailed": "failed", "TaskCancelled": "cancelled"}
 _PAUSED_EVENT_TYPES = frozenset(
     {
         "ApprovalRequested",
@@ -267,8 +269,8 @@ class ACPAdapter:
         type_ = _STATUS_TO_ACP_ENV.get(status_str or "", EV_TASK_STARTED)
         task_id = _task_id_of(task)
         payload: dict[str, Any] = {"task_id": task_id}
-        if type_ == EV_TASK_FINISHED:
-            payload["status"] = "completed"
+        if status_str in _STATUS_TO_ACP_PAYLOAD_STATUS:
+            payload["status"] = _STATUS_TO_ACP_PAYLOAD_STATUS[status_str]
         elif status_str in {status.value for status in PAUSED_STATUSES}:
             payload["lifecycle"] = "paused"
         return ACPEvent(
@@ -289,42 +291,44 @@ class ACPAdapter:
         )
 
     async def stream(self, task_id: str, *, after_sequence: int = 0) -> AsyncIterator[ACPEvent]:
-        """Stream the ACP view of a task; yields events AS THEY ARRIVE.
+        """Stream the ACP view of a task by projecting the canonical stream.
 
-        Polls the event log and/or the session message store at a fixed
-        interval, yielding a new ACP envelope for each newly observed message or
-        task event (this is a live stream, not a snapshot). It emits a leading
-        STARTED event and stops once a terminal task event is observed or the
-        stream timeout elapses.
+        The canonical task event stream (TaskAPI.stream_events) owns the
+        lifecycle: it replays from the cursor, follows live appends, and ends
+        only when the task reaches a terminal status. ACP projects each
+        canonical event into its wire envelope and does not impose its own
+        timeout/terminal semantics, so a long-running task cannot look like
+        its stream simply ended.
         """
         if int(after_sequence) <= 0:
             # This is a transport convenience marker, not a durable event.
             # Reconnected consumers resume strictly from their durable cursor
             # and must not receive a second synthetic lifecycle event.
             yield self._event(EV_TASK_STARTED, task_id, {"task_id": task_id})
-        # The cursor is the durable Athena per-task event sequence. Never
-        # initialize it from last_sequence here: a new subscriber must replay
-        # the task rather than silently tailing only future events.
-        last_seq = max(0, int(after_sequence))
-        deadline = time.monotonic() + self._stream_timeout
-        done = False
-        while not done:
-            if time.monotonic() > deadline:
-                break
-            if self.event_store is not None:
-                try:
-                    events = await self.event_store.list_for_task(task_id, last_seq)
-                except Exception:
-                    events = []
-                for ev in events:
-                    if ev.sequence > last_seq:
-                        last_seq = ev.sequence
-                    event = _event_from_athena_event(ev, task_id)
-                    yield event
-                    if event.type in {EV_TASK_FINISHED, EV_TASK_ERROR}:
-                        done = True
-            if not done:
-                await _sleep(self._stream_interval)
+        if self.service is None:
+            # Legacy direct-store path: project the event store directly
+            # while the task is nonterminal (no synthetic timeout end).
+            last_seq = max(0, int(after_sequence))
+            done = False
+            while not done:
+                if self.event_store is not None:
+                    try:
+                        events = await self.event_store.list_for_task(task_id, last_seq)
+                    except Exception:
+                        events = []
+                    for ev in events:
+                        if ev.sequence > last_seq:
+                            last_seq = ev.sequence
+                        event = _event_from_athena_event(ev, task_id)
+                        yield event
+                        if event.type in {EV_TASK_FINISHED, EV_TASK_ERROR}:
+                            done = True
+                if not done:
+                    await _sleep(self._stream_interval)
+            return
+        async for ev in self.service.stream_events(task_id, after_sequence=max(0, int(after_sequence))):
+            event = _event_from_athena_event(ev, task_id)
+            yield event
 
     # ------------------------------------------------------------------ #
     # Internal
@@ -422,9 +426,9 @@ def _event_from_athena_event(ev: Any, task_id: str) -> ACPEvent:
     without incorrectly treating it as terminal failure.
     """
     ev_type = _event_type_of(ev)
-    if ev_type in _FINAL_EVENT_TYPES:
+    if ev_type in _SUCCESS_FINAL_EVENTS:
         type_ = EV_TASK_FINISHED
-    elif ev_type in ("TaskFailed", "TaskCancelled"):
+    elif ev_type in _ERROR_FINAL_EVENTS:
         type_ = EV_TASK_ERROR
     elif ev_type in _PAUSED_EVENT_TYPES:
         type_ = EV_TASK_MESSAGE
@@ -435,8 +439,10 @@ def _event_from_athena_event(ev: Any, task_id: str) -> ACPEvent:
     payload = dict(getattr(ev, "payload", None) or {})
     payload["task_id"] = task_id
     payload["athena_event"] = ev_type
-    if type_ == EV_TASK_FINISHED:
-        payload["status"] = "completed"
+    if ev_type in _SUCCESS_STATUS_BY_EVENT:
+        payload["status"] = _SUCCESS_STATUS_BY_EVENT[ev_type]
+    elif ev_type in _ERROR_STATUS_BY_EVENT:
+        payload["status"] = _ERROR_STATUS_BY_EVENT[ev_type]
     elif ev_type in _PAUSED_EVENT_TYPES:
         payload["lifecycle"] = "paused"
     return ACPEvent(

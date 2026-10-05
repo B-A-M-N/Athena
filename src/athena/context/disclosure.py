@@ -30,7 +30,7 @@ from athena.context.scoring import DEFAULT_FALLBACK_BUNDLE as _DEFAULT_FALLBACK_
 from athena.protocol.capabilities import CapabilityDescriptor
 from athena.protocol.errors import CapabilityReadinessError
 from athena.protocol.evidence import WorkIntent
-from athena.protocol.tasks import TaskSpec, capability_id_permitted
+from athena.protocol.tasks import TaskSpec, capability_id_permitted, effective_work_intent
 from athena.strategy import is_explicit_response_turn
 
 __all__ = [
@@ -65,7 +65,7 @@ def _disclosure_inputs_from_task(task: TaskSpec) -> CapabilityDisclosureInputs:
     """Derive structured disclosure inputs from the task contract."""
     plan = getattr(task, "execution_plan", None)
     work_class = getattr(plan, "work_class", None) if plan is not None else None
-    work_intent = getattr(task, "work_intent", None)
+    work_intent = effective_work_intent(task)
     metadata = task.metadata or {}
     capability_needs = tuple(
         item
@@ -100,14 +100,18 @@ def is_definite_response_turn(task: TaskSpec) -> bool:
     intent, the lexical fallback remains as a conservative bridge (audit
     item 14: ranking signal only, not the authority).
     """
-    if getattr(getattr(task, "work_intent", None), "value", None) == "response":
+    if effective_work_intent(task) is WorkIntent.RESPONSE:
         return True
+    # A typed non-RESPONSE intent is authoritative: no lexical fallback may
+    # classify it as a response-only turn.
+    if effective_work_intent(task) is not None:
+        return False
     return is_explicit_response_turn(task.objective)
 
 
 def is_action_turn(task: TaskSpec) -> bool:
     """Return whether the task is structurally a work-bearing turn."""
-    intent = getattr(task, "work_intent", None)
+    intent = effective_work_intent(task)
     intent_value = getattr(intent, "value", None)
     if intent_value == "response":
         return False

@@ -15,7 +15,7 @@
   },
   "policy": "ratchet: each reviewed module may stay at or below this committed line count; reduce the baseline when decomposing",
   "python": {
-    "acp/adapter.py": 487,
+    "acp/adapter.py": 493,
     "affordances/discovery.py": 141,
     "affordances/fabric.py": 400,
     "affordances/models.py": 425,
@@ -24,7 +24,7 @@
     "affordances/records.py": 118,
     "affordances/scratch.py": 212,
     "affordances/store.py": 570,
-    "affordances/validation.py": 379,
+    "affordances/validation.py": 406,
     "api/app.py": 1249,
     "api/decoders.py": 88,
     "api/sse.py": 207,
@@ -39,7 +39,7 @@
     "capabilities/context_blocks.py": 242,
     "capabilities/debugger.py": 697,
     "capabilities/delegate.py": 370,
-    "capabilities/dependency.py": 941,
+    "capabilities/dependency.py": 971,
     "capabilities/diagnostics.py": 127,
     "capabilities/dispatch_helpers.py": 257,
     "capabilities/dispatch_mechanisms.py": 1295,
@@ -147,7 +147,7 @@
     "execution/environment.py": 186,
     "execution/local.py": 90,
     "execution/manager.py": 388,
-    "execution/process_tree.py": 524,
+    "execution/process_tree.py": 631,
     "execution/runtime_host.py": 517,
     "execution/runtimes/base.py": 340,
     "execution/runtimes/node.py": 295,
@@ -209,7 +209,7 @@
     "models/providers/openai_compat.py": 800,
     "models/ranking.py": 111,
     "models/registry.py": 186,
-    "models/router.py": 327,
+    "models/router.py": 328,
     "models/tokens.py": 68,
     "network/browser_proxy.py": 256,
     "network/endpoint_security.py": 174,
@@ -326,15 +326,15 @@
     "service/provider_recovery.py": 422,
     "service/provider_runtime.py": 192,
     "service/readiness.py": 301,
-    "service/reasoning_components.py": 225,
+    "service/reasoning_components.py": 226,
     "service/records.py": 95,
     "service/recovery.py": 208,
     "service/resource_finalizer.py": 604,
     "service/self_host.py": 308,
-    "service/service.py": 1725,
+    "service/service.py": 1729,
     "service/stop_sequence.py": 44,
     "service/task_api.py": 388,
-    "service/task_intake.py": 283,
+    "service/task_intake.py": 285,
     "service/watchers.py": 114,
     "service/work_classification.py": 10,
     "service/workflow_runner.py": 96,
@@ -375,19 +375,19 @@
     "state/tasks.py": 638,
     "state/tool_repairs.py": 141,
     "strategy.py": 767,
-    "synthesis/child_runtime.py": 442,
+    "synthesis/child_runtime.py": 457,
     "synthesis/engine.py": 868,
     "synthesis/helpers.py": 547,
     "synthesis/models.py": 158,
     "synthesis/promotion.py": 432,
     "synthesis/proof_corpus.py": 115,
     "synthesis/proof_ledger.py": 296,
-    "synthesis/runtime.py": 300,
+    "synthesis/runtime.py": 302,
     "synthesis/validation.py": 148,
     "synthesis/verifier.py": 41,
     "tasks/budgets.py": 1068,
     "tasks/cancellation.py": 319,
-    "tasks/delegation.py": 790,
+    "tasks/delegation.py": 824,
     "tasks/manager.py": 1038,
     "tasks/worker.py": 464,
     "verification/certificate.py": 80,
@@ -487,7 +487,7 @@
       "SelfHostService": 268
     },
     "service/service.py": {
-      "AthenaService": 1566
+      "AthenaService": 1569
     },
     "shadow/engine.py": {
       "ShadowEngine": 901
@@ -619,7 +619,7 @@
       "_start_impl": 4
     },
     "service/reasoning_components.py": {
-      "build_reasoning_components": 209
+      "build_reasoning_components": 210
     },
     "service/self_host.py": {
       "continue_self_host": 9

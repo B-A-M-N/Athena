@@ -113,6 +113,7 @@ class LifecyclePorts:
             "stop",
             "submit",
             "submit_spec",
+            "admit_task_spec",
             "_mcp_clients",
             "_policy",
             "_runtime_host_supervisor",

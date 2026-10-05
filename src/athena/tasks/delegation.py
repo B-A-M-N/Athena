@@ -8,8 +8,10 @@ from typing import Any
 
 from athena.protocol.errors import TaskError
 from athena.protocol.ids import new_id
+from athena.tasks.delegation_budget import _merged_budget, _status_of
 from athena.protocol.tasks import (
     CapabilityPolicy,
+    ResourceBudgetCeiling,
     ContextRef,
     ResourceBudget,
     TaskResult,
@@ -68,6 +70,7 @@ class DelegationManager:
         cancellations: Any = None,
         steering_store: Any = None,
         execution_manager: Any = None,
+        admission: Any = None,
         principal_id: str | None = None,
         default_max_depth: int = _DEFAULT_MAX_DEPTH,
         default_max_children: int = _DEFAULT_MAX_CHILDREN,
@@ -89,6 +92,7 @@ class DelegationManager:
             if execution_manager is not None
             else getattr(task_manager, "_execution", None)
         )
+        self._admission = admission
         self._principal_id = principal_id
         self._default_max_depth = default_max_depth
         self._default_max_children = default_max_children
@@ -131,8 +135,8 @@ class DelegationManager:
                 summary=objective,
             ),
         ) + tuple(context or ())
+        from athena.protocol.budget_ceiling_codec import decode_budget_ceiling
         from athena.protocol.task_codec import (
-            decode_budget,
             decode_capability_policy,
             decode_model_policy,
             decode_workspace,
@@ -167,9 +171,11 @@ class DelegationManager:
                 else TaskSpec(id="", objective="").model_policy
             ),
             resource_budget=(
-                decode_budget(resource_budget)
+                decode_budget_ceiling(resource_budget)
                 if resource_budget is not None
-                else TaskSpec(id="", objective="").resource_budget
+                # Omitted child budget: an all-None ceiling means the parent's
+                # remaining authority flows through unclamped by the child.
+                else ResourceBudgetCeiling()
             ),
             capability_policy=(
                 decode_capability_policy(capability_policy)
@@ -195,6 +201,8 @@ class DelegationManager:
             parent_task_id=parent_task.id,
             session_id=child_spec.session_id or parent_task.session_id,
         )
+        if self._admission is not None:
+            child = await self._admission(child)
         created = await self._tasks.create(child)
         if self._budgets is not None:
             self._budgets.record_child(parent_task.id)
@@ -742,47 +750,3 @@ def _restrict_network(parent, child):
     if parent == NetworkPolicy.RESTRICTED or child == NetworkPolicy.RESTRICTED:
         return NetworkPolicy.RESTRICTED
     return NetworkPolicy.ALLOW
-
-
-def _merged_budget(
-    parent: TaskSpec, child: ResourceBudget | None, *, default_depth: int, default_children: int
-) -> ResourceBudget:
-    base = parent.resource_budget or ResourceBudget()
-    desired = child or ResourceBudget()
-    merged = base.merged_with(desired)
-    children = merged.max_children if merged.max_children is not None else default_children
-    # Decrement the authorised depth exactly once (§71): a child budget at the
-    # library default carries no explicit depth ceiling (default == 1), so it
-    # must not cap the parent's allowance; only an explicitly raised value
-    # tightens it before the single decrement.
-    base_depth = base.max_child_depth if base.max_child_depth is not None else default_depth
-    explicit = desired.max_child_depth != 1
-    if explicit:
-        depth = min(base_depth, desired.max_child_depth)
-    else:
-        depth = base_depth
-    return ResourceBudget(
-        max_agent_iterations=merged.max_agent_iterations,
-        max_input_tokens=merged.max_input_tokens,
-        max_output_tokens=merged.max_output_tokens,
-        max_cost_usd=merged.max_cost_usd,
-        max_wall_time=merged.max_wall_time,
-        max_children=children,
-        max_child_depth=max(0, depth - 1),
-        max_parallel_model_calls=merged.max_parallel_model_calls,
-        max_parallel_executions=merged.max_parallel_executions,
-        max_artifact_bytes=merged.max_artifact_bytes,
-    )
-
-
-def _status_of(task: TaskSpec) -> TaskStatus:
-    if task is None:
-        return TaskStatus.CANCELLED
-    meta = task.metadata or {}
-    raw = meta.get("status")
-    if raw:
-        try:
-            return TaskStatus(raw)
-        except ValueError:
-            pass
-    return TaskStatus.CREATED

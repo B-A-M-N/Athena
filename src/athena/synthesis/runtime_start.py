@@ -18,6 +18,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from athena.execution.process_tree import spawn_owned_async
+
 __all__ = ["start_generated_process"]
 
 
@@ -26,15 +28,20 @@ async def start_generated_process(
     argv: tuple[str, ...],
     env: dict[str, str],
     on_stderr: Any,
+    limits=None,
 ) -> tuple[Any, asyncio.Task]:
-    """Spawn the sandboxed generated runtime; return ``(process, stderr_task)``."""
-    process = await asyncio.create_subprocess_exec(  # architecture-lint: allow subprocess-outside-approved-backends reason=generated runtime worker; architecture-exception: synthesis-runtime-worker
-        *argv,
+    """Spawn the sandboxed generated runtime; return ``(process, stderr_task)``.
+
+    The spawn goes through the execution-owned primitive so the persistent
+    session enforces the same process-group, cgroup, and RLIMIT containment
+    as an ephemeral generated child. The supplied ``limits`` object is passed
+    directly to the spawn authority rather than attached as metadata after
+    the process already exists.
+    """
+    process = await spawn_owned_async(
+        list(argv),
         env=env,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,
+        resource_limits=limits,
     )
     assert process.stderr is not None
     return process, asyncio.create_task(on_stderr(process.stderr))

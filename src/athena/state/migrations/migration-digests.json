@@ -60,5 +60,7 @@
   "060_worldstate_dependency_relations.sql": "48d9fdec588ff3eeb0e496a9bb27800da68cd578caa628772417ce1cd42244d4",
   "061_provider_usage_aggregates.sql": "25f51d8cbd57d3757c03b5f3e17452d3b155ff2874518eaa39c821a2e9f60061",
   "062_claim_dependency_backfill.sql": "2e95d0803025bfc43bc42196734d3e7746b5d6082b99db642ba3dec16db0dc89",
-  "063_schedule_event_subscriptions.sql": "ffab26d1f4ad1156b720f3461688b6f93d00de0549ccd19068c10d7abe658569"
+  "063_schedule_event_subscriptions.sql": "ffab26d1f4ad1156b720f3461688b6f93d00de0549ccd19068c10d7abe658569",
+  "064_task_authority.sql": "ef55de1a83be3ff6dc60c6754b7c704a05cbf6d37836d8e4f9cf61051d4b8a0f",
+  "065_task_claim_generation.sql": "1971bed16fbc10682e4b2b86612fcba4968d02b0007c30c956709e4be44c56a2"
 }

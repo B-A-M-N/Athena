@@ -28,7 +28,9 @@ from athena.execution.process_tree import (
     kill_tree_async,
     sandbox_argv,
     spawn_owned,
+    spawn_owned_async,
 )
+from athena.protocol.execution import ExecutionLimits
 from athena.protocol.resources import TaskResourceCloseResult
 from athena.synthesis.runtime import GeneratedToolHost, PersistentGeneratedSession
 
@@ -119,14 +121,7 @@ class ChildRuntime:
         python_paths: Sequence[str] = (),
         host: GeneratedToolHost | None = None,
     ) -> tuple[str, str, int]:
-        """Async equivalent of :meth:`_run_child` for live validation/invocation.
-
-        Validation and generated capability calls are part of the async agent
-        path.  Using ``asyncio.create_subprocess_exec`` keeps the event loop
-        responsive and avoids relying on thread-pool subprocess semantics.
-        The command line is built by the same fail-closed Bubblewrap policy as
-        the synchronous compatibility path.
-        """
+        """Async equivalent of :meth:`_run_child` for live validation/invocation."""
         owned_root = workspace_root is None
         root = workspace_root or tempfile.mkdtemp(prefix="athena-synth-")
         values = effects or set()
@@ -140,70 +135,69 @@ class ChildRuntime:
                 network_policy=network,
                 writable=writable,
             )
-            proc = await asyncio.create_subprocess_exec(  # architecture-lint: allow subprocess-outside-approved-backends reason=generated validation worker; architecture-exception: synthesis-validation-worker
-                *argv,
+            proc = await spawn_owned_async(
+                argv,
                 env=self._e._child_env(_namespace_python_paths(python_paths, root)),
+                # argv is already the sandbox_argv() command; passing
+                # sandbox_root here would wrap it a second time and break
+                # the mount layout. The execution-owned primitive still
+                # provides process-group ownership, cgroup membership, and
+                # the RLIMIT envelope.
+                resource_limits=ExecutionLimits(
+                    max_memory_mb=512,
+                    max_cpu_seconds=max(1, int(timeout)),
+                    max_processes=64,
+                ),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
             )
-            try:
-                if host is None:
-                    # ``athena.call`` is still injected so source validation
-                    # and execution use one stable contract.  Without a
-                    # parent host, answer the first mediated request with a
-                    # deterministic failure instead of leaving the child
-                    # blocked on stdin until the execution timeout.
-                    unavailable = json.dumps(
-                        {
-                            "ok": False,
-                            "error": "generated host is unavailable in this context",
-                        }
-                    )
-                    # write/readline/read_all avoids a rare pipe/register
-                    # race in ``communicate()`` observed on constrained
-                    # hosts where an exited child can leave the write-end
-                    # registered and block EOF delivery until timeout.
-                    assert proc.stdin is not None
-                    assert proc.stdout is not None
-                    assert proc.stderr is not None
-                    proc.stdin.write((payload + "\n" + unavailable + "\n").encode())
-                    await proc.stdin.drain()
-                    proc.stdin.close()
-                    stdout_task = asyncio.create_task(proc.stdout.read())
-                    stderr_task = asyncio.create_task(proc.stderr.read())
+            if host is None:
+                unavailable = json.dumps(
+                    {"ok": False, "error": "generated host is unavailable in this context"}
+                )
+                try:
                     stdout, stderr = await asyncio.wait_for(
-                        asyncio.gather(stdout_task, stderr_task),
-                        timeout,
+                        proc.communicate(input=(payload + "\n" + unavailable + "\n").encode()),
+                        timeout=timeout,
                     )
-                else:
+                except asyncio.TimeoutError:
+                    await kill_tree_async(proc)
+                    stdout, stderr = await proc.communicate()
+                    return (
+                        (stdout.decode("utf-8", errors="replace") if isinstance(stdout, bytes) else stdout),
+                        (stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr)
+                        or "synthetic execution timed out",
+                        124,
+                    )
+            else:
+                try:
                     stdout, stderr = await asyncio.wait_for(
                         self._communicate_with_host(proc, payload, host),
                         timeout=timeout,
                     )
-            except TimeoutError:
-                await kill_tree_async(proc)
-                stdout, stderr = await proc.communicate()
-                return (
-                    stdout.decode("utf-8", errors="replace"),
-                    stderr.decode("utf-8", errors="replace") or "synthetic execution timed out",
-                    124,
-                )
-            decoded = stdout.decode("utf-8", errors="replace")
+                except asyncio.TimeoutError:
+                    await kill_tree_async(proc)
+                    stdout, stderr = await proc.communicate()
+                    return (
+                        (stdout.decode("utf-8", errors="replace") if isinstance(stdout, bytes) else stdout),
+                        (stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr)
+                        or "synthetic execution timed out",
+                        124,
+                    )
+            decoded = stdout.decode("utf-8", errors="replace") if isinstance(stdout, bytes) else stdout
             if decoded.startswith("__RESULT__"):
                 returncode = 0
             else:
                 returncode = proc.returncode if proc.returncode is not None else 1
             return (
                 decoded,
-                stderr.decode("utf-8", errors="replace"),
+                (stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else stderr),
                 returncode,
             )
         except asyncio.CancelledError:
             if proc is not None and proc.returncode is None:
                 await asyncio.shield(kill_tree_async(proc))
-                await asyncio.shield(proc.communicate())
             raise
         finally:
             if owned_root:
@@ -242,6 +236,11 @@ class ChildRuntime:
                         writable=writable,
                     ),
                     env=self._e._child_env(_namespace_python_paths(python_paths, root)),
+                    limits=ExecutionLimits(
+                        max_memory_mb=512,
+                        max_cpu_seconds=None,
+                        max_processes=64,
+                    ),
                 )
                 await session.start()
             except BaseException:
@@ -395,15 +394,16 @@ class ChildRuntime:
         )
 
     @staticmethod
+    @staticmethod
     async def _communicate_with_host(proc, payload: str, host: GeneratedToolHost):
         """Serve framed ``__HOST__`` requests until the child returns."""
         assert proc.stdin is not None
         assert proc.stdout is not None
         assert proc.stderr is not None
-        proc.stdin.write((payload + "\n").encode())
-        await proc.stdin.drain()
         stderr_task = asyncio.create_task(proc.stderr.read())
         output: list[bytes] = []
+        proc.stdin.write((payload + "\n").encode())
+        await proc.stdin.drain()
         while True:
             line = await proc.stdout.readline()
             if not line:
@@ -421,12 +421,11 @@ class ChildRuntime:
             output.append(line)
             if line.startswith(b"__RESULT__"):
                 break
-        if not proc.stdin.is_closing():
-            proc.stdin.close()
-        # The result marker is authoritative: child output proves completion.
-        # Avoid waiting on the host process transition because bwrap teardown
-        # can transiently retain pipe registration on constrained hosts.
-        return b"".join(output), await stderr_task
+        proc.stdin.close()
+        stdout, stderr = await asyncio.gather(
+            proc.stdout.read(), stderr_task, return_exceptions=False
+        )
+        return b"".join(output) + stdout, stderr.decode("utf-8", errors="replace")
 
 
 def _namespace_python_paths(paths: Sequence[str], root: str) -> tuple[str, ...]:

@@ -378,14 +378,14 @@ class Scheduler:
         store: ScheduleStore,
         task_manager: Any,
         *,
-        admission: Any = None,
+        readiness_guard: Any = None,
         intake: Any = None,
         max_concurrent: int = 0,
         loop_interval_seconds: float = 1.0,
     ) -> None:
         self._store = store
         self._tm = task_manager
-        self._admission = admission
+        self._readiness_guard = readiness_guard
         self._intake = intake
         self._max_concurrent = max_concurrent
         self._loop_interval = loop_interval_seconds
@@ -579,8 +579,8 @@ class Scheduler:
                 result = self._intake(spec, wait=False, trusted=True, enqueue=False)
                 created = await result if asyncio.iscoroutine(result) else result
             else:
-                if self._admission is not None:
-                    result = self._admission(spec)
+                if self._readiness_guard is not None:
+                    result = self._readiness_guard(spec)
                     if asyncio.iscoroutine(result):
                         await result
                 created = await self._tm.create(spec)

@@ -147,7 +147,7 @@ async def test_dependency_replay_uses_exact_lock_and_verifies_environment(tmp_pa
     context = SimpleNamespace(workspace=WorkspaceSpec(id="repo", root=str(tmp_path)))
     execution = _ReplayExecution()
     monkeypatch.setattr(
-        "athena.capabilities.dependency.resolve_dependency_environment",
+        "athena.capabilities.dependency_replay.resolve_dependency_environment",
         lambda *args, **kwargs: SimpleNamespace(
             to_metadata=lambda: {"environment_fingerprint": "verified"}
         ),

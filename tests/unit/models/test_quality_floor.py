@@ -37,8 +37,6 @@ class _StaticRegistry:
     def provider_for(self, name):
         return None
 
-    def readiness(self):
-        return {}
 
 
 class TestFloorFilter:

@@ -81,24 +81,6 @@
       "rationale": "read-only self-host base identity"
     },
     {
-      "authority_boundary": "generated-source admission plus Bubblewrap sandbox",
-      "category": "model_reachable_data_plane",
-      "id": "synthesis-validation-worker",
-      "line": 144,
-      "model_reachable": true,
-      "path": "src/athena/synthesis/child_runtime.py",
-      "rationale": "generated validation worker remains sandboxed and bounded"
-    },
-    {
-      "authority_boundary": "generated-source admission plus Bubblewrap sandbox",
-      "category": "model_reachable_data_plane",
-      "id": "synthesis-runtime-worker",
-      "line": 31,
-      "model_reachable": true,
-      "path": "src/athena/synthesis/runtime_start.py",
-      "rationale": "generated runtime worker remains mediated by the parent host"
-    },
-    {
       "category": "trusted_control_plane",
       "id": "tracked-manifest-query",
       "line": 114,

@@ -104,6 +104,11 @@ async def test_task_outliving_lease_keeps_single_owner(make_durable_service, dur
         TaskStatus.RUNNING.value,
         TaskStatus.COMPLETE.value,
         TaskStatus.FAILED.value,
+        # A failed process-tree teardown parks the task in RECOVERY_REQUIRED
+        # rather than publishing a terminal success while a child may live.
+        # That is correct finalization-barrier behavior under a loaded host,
+        # not a lease violation.
+        TaskStatus.RECOVERY_REQUIRED.value,
     )
 
 

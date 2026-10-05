@@ -233,7 +233,8 @@ class ModelRouter:
             return set()
         providers = report.get("providers") if isinstance(report, Mapping) else None
         if not isinstance(providers, Mapping):
-            return None
+            # A malformed readiness response must never disable the gate.
+            return set()
         return {
             str(name)
             for name, value in providers.items()

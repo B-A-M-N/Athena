@@ -521,4 +521,111 @@ __all__ = [
     "process_group_id",
     "process_start_identity",
     "spawn_owned",
+    "spawn_owned_async",
 ]
+
+
+async def spawn_owned_async(
+    argv: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    cwd: str | None = None,
+    sandbox_root: str | None = None,
+    network_policy: str | None = None,
+    sandbox_writable: bool = True,
+    writable_paths: tuple[str, ...] | None = None,
+    read_only_paths: tuple[str, ...] = (),
+    toolchain_paths: tuple[str, ...] = (),
+    writable_toolchain_paths: tuple[str, ...] = (),
+    resource_limits: Any = None,
+    **kwargs: object,
+):
+    """Async execution-owned spawn with the same containment contract.
+
+    Returns an ``asyncio.subprocess.Process`` so callers keep the original
+    async communicate/readline pattern. Resource limits, cgroup membership,
+    and sandbox construction are applied through a preexec callback, so the
+    declared runtime envelope is enforced regardless of async/sync API choice.
+    """
+    my_env: dict[str, str] = {}
+    for key in _MINIMAL_ENV_KEYS:
+        if key in os.environ:
+            my_env[key] = os.environ[key]
+    if os.name == "nt":
+        for key in _WINDOWS_ENV_KEYS:
+            if key in os.environ:
+                my_env[key] = os.environ[key]
+    elif "PATH" not in my_env:
+        my_env["PATH"] = os.environ.get("PATH", "")
+    if env:
+        my_env.update({k: str(v) for k, v in env.items()})
+    my_env.setdefault("PYTHONIOENCODING", "utf-8")
+
+    spawn_kwargs: dict[str, Any] = {"env": my_env}
+    if cwd is not None:
+        spawn_kwargs["cwd"] = cwd
+
+    preexec_parts: list[Any] = []
+    cgroup_path = None
+    if resource_limits is not None:
+        preexec_parts.append(lambda: _apply_resource_limits(resource_limits))
+    if os.name != "nt":
+        cgroup_path = create_process_cgroup()
+        if cgroup_path is not None:
+            preexec_parts.append(lambda: join_process_cgroup(cgroup_path))
+        spawn_kwargs["start_new_session"] = True
+    if preexec_parts:
+        def _preexec() -> None:
+            for part in preexec_parts:
+                part()
+        spawn_kwargs["preexec_fn"] = _preexec
+
+    argv_effective = list(argv)
+    if sandbox_root is not None:
+        normalized_network_policy = str(network_policy or "allow").lower()
+        effective_network_policy = normalized_network_policy
+        if (
+            normalized_network_policy != "allow"
+            and network_syscalls_denied()
+        ):
+            effective_network_policy = "allow"
+        argv_effective = sandbox_argv(
+            argv_effective,
+            root=sandbox_root,
+            cwd=cwd,
+            network_policy=effective_network_policy,
+            writable=sandbox_writable,
+            writable_paths=writable_paths,
+            read_only_paths=read_only_paths,
+            toolchain_paths=toolchain_paths,
+            writable_toolchain_paths=writable_toolchain_paths,
+        )
+        root_abs = os.path.realpath(os.path.abspath(sandbox_root))
+        my_env["PATH"] = namespace_path(my_env.get("PATH", ""), root_abs)
+        if "PYTHONPATH" in my_env:
+            my_env["PYTHONPATH"] = namespace_path(my_env["PYTHONPATH"], root_abs)
+        spawn_kwargs.pop("cwd", None)
+
+    stdin = kwargs.pop("stdin", asyncio.subprocess.PIPE)
+    stdout = kwargs.pop("stdout", asyncio.subprocess.PIPE)
+    stderr = kwargs.pop("stderr", asyncio.subprocess.PIPE)
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *argv_effective,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
+            **spawn_kwargs,
+        )
+    except BaseException:  # rationale: spawn failure must release the cgroup it reserved
+        if cgroup_path is not None:
+            remove_process_cgroup(cgroup_path)
+        raise
+    if cgroup_path is not None:
+        process._athena_cgroup_path = cgroup_path  # type: ignore[attr-defined]
+    if os.name != "nt":
+        try:
+            process._athena_process_group_id = os.getpgid(process.pid)  # type: ignore[attr-defined]
+        except ProcessLookupError:
+            pass
+    return process

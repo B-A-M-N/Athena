@@ -77,6 +77,17 @@ class EvidenceObligation:
     unsatisfiable: bool = False
     completion_proof_mode: CompletionProofMode = CompletionProofMode.EVIDENCE_REQUIRED
 
+    def to_record(self) -> dict[str, Any]:
+        """Return the lossless neutral record for this obligation."""
+        return {
+            "allowed_kinds": sorted(self.allowed_kinds),
+            "required_resource_ids": list(self.required_resource_ids),
+            "causal_proof_required": self.causal_proof_required,
+            "external_receipt_required": self.external_receipt_required,
+            "unsatisfiable": self.unsatisfiable,
+            "completion_proof_mode": self.completion_proof_mode.value,
+        }
+
     @classmethod
     def from_record(cls, raw: dict) -> "EvidenceObligation":
         return cls(

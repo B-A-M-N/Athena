@@ -302,9 +302,15 @@ class TaskWorker:
                 )
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - store outage is not ownership loss
+            except Exception as exc:  # noqa: BLE001 - store outage must not permit stale execution
                 _logger.warning("lease renewal store error for task %s: %s", task_id, exc)
-                continue
+                # A renewal exception means ownership is unproven. Stop driving
+                # the task before the previously confirmed window expires rather
+                # than continuing on stale authority.
+                self._ownership_lost[task_id] = True
+                if driver is not None and not driver.done():
+                    driver.cancel()
+                return
             if renewed:
                 continue
             # Distinguish real ownership loss (someone else RUNNING it now)

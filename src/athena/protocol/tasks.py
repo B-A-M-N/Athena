@@ -355,13 +355,7 @@ class TaskExecutionPlan:
         if self.work_intent is not None:
             record["work_intent"] = self.work_intent.value
         if self.evidence_obligation is not None:
-            record["evidence_obligation"] = {
-                "allowed_kinds": sorted(self.evidence_obligation.allowed_kinds),
-                "required_resource_ids": list(self.evidence_obligation.required_resource_ids),
-                "causal_proof_required": self.evidence_obligation.causal_proof_required,
-                "external_receipt_required": self.evidence_obligation.external_receipt_required,
-                "unsatisfiable": self.evidence_obligation.unsatisfiable,
-            }
+            record["evidence_obligation"] = self.evidence_obligation.to_record()
         return record
 
 
@@ -485,20 +479,8 @@ class ModelPolicy:
         object.__setattr__(self, "max_model_attempts", attempts)
 
 
-
-
-
-
-
-
 # Private compatibility name for older internal callers.
 _effective_capability_policy = effective_capability_policy
-
-
-
-
-
-
 
 
 def intersect_resource_budgets(
@@ -674,6 +656,19 @@ def model_policy_covers(
     return True
 
 
+def effective_work_intent(task: "TaskSpec") -> WorkIntent | None:
+    """Return the typed completion intent without a second semantic authority.
+
+    Top-level ``TaskSpec.work_intent`` is the semantic authority.  The copy in
+    the execution plan is the immutable admission snapshot; use it only when
+    the top-level field has not yet been synchronized (legacy/partial decode).
+    """
+    intent = getattr(task, "work_intent", None)
+    if isinstance(intent, WorkIntent):
+        return intent
+    plan = getattr(task, "execution_plan", None)
+    snapshot = getattr(plan, "work_intent", None) if plan is not None else None
+    return snapshot if isinstance(snapshot, WorkIntent) else None
 
 
 @dataclass(frozen=True)
