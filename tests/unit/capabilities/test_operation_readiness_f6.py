@@ -57,3 +57,23 @@ def test_service_operation_readiness_is_per_operation():
     for op in ("list", "status", "logs", "start", "stop", "restart"):
         assert op in readiness
         assert "status" in readiness[op]
+
+
+def test_dependency_disappearance_after_startup_changes_readiness():
+    """F6: if ss is uninstalled after startup, listeners/connections go unavailable
+    while http/dns/tcp_connect stay available."""
+
+    from unittest.mock import patch
+    from athena.capabilities.environment_operation_readiness import network_operation_readiness
+
+    # Simulate dependency present at startup
+    with patch("shutil.which", return_value="/usr/bin/ss"):
+        readiness = network_operation_readiness()
+        assert readiness["listeners"]["status"] == "available"
+        assert readiness["http"]["status"] == "available"
+
+    # Simulate dependency removed after startup
+    with patch("shutil.which", return_value=None):
+        readiness_after = network_operation_readiness()
+        assert readiness_after["listeners"]["status"] == "unavailable"
+        assert readiness_after["http"]["status"] == "available"

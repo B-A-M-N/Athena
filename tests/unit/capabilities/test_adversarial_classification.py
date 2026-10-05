@@ -167,3 +167,20 @@ def test_corrective_downgrade_requires_no_effect_receipts():
     # Monotonic rule preserved when version matches (no newer interpretation)
     result3 = merge_plans_monotonic(persisted, derived, admission_version=None)
     assert result3.work_class is ProtocolWorkClass.COMPLEX_CODING
+
+
+def test_do_not_modify_the_code_suppresses_mutation():
+    """F1: broad-scope 'do not modify the code' is a global negation."""
+    from athena.protocol.admission_intent import resolve_admission_intent
+
+    intent = resolve_admission_intent("Do not modify the code; explain what to change")
+    assert intent.mutation_authorized is False
+
+
+def test_make_no_changes_suppresses_mutation():
+    from athena.protocol.admission_intent import resolve_admission_intent
+
+    intent = resolve_admission_intent("Make no changes to the repository")
+    assert intent.mutation_authorized is False
+
+

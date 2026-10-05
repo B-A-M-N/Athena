@@ -39,7 +39,7 @@ _NEGATION_GLOBAL = re.compile(
     r"\bread[- ]?only\b|"
     r"without\s+(?:editing|modifying|changing|writing|making\s+(?:any\s+)?(?:edits?|changes?))|"
     r"(?:do\s+not|don'?t)\s+(?:edit|modify|change|fix|write|delete|remove|create|make|alter|touch)"
-    r"\s+(?:anything|anything\s+else|any\s+files?|any\s+code|the\s+repo|the\s+repository))",
+    r"\s+(?:anything|anything\s+else|any\s+files?|any\s+code|the\s+(?:repo(?:sitory)?|code|codebase|project)))",
     re.IGNORECASE,
 )
 
