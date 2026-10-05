@@ -174,6 +174,10 @@ class ExecutionManager:
     def available_runtimes(self) -> list[str]:
         return self._runtime_readiness.available_runtimes()
 
+    def effective_runtime_readiness(self, backend: str, runtime: str) -> dict[str, Any]:
+        """Backend-aware readiness: asks the selected backend, not the host."""
+        return self._backend_readiness.effective_runtime_readiness(backend, runtime)
+
     def runtime_status(self) -> list[dict[str, Any]]:
         status = self._runtime_readiness.status()
         backend = self._routing.local_backend

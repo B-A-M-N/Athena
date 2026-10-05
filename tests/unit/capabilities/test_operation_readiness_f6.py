@@ -1,0 +1,38 @@
+"""F6: operation-level readiness, not coarse family availability."""
+
+from __future__ import annotations
+
+from athena.capabilities.environment_operation_readiness import (
+    network_operation_readiness,
+    service_operation_readiness,
+)
+
+
+def test_network_mixed_operations_have_individual_readiness():
+    readiness = network_operation_readiness()
+    assert readiness["http"]["status"] == "available"
+    assert readiness["dns"]["status"] == "available"
+    assert readiness["tcp_connect"]["status"] == "available"
+    # ss/ping depend on host tooling; each reports independently
+    for op in ("listeners", "connections"):
+        assert readiness[op]["status"] in {"available", "unavailable"}
+    assert readiness["ping"]["status"] in {"available", "unavailable"}
+
+
+def test_service_mixed_operations_have_individual_readiness():
+    readiness = service_operation_readiness()
+    assert readiness["status"]["status"] in {"available", "unavailable"}
+    assert readiness["logs"]["status"] in {"available", "unavailable"}
+    assert readiness["start"]["status"] in {"available", "unavailable"}
+
+
+def test_missing_ss_makes_only_ss_operations_unavailable():
+    """Missing ss must not disable HTTP/DNS/TCP."""
+    from unittest.mock import patch
+    with patch("shutil.which", return_value=None):
+        readiness = network_operation_readiness()
+        assert readiness["http"]["status"] == "available"
+        assert readiness["dns"]["status"] == "available"
+        assert readiness["tcp_connect"]["status"] == "available"
+        assert readiness["listeners"]["status"] == "unavailable"
+        assert readiness["connections"]["status"] == "unavailable"

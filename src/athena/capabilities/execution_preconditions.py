@@ -22,6 +22,7 @@ Two of them are load-bearing beyond simple validation:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 __all__ = ["ExecutionPreconditions", "check_execution_preconditions"]
@@ -50,21 +51,29 @@ class ExecutionPreconditions:
 
 def check_execution_preconditions(
     *,
-    args: dict[str, Any],
-    available_runtimes: Any,
+    args: Mapping[str, Any],
+    runtime_readiness: Any,
     workspace: Any,
     resolve_cwd: Any,
     map_runtime: Any,
     languages: frozenset[str],
 ) -> tuple[ExecutionPreconditions | None, str | None]:
-    """Return ``(preconditions, failure_reason)`` for one execute request."""
+    """Return ``(preconditions, failure_reason)`` for one execute request.
+
+    ``runtime_readiness`` is a callable ``(language) -> dict`` from the
+    execution authority.  It must be backend-aware: the capability asks
+    the actual execution backend whether the runtime is available, not
+    the local host runtime registry (F5).
+    """
     language = (args.get("language") or "sh").lower()
     if language not in languages:
         return None, f"unsupported language: {language}"
     code = args.get("code", "")
     runtime_name = map_runtime(language)
-    if runtime_name not in available_runtimes():
-        return None, f"runtime unavailable: {language}"
+    backend = getattr(workspace, "execution_backend", None) or "local"
+    readiness = runtime_readiness(backend, runtime_name)
+    if not readiness.get("available", False):
+        return None, readiness.get("reason") or f"runtime unavailable: {language}"
     if workspace is None:
         return None, "no workspace bound"
     try:

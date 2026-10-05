@@ -397,6 +397,12 @@ class DelegationManager:
         return default
 
     async def _count_children(self, parent_id: str) -> int:
+        """F7: the task hierarchy is the sole durable child-count authority.
+
+        Failure is fail-closed: no budget-ledger or alternate fallback may
+        silently substitute an answer, because that would recreate a shadow
+        task authority and conceal task-store disagreement.
+        """
         try:
             return await self._tasks.count_children(parent_id)
         except Exception as exc:
@@ -404,27 +410,6 @@ class DelegationManager:
                 f"cannot count children for {parent_id}: {exc}",
                 cause=exc,
             ) from exc
-        if self._budgets is None:
-            raise DelegationError(
-                f"cannot establish child count for {parent_id}: no durable hierarchy store"
-            )
-        count = getattr(self._budgets, "child_count", None)
-        if callable(count):
-            try:
-                return int(count(parent_id))
-            except Exception as exc:
-                raise DelegationError(
-                    f"cannot count children for {parent_id}: {exc}",
-                    cause=exc,
-                ) from exc
-        ledgers = getattr(self._budgets, "_ledger", None)
-        if isinstance(ledgers, dict):
-            entry = ledgers.get(parent_id)
-            if entry is not None:
-                return int(getattr(entry, "children", 0))
-        raise DelegationError(
-            f"cannot establish child count for {parent_id}: no authoritative count"
-        )
 
     async def _depth_of(self, task_id: str) -> int:
         depth = 0

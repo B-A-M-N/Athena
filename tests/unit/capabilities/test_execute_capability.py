@@ -24,6 +24,9 @@ class _ExecutionManager:
     def available_runtimes(self):
         return ["python"]
 
+    def effective_runtime_readiness(self, backend, runtime):
+        return {"available": True, "reason": None, "backend": backend, "runtime": runtime}
+
     def is_session_owned_by_task(self, session_id, task_id):
         return session_id == "session-a" and task_id == "task-a"
 
@@ -151,6 +154,9 @@ async def test_system_verification_uses_an_isolated_runtime_identity(tmp_path):
         def available_runtimes(self):
             return ["shell"]
 
+        def effective_runtime_readiness(self, backend, runtime):
+            return {"available": True, "reason": None, "backend": backend, "runtime": runtime}
+
         def is_session_owned_by_task(self, _session_id, _task_id):
             return True
 
@@ -200,6 +206,9 @@ async def test_normal_execute_requests_persistent_runtime_session(tmp_path):
         def available_runtimes(self):
             return ["python"]
 
+        def effective_runtime_readiness(self, backend, runtime):
+            return {"available": True, "reason": None, "backend": backend, "runtime": runtime}
+
         async def stream(self, request, execution_id):
             self.request = request
             yield ExecutionEvent(
@@ -228,6 +237,9 @@ async def test_verification_execute_is_ephemeral_and_uses_isolated_scope(tmp_pat
     class _Manager:
         def available_runtimes(self):
             return ["python"]
+
+        def effective_runtime_readiness(self, backend, runtime):
+            return {"available": True, "reason": None, "backend": backend, "runtime": runtime}
 
         def is_session_owned_by_task(self, _sid, _task):
             return True

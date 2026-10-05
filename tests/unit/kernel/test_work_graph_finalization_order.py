@@ -34,8 +34,9 @@ async def test_speculative_proof_precedes_work_graph_verification():
         def _emit_model_escalation_outcome(self, task, state, status):
             calls.append("escalation-outcome")
 
-        async def _verify_work_graph_on_complete(self, task, state, status):
+        async def _reconcile_work_graph(self, task, state, status):
             calls.append(f"graph-verify:{status.value}")
+            return None  # None means COMPLETE was not downgraded
 
     finalizer = RunFinalizer(Kernel())
     await finalizer._finalize_decision(
@@ -44,6 +45,7 @@ async def test_speculative_proof_precedes_work_graph_verification():
             model_escalation=None,
             model_escalation_outcome_emitted=False,
             work_evidence=[],
+            work_graph=None,
             input_tokens=0,
             output_tokens=0,
             model_calls=0,

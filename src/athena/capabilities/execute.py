@@ -38,7 +38,7 @@ from athena.protocol.execution import (
 from athena.protocol.tasks import NetworkPolicy
 from athena.capabilities.execution_preconditions import check_execution_preconditions
 
-_LANGUAGES = ("python", "shell", "bash", "sh", "zsh", "node", "powershell", "py")
+_LANGUAGES = frozenset({"python", "shell", "bash", "sh", "zsh", "node", "powershell", "py"})
 
 _INPUT_SCHEMA = {
     "type": "object",
@@ -120,7 +120,7 @@ class ExecuteCapability:
         ws = context.workspace if context else self.workspace
         preconditions, refusal = check_execution_preconditions(
             args=args,
-            available_runtimes=self.execution_manager.available_runtimes,
+            runtime_readiness=self.execution_manager.effective_runtime_readiness,
             workspace=ws,
             resolve_cwd=self._resolve_cwd,
             map_runtime=_map_runtime,

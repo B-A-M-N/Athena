@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 
+from athena.protocol.admission_intent import resolve_admission_intent
+
 _BROAD_SCOPE_PATTERNS = (
     re.compile(
         r"\b(?:across|throughout|all over)\s+(?:the\s+|this\s+|our\s+|entire\s+|whole\s+)?"
@@ -29,14 +31,6 @@ _BROAD_WORK_PATTERNS = (
         r"\b(?:fix|repair|change|update).+\band\s+(?:run|execute|verify)\s+"
         r"(?:the\s+)?(?:full\s+|whole\s+|entire\s+)?(?:tests?|suite|checks?)\b"
     ),
-)
-_MUTATION_PATTERNS = (
-    re.compile(
-        r"\b(?:implement|add|build|create|introduce|migrate|upgrade|integrate|"
-        r"redesign|rewrite|refactor)\b"
-    ),
-    re.compile(r"\b(?:fix|repair|correct|update|rename|adjust|change|edit|patch)\b"),
-    re.compile(r"\b(?:write|remove|delete|cleanup)\b"),
 )
 _QUESTION_PATTERN = re.compile(
     r"^(?:how|what|why|when|where|who|which|can|could|should|is|are|do|does|did)\b"
@@ -71,7 +65,10 @@ class WorkClass(Enum):
             pattern.search(text) for pattern in (*_BROAD_SCOPE_PATTERNS, *_BROAD_WORK_PATTERNS)
         )
         narrowness = any(pattern.search(text) for pattern in _SIMPLE_BOUNDARY_PATTERNS)
-        mutation_intent = any(pattern.search(text) for pattern in _MUTATION_PATTERNS)
+        # One canonical admission intent authority: both work class and turn
+        # intent consume the same effect interpretation (F1).
+        admission = resolve_admission_intent(str(objective))
+        mutation_intent = admission.mutation_authorized
 
         if not mutation_intent:
             return cls.NON_CODING

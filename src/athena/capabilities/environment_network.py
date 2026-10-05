@@ -172,6 +172,12 @@ class NetworkCapability:
         origin=CapabilityOrigin.NATIVE,
     )
 
+    @staticmethod
+    def operation_readiness() -> dict[str, dict[str, str | None]]:
+        """F6: per-operation readiness from the neutral readiness module."""
+        from athena.capabilities.environment_operation_readiness import network_operation_readiness
+        return network_operation_readiness()
+
     def __init__(self, *, external_store: ExternalEffectStore | None = None) -> None:
         self._external_store = external_store or ExternalEffectStore()
 
@@ -320,18 +326,24 @@ class NetworkCapability:
         if op == "listeners":
 
             def _ls():
-                _rc, out, err = _facade._run(["ss", "-tlnp"])
-                return out or err
+                rc, out, err = _facade._run(["ss", "-tlnp"])
+                return rc, out or ""
 
-            return _result(request, output=(await run_blocking(_ls))[:5000])
+            rc, out = await run_blocking(_ls)
+            if rc != 0:
+                return _result(request, ok=False, error=f"network observation failed (rc={rc})")
+            return _result(request, output=out[:5000])
 
         if op == "connections":
 
             def _cx():
-                _rc, out, err = _facade._run(["ss", "-tnp"])
-                return out or err
+                rc, out, err = _facade._run(["ss", "-tnp"])
+                return rc, out or ""
 
-            return _result(request, output=(await run_blocking(_cx))[:5000])
+            rc, out = await run_blocking(_cx)
+            if rc != 0:
+                return _result(request, ok=False, error=f"network observation failed (rc={rc})")
+            return _result(request, output=out[:5000])
 
         if op == "ping":
             host = str(args.get("host") or "")

@@ -15,6 +15,47 @@ from athena.capabilities.environment_common import _result
 from athena.concurrency import run_blocking
 
 
+async def _changed_files(root: str, request) -> Any:
+    """F3: Git rc == 0 with empty output means "clean"; never fall through
+    to mtime in a Git-backed workspace.  Git failures return failed results,
+    and only genuinely non-Git workspaces use the weaker mtime heuristic."""
+    from athena.capabilities.environment_common import _result
+    from athena.concurrency import run_blocking
+
+    def _changed():
+        rc, out, _ = _facade._run(["git", "-C", root, "status", "--porcelain"])
+        if rc == 0:
+            return {"source": "git", "changed": out, "ok": True}
+        if not os.path.isdir(os.path.join(root, ".git")):
+            entries = []
+            for d, _, fs in os.walk(root):
+                if ".git" in d:
+                    continue
+                for f in fs:
+                    fp = os.path.join(d, f)
+                    try:
+                        entries.append((os.path.getmtime(fp), os.path.relpath(fp, root)))
+                    except OSError:
+                        pass
+            entries.sort(reverse=True)
+            return {
+                "source": "mtime_heuristic",
+                "changed": "\n".join(f"{e[1]}" for e in entries[:25]),
+                "ok": True,
+            }
+        return {"source": "git", "changed": "", "ok": False, "error": "git status failed"}
+
+    outcome = await run_blocking(_changed)
+    if not outcome.get("ok", False):
+        return _result(
+            request,
+            ok=False,
+            error=outcome.get("error") or "workspace observation failed",
+            meta={"source": outcome["source"]},
+        )
+    return _result(request, output=outcome["changed"], meta={"source": outcome["source"]})
+
+
 class WorkspaceCapability:
     """Status / snapshot / diff / changed-files for the task workspace."""
 
@@ -114,26 +155,7 @@ class WorkspaceCapability:
             return _result(request, output=await run_blocking(_st))
 
         if op == "changed_files":
-
-            def _changed():
-                rc, out, _ = _facade._run(["git", "-C", root, "status", "--porcelain"])
-                if rc == 0 and out.strip():
-                    return out
-                # fallback: newest-modified files
-                entries = []
-                for d, _, fs in os.walk(root):
-                    if ".git" in d:
-                        continue
-                    for f in fs:
-                        p = os.path.join(d, f)
-                        try:
-                            entries.append((os.path.getmtime(p), os.path.relpath(p, root)))
-                        except OSError:
-                            pass
-                entries.sort(reverse=True)
-                return "\n".join(f"{e[1]}" for e in entries[:25])
-
-            return _result(request, output=await run_blocking(_changed))
+            return await _changed_files(root, request)
 
         if op == "profile":
             index = await self._build_index(root, refresh=refresh_index)

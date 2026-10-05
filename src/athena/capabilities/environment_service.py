@@ -124,6 +124,12 @@ class ServiceCapability:
         origin=CapabilityOrigin.NATIVE,
     )
 
+    @staticmethod
+    def operation_readiness() -> dict[str, dict[str, str | None]]:
+        """F6: per-operation readiness from the neutral readiness module."""
+        from athena.capabilities.environment_operation_readiness import service_operation_readiness
+        return service_operation_readiness()
+
     def __init__(self, *, external_store: ExternalEffectStore | None = None) -> None:
         self._external_store = external_store or ExternalEffectStore()
 

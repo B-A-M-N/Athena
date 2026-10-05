@@ -31,6 +31,7 @@ from athena.strategy_constants import (
     RESPONSE,
 )
 from athena.strategy_types import TurnIntent
+from athena.protocol.admission_intent import resolve_admission_intent
 
 __all__ = ["is_explicit_response_turn", "resolve_turn_intent"]
 
@@ -469,7 +470,11 @@ def resolve_turn_intent(objective: str) -> TurnIntent:
         return TurnIntent(EXECUTION, True, "explicit execution/test frame")
     if terms & {"send", "schedule", "notify", "email", "deploy", "publish"} and target:
         return TurnIntent(EXTERNAL_ACTION, True, "explicit external side-effect frame")
-    if terms & _MUTATION_TERMS and target:
+    # One canonical admission intent authority (F1): effect negation,
+    # scoped targets, and instruction framing are parsed once; both
+    # work class and turn intent consume the same result.
+    admission = resolve_admission_intent(objective)
+    if admission.mutation_authorized and target:
         return TurnIntent(MUTATION, True, "explicit persistent mutation frame")
     if "set" in terms and "then" in terms:
         if terms & {"read", "inspect", "show", "check"}:
@@ -494,7 +499,7 @@ def resolve_turn_intent(objective: str) -> TurnIntent:
         return TurnIntent(OBSERVATION, True, "explicit observation frame")
 
     if _IMPERATIVE_FRAME.search(raw):
-        if terms & _MUTATION_TERMS:
+        if terms & _MUTATION_TERMS and admission.mutation_authorized:
             return TurnIntent(MUTATION, True, "imperative mutation frame")
         if terms & {"run", "execute", "exec", "pytest", "test", "tests"}:
             return TurnIntent(EXECUTION, True, "imperative execution frame")

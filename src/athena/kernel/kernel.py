@@ -1538,6 +1538,13 @@ class AgentKernel:
         """Close the graph after canonical objective proof."""
         await verify_work_graph_on_complete(self, task, state, status)
 
+    async def _reconcile_work_graph(self, task, state, status) -> Any:
+        """Return the graph-supported terminal status for COMPLETE tasks (F2)."""
+        from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
+
+        reconciliation = await reconcile_work_graph_on_complete(task, state, status)
+        return reconciliation.status
+
     def _approval_path(self, task, state, outcome: DispatchResult):
         return ContinuationCoordinator(self)._approval_path(task, state, outcome)
 

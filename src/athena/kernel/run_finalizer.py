@@ -9,6 +9,8 @@ module assembles HOW the terminal or paused boundary is written.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import logging
 from typing import TYPE_CHECKING
 
@@ -42,9 +44,9 @@ class RunFinalizer:
 
     async def _finalize(self, task, state, status: TaskStatus, reason: str) -> TaskResult:
         await self._emit_model_escalation_outcome(task, state, status)
-        verify_graph = getattr(self._k, "_verify_work_graph_on_complete", None)
-        if verify_graph is not None:
-            await verify_graph(task, state, status)
+        reconcile = getattr(self._k, "_reconcile_work_graph", None)
+        if reconcile is not None:
+            await reconcile(task, state, status)
         if self._k._reality_coordinator is not None:
             cleanup_status = await self._k._reality_coordinator.discard_incomplete(task.id, status)
             if cleanup_status is TaskStatus.RECOVERY_REQUIRED:
@@ -74,9 +76,10 @@ class RunFinalizer:
         if self._k._reality_coordinator is not None:
             completion = await self._k._reality_coordinator.prepare_completion(task, decision)
             decision = completion.decision
-        verify_graph = getattr(self._k, "_verify_work_graph_on_complete", None)
-        if verify_graph is not None:
-            await verify_graph(task, state, decision.status or TaskStatus.FAILED)
+        reconcile = getattr(self._k, "_reconcile_work_graph", None)
+        graph_status = await reconcile(task, state, decision.status or TaskStatus.FAILED) if reconcile else None
+        if decision.status is TaskStatus.COMPLETE and graph_status is not None:
+            decision = replace(decision, status=graph_status)
         result = await self._k._lifecycle.finalize(
             task,
             decision=decision,
@@ -103,6 +106,19 @@ class RunFinalizer:
                     exc,
                 )
         return result
+
+    async def _reconcile_work_graph(self, task, state, status) -> TaskStatus | None:
+        """Return the graph-supported terminal status for COMPLETE tasks.
+
+        COMPLETE is downgraded to PARTIAL when mandatory milestones are not
+        VERIFIED.  Other statuses (failure, cancellation) are untouched.
+        """
+        if status is not TaskStatus.COMPLETE:
+            return None
+        from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
+
+        reconciliation = await reconcile_work_graph_on_complete(task, state, status)
+        return reconciliation.status
 
     async def _emit_model_escalation_outcome(self, task, state, status) -> None:
         if state.model_escalation is None or state.model_escalation_outcome_emitted:

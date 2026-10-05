@@ -10,7 +10,6 @@ completion path from claiming a real development chronology.
 
 from __future__ import annotations
 
-import logging
 
 
 from athena.kernel.work_graph_completion import verify_work_graph_on_complete
@@ -110,8 +109,68 @@ def test_fully_verified_graph_passes_validation_without_new_observations():
     assert all(n.status == "VERIFIED" for n in graph.nodes.values())
 
 
-def test_incomplete_milestones_are_logged_for_operator_visibility(caplog):
+def test_incomplete_milestones_return_typed_partial_not_log_only():
     graph = _Graph([_Node("n1", status="IN_PROGRESS")])
-    with caplog.at_level(logging.WARNING, logger="athena.kernel"):
-        _run(graph)
-    assert any("unverified mandatory work-graph milestones" in r.message for r in caplog.records)
+    kernel, state = _run(graph)
+    # F2: reconciliation returns a typed result; the old log-only warning
+    # is replaced by the caller reading the typed PARTIAL status.
+    from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
+    import asyncio
+
+    async def _reconcile():
+        return await reconcile_work_graph_on_complete(object(), state, TaskStatus.COMPLETE)
+
+    result = asyncio.run(_reconcile())
+    assert result.status is TaskStatus.PARTIAL
+    assert result.unresolved_milestones == ("n1",)
+
+
+def test_reconciliation_downgrades_complete_when_milestones_unverified():
+    """F2: COMPLETE + unverified milestones → PARTIAL, not a log-only warning."""
+    import asyncio
+    from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
+
+    graph = _Graph([
+        _Node("architecture", status="VERIFIED"),
+        _Node("baseline", status="VERIFIED", dependencies=("architecture",)),
+        _Node("implementation", status="IN_PROGRESS", dependencies=("baseline",)),
+    ])
+    state = _State(graph)
+    result = asyncio.run(reconcile_work_graph_on_complete(object(), state, TaskStatus.COMPLETE))
+    assert result.status is TaskStatus.PARTIAL
+    assert result.unresolved_milestones == ("implementation",)
+
+
+def test_reconciliation_keeps_complete_when_all_milestones_verified():
+    import asyncio
+    from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
+
+    graph = _Graph([
+        _Node("architecture", status="VERIFIED"),
+        _Node("baseline", status="VERIFIED", dependencies=("architecture",)),
+        _Node("implementation", status="VERIFIED", dependencies=("baseline",)),
+    ])
+    state = _State(graph)
+    result = asyncio.run(reconcile_work_graph_on_complete(object(), state, TaskStatus.COMPLETE))
+    assert result.status is TaskStatus.COMPLETE
+    assert result.unresolved_milestones == ()
+
+
+def test_reconciliation_does_not_touch_failure_or_cancellation():
+    import asyncio
+    from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
+
+    graph = _Graph([_Node("n1", status="IN_PROGRESS")])
+    state = _State(graph)
+    for status in (TaskStatus.FAILED, TaskStatus.CANCELLED):
+        result = asyncio.run(reconcile_work_graph_on_complete(object(), state, status))
+        assert result.status is status
+
+
+def test_reconciliation_with_no_graph_is_no_op():
+    import asyncio
+    from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
+
+    state = _State(None)
+    result = asyncio.run(reconcile_work_graph_on_complete(object(), state, TaskStatus.COMPLETE))
+    assert result.status is TaskStatus.COMPLETE

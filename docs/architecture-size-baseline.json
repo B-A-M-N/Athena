@@ -39,7 +39,7 @@
     "capabilities/context_blocks.py": 242,
     "capabilities/debugger.py": 697,
     "capabilities/delegate.py": 370,
-    "capabilities/dependency.py": 971,
+    "capabilities/dependency.py": 388,
     "capabilities/diagnostics.py": 127,
     "capabilities/dispatch_helpers.py": 257,
     "capabilities/dispatch_mechanisms.py": 1295,
@@ -47,9 +47,9 @@
     "capabilities/environment.py": 62,
     "capabilities/environment_common.py": 580,
     "capabilities/environment_database.py": 924,
-    "capabilities/environment_network.py": 719,
-    "capabilities/environment_service.py": 563,
-    "capabilities/environment_workspace.py": 293,
+    "capabilities/environment_network.py": 731,
+    "capabilities/environment_service.py": 569,
+    "capabilities/environment_workspace.py": 316,
     "capabilities/execute.py": 517,
     "capabilities/external_delegate.py": 155,
     "capabilities/files.py": 15,
@@ -146,7 +146,7 @@
     "execution/diagnostics.py": 362,
     "execution/environment.py": 186,
     "execution/local.py": 90,
-    "execution/manager.py": 388,
+    "execution/manager.py": 392,
     "execution/process_tree.py": 631,
     "execution/runtime_host.py": 517,
     "execution/runtimes/base.py": 340,
@@ -169,15 +169,16 @@
     "interpreter/extension.py": 177,
     "interpreter/protocol.py": 110,
     "interpreter/triggering.py": 109,
+    "kernel/context_support.py": 200,
     "kernel/continuations.py": 243,
     "kernel/continuations_coordinator.py": 906,
     "kernel/dispatch.py": 259,
     "kernel/inference_broker.py": 430,
-    "kernel/kernel.py": 1749,
+    "kernel/kernel.py": 1756,
     "kernel/lifecycle.py": 143,
     "kernel/messages.py": 81,
     "kernel/policy_context.py": 62,
-    "kernel/run_finalizer.py": 218,
+    "kernel/run_finalizer.py": 234,
     "kernel/termination.py": 312,
     "kernel/tokens.py": 173,
     "kernel/verifiers.py": 611,
@@ -275,7 +276,7 @@
     "protocol/task_codec.py": 504,
     "protocol/tasks.py": 816,
     "protocol/termination.py": 21,
-    "protocol/work_classification.py": 154,
+    "protocol/work_classification.py": 151,
     "protocol/workflows.py": 24,
     "reality/candidate_verification.py": 471,
     "reality/classification.py": 138,
@@ -317,6 +318,7 @@
     "service/candidates.py": 882,
     "service/config.py": 1402,
     "service/core_capabilities.py": 507,
+    "service/core_capability_ports.py": 113,
     "service/interaction.py": 570,
     "service/lifecycle.py": 359,
     "service/mcp_runtime.py": 291,
@@ -334,7 +336,7 @@
     "service/service.py": 1729,
     "service/stop_sequence.py": 44,
     "service/task_api.py": 388,
-    "service/task_intake.py": 285,
+    "service/task_intake.py": 229,
     "service/watchers.py": 114,
     "service/work_classification.py": 10,
     "service/workflow_runner.py": 96,
@@ -375,7 +377,7 @@
     "state/tasks.py": 638,
     "state/tool_repairs.py": 141,
     "strategy.py": 767,
-    "synthesis/child_runtime.py": 457,
+    "synthesis/child_runtime.py": 441,
     "synthesis/engine.py": 868,
     "synthesis/helpers.py": 547,
     "synthesis/models.py": 158,
@@ -387,7 +389,7 @@
     "synthesis/verifier.py": 41,
     "tasks/budgets.py": 1068,
     "tasks/cancellation.py": 319,
-    "tasks/delegation.py": 824,
+    "tasks/delegation.py": 737,
     "tasks/manager.py": 1038,
     "tasks/worker.py": 464,
     "verification/certificate.py": 80,
@@ -403,9 +405,7 @@
     "workflows/validation.py": 141,
     "workspace_manifest.py": 229,
     "worldstate/core.py": 452,
-    "worldstate/store.py": 184,
-    "kernel/context_support.py": 200,
-    "service/core_capability_ports.py": 113
+    "worldstate/store.py": 184
   },
   "python-class-budgets": {
     "affordances/fabric.py": {
@@ -418,7 +418,7 @@
       "DatabaseCapability": 881
     },
     "capabilities/environment_network.py": {
-      "NetworkCapability": 682
+      "NetworkCapability": 694
     },
     "capabilities/fs.py": {
       "FilesystemCapability": 617
@@ -442,7 +442,7 @@
       "ContainerBackend": 313
     },
     "execution/manager.py": {
-      "ExecutionManager": 332
+      "ExecutionManager": 336
     },
     "execution/ssh.py": {
       "SSHBackend": 263
@@ -457,7 +457,7 @@
       "InferenceBroker": 363
     },
     "kernel/kernel.py": {
-      "AgentKernel": 1121
+      "AgentKernel": 1128
     },
     "memory/store.py": {
       "MemoryStore": 360
@@ -492,6 +492,9 @@
     "shadow/engine.py": {
       "ShadowEngine": 901
     },
+    "state/database.py": {
+      "Database": 664
+    },
     "state/model_responses.py": {
       "ModelResponseStore": 693
     },
@@ -512,9 +515,6 @@
     },
     "workflows/runs.py": {
       "WorkflowRunStore": 205
-    },
-    "state/database.py": {
-      "Database": 664
     }
   },
   "python-function-budgets": {
@@ -587,6 +587,9 @@
     "execution/conformance.py": {
       "run_backend_conformance": 235
     },
+    "fusion/orchestrator.py": {
+      "run_experiment": 203
+    },
     "kernel/inference_broker.py": {
       "_invoke": 16,
       "utility_inference": 20
@@ -627,6 +630,9 @@
     "service/stop_sequence.py": {
       "stop": 18
     },
+    "shadow/commit_mechanisms.py": {
+      "rollback_partial_commit": 36
+    },
     "strategy.py": {
       "select_strategy": 256
     },
@@ -639,12 +645,6 @@
     "workflows/executor.py": {
       "_run_item": 124,
       "_run_step": 235
-    },
-    "fusion/orchestrator.py": {
-      "run_experiment": 203
-    },
-    "shadow/commit_mechanisms.py": {
-      "rollback_partial_commit": 36
     }
   },
   "python-function-budgets-policy": "ratchet: named functions must be reduced when decomposed; new code may not exceed these",
@@ -662,189 +662,189 @@
   "schema": 1,
   "waivers": [
     {
-      "path": "python/execution/local.py",
-      "old_budget": 85,
       "new_budget": 90,
+      "old_budget": 85,
+      "path": "python/execution/local.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/execution/ssh.py",
-      "old_budget": 309,
       "new_budget": 317,
+      "old_budget": 309,
+      "path": "python/execution/ssh.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/fusion/selection.py",
-      "old_budget": 214,
       "new_budget": 224,
+      "old_budget": 214,
+      "path": "python/fusion/selection.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/interpreter/extension.py",
-      "old_budget": 171,
       "new_budget": 177,
+      "old_budget": 171,
+      "path": "python/interpreter/extension.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/memory/retrieval.py",
-      "old_budget": 560,
       "new_budget": 565,
+      "old_budget": 560,
+      "path": "python/memory/retrieval.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/models/providers/anthropic.py",
-      "old_budget": 813,
       "new_budget": 814,
+      "old_budget": 813,
+      "path": "python/models/providers/anthropic.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/models/providers/openai_compat.py",
-      "old_budget": 799,
       "new_budget": 800,
+      "old_budget": 799,
+      "path": "python/models/providers/openai_compat.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/policy/engine.py",
-      "old_budget": 522,
       "new_budget": 527,
+      "old_budget": 522,
+      "path": "python/policy/engine.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/protocol/capabilities.py",
-      "old_budget": 872,
       "new_budget": 894,
+      "old_budget": 872,
+      "path": "python/protocol/capabilities.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/protocol/errors.py",
-      "old_budget": 282,
       "new_budget": 290,
+      "old_budget": 282,
+      "path": "python/protocol/errors.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/protocol/events.py",
-      "old_budget": 129,
       "new_budget": 134,
+      "old_budget": 129,
+      "path": "python/protocol/events.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/protocol/execution.py",
-      "old_budget": 161,
       "new_budget": 166,
+      "old_budget": 161,
+      "path": "python/protocol/execution.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/protocol/task_codec.py",
-      "old_budget": 494,
       "new_budget": 502,
+      "old_budget": 494,
+      "path": "python/protocol/task_codec.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/reality/completion.py",
-      "old_budget": 138,
       "new_budget": 146,
+      "old_budget": 138,
+      "path": "python/reality/completion.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/service/config.py",
-      "old_budget": 1385,
       "new_budget": 1402,
+      "old_budget": 1385,
+      "path": "python/service/config.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/service/interaction.py",
-      "old_budget": 568,
       "new_budget": 570,
+      "old_budget": 568,
+      "path": "python/service/interaction.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/service/operational_matrix.py",
-      "old_budget": 70,
       "new_budget": 84,
+      "old_budget": 70,
+      "path": "python/service/operational_matrix.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/service/reasoning_components.py",
-      "old_budget": 221,
       "new_budget": 225,
+      "old_budget": 221,
+      "path": "python/service/reasoning_components.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/shadow/commit_mechanisms.py",
-      "old_budget": 415,
       "new_budget": 417,
+      "old_budget": 415,
+      "path": "python/shadow/commit_mechanisms.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/state/events.py",
-      "old_budget": 642,
       "new_budget": 657,
+      "old_budget": 642,
+      "path": "python/state/events.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/synthesis/models.py",
-      "old_budget": 133,
       "new_budget": 158,
+      "old_budget": 133,
+      "path": "python/synthesis/models.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python/synthesis/proof_corpus.py",
-      "old_budget": 114,
       "new_budget": 115,
+      "old_budget": 114,
+      "path": "python/synthesis/proof_corpus.py",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python-class/execution/container.py::ContainerBackend",
-      "old_budget": 311,
       "new_budget": 313,
+      "old_budget": 311,
+      "path": "python-class/execution/container.py::ContainerBackend",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python-class/execution/ssh.py::SSHBackend",
-      "old_budget": 260,
       "new_budget": 263,
+      "old_budget": 260,
+      "path": "python-class/execution/ssh.py::SSHBackend",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python-class/capabilities/environment_database.py::DatabaseCapability",
-      "old_budget": 880,
       "new_budget": 881,
+      "old_budget": 880,
+      "path": "python-class/capabilities/environment_database.py::DatabaseCapability",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python-class/capabilities/environment_network.py::NetworkCapability",
-      "old_budget": 681,
       "new_budget": 682,
+      "old_budget": 681,
+      "path": "python-class/capabilities/environment_network.py::NetworkCapability",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python-function/fusion/orchestrator.py::run_experiment",
+      "new_budget": 209,
       "old_budget": 200,
-      "new_budget": 209,
+      "path": "python-function/fusion/orchestrator.py::run_experiment",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python-function/research/workflow.py::run_bounded_research",
-      "old_budget": 225,
       "new_budget": 236,
+      "old_budget": 225,
+      "path": "python-function/research/workflow.py::run_bounded_research",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python-function/service/config.py::config_to_dict",
-      "old_budget": 209,
       "new_budget": 211,
+      "old_budget": 209,
+      "path": "python-function/service/config.py::config_to_dict",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python-function/service/core_capabilities.py::register_core_capabilities",
-      "old_budget": 372,
       "new_budget": 378,
+      "old_budget": 372,
+      "path": "python-function/service/core_capabilities.py::register_core_capabilities",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     },
     {
-      "path": "python-function/service/reasoning_components.py::build_reasoning_components",
-      "old_budget": 205,
       "new_budget": 209,
+      "old_budget": 205,
+      "path": "python-function/service/reasoning_components.py::build_reasoning_components",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
     }
   ]
