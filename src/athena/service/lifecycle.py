@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from athena.affordances import CapabilityFabric
 from athena.capabilities.registry import CapabilityRegistry
 from athena.execution.manager import ExecutionManager
-from athena.knowledge.pipeline import KnowledgePipeline
 from athena.protocol.tasks import WorkspaceSpec
 from athena.service.authority_composition import (
     AuthorityComponents,
@@ -45,8 +44,9 @@ _logger = logging.getLogger("athena.service")
 class FinalizerComponents:
     """Startup phase 7.5 outputs: observers bounded after task finalization."""
 
-    knowledge: KnowledgePipeline
+    knowledge: Any
     delivery: Any
+    outcome_claims: Any = None
 
 
 class ServiceLifecycle:
@@ -108,28 +108,21 @@ class ServiceLifecycle:
         *,
         store_components: StoreComponents,
     ) -> FinalizerComponents:
-        """Startup phase 7.5: post-finalization knowledge and delivery."""
-        messages = store_components.messages
-        events = store_components.events
-        memory = self.ports.memory
-        skill_lifecycle = self.ports.skill_lifecycle
+        """Startup phase 7.5: post-finalization observers."""
+        from athena.service.finalize_observers import build_finalize_observers
 
-        self.ports.knowledge = KnowledgePipeline(
-            messages=messages,
-            memory_store=memory,
-            skill_lifecycle=skill_lifecycle,
-            workflow_store=self.ports.workflow_store,
-            events=events,
-            principal_id=self.ports.config.cache_namespace,
+        observers = build_finalize_observers(
+            store_components=store_components,
+            config=self.ports.config,
+            ports=self.ports,
         )
-
-        from athena.delivery import DeliveryManager
-
-        self.ports.delivery = DeliveryManager(
-            event_store=events,
-            external_store=self.ports.external_effect_store,
+        self.ports.knowledge = observers["knowledge"]
+        self.ports.delivery = observers["delivery"]
+        return FinalizerComponents(
+            knowledge=observers["knowledge"],
+            delivery=observers["delivery"],
+            outcome_claims=observers["outcome_claims"],
         )
-        return FinalizerComponents(knowledge=self.ports.knowledge, delivery=self.ports.delivery)
 
     async def _validate_startup_readiness(self) -> None:
         """Check deployment capability and durable intake contracts."""

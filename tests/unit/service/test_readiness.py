@@ -22,7 +22,7 @@ async def svc():
 
 
 async def test_non_complex_task_skips_readiness_check(svc):
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(prompt="tell me a joke"),
         "session- readiness",
     )
@@ -32,7 +32,7 @@ async def test_non_complex_task_skips_readiness_check(svc):
 
 
 async def test_complex_task_readiness_with_stores(svc):
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(
             prompt="refactor the authentication subsystem and run all tests",
         ),
@@ -46,7 +46,7 @@ async def test_complex_task_readiness_with_stores(svc):
 
 async def test_complex_task_detects_missing_dispatcher_as_required_gap(svc):
     svc._dispatcher = None
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(
             prompt="refactor the authentication subsystem and run all tests",
         ),
@@ -60,7 +60,7 @@ async def test_complex_task_detects_missing_dispatcher_as_required_gap(svc):
 
 async def test_complex_submission_fails_closed_on_required_readiness_gap(svc):
     svc._dispatcher = None
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(
             prompt="refactor the authentication subsystem and run all tests",
         ),
@@ -73,7 +73,7 @@ async def test_complex_submission_fails_closed_on_required_readiness_gap(svc):
 
 async def test_complex_submission_fails_closed_without_execute_runtime(svc):
     svc._dispatcher.registry.unregister("execute")
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(
             prompt="refactor the authentication subsystem and run all tests",
         ),
@@ -85,7 +85,7 @@ async def test_complex_submission_fails_closed_without_execute_runtime(svc):
 
 
 async def test_complex_readiness_requires_policy_clone_backend_and_proof(svc):
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(prompt="refactor the authentication subsystem and run all tests"),
         "session-readiness-required-probes",
     )
@@ -106,7 +106,7 @@ async def test_complex_readiness_requires_policy_clone_backend_and_proof(svc):
 
 
 async def test_complex_readiness_detects_unwritable_shadow_state(svc, tmp_path):
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(prompt="refactor the authentication subsystem and run all tests"),
         "session-readiness-clone",
     )
@@ -127,7 +127,7 @@ async def test_complex_readiness_fails_closed_for_unknown_backend(svc):
     """Readiness must use the same backend authority execution will use."""
     from athena.protocol.tasks import AgentRequest, WorkspaceSpec
 
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(
             prompt="refactor the authentication subsystem and run all tests",
             workspace=WorkspaceSpec(
@@ -146,7 +146,7 @@ async def test_complex_readiness_probes_actual_clone_transport(svc, monkeypatch)
     """A successful manifest is insufficient when the clone operation fails."""
     from athena.shadow.engine import ShadowEngine
 
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(prompt="refactor the authentication subsystem and run all tests"),
         "session-readiness-clone-failure",
     )
@@ -166,7 +166,7 @@ async def test_complex_readiness_probes_actual_clone_transport(svc, monkeypatch)
 async def test_complex_readiness_fails_closed_for_invalid_persisted_autonomy(svc):
     from athena.protocol.tasks import AgentRequest
 
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(
             prompt="refactor the authentication subsystem and run all tests",
             metadata={"autonomy": "offlien"},
@@ -186,7 +186,7 @@ async def test_complex_readiness_fails_closed_for_invalid_persisted_autonomy(svc
 async def test_readiness_and_execution_backend_selection_parity(svc, backend):
     from athena.protocol.tasks import AgentRequest, WorkspaceSpec
 
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(
             prompt="refactor the authentication subsystem and run all tests",
             workspace=WorkspaceSpec(
@@ -213,7 +213,7 @@ async def test_readiness_registered_backend_matches_execution_availability(svc):
             return False
 
     svc._execution.register_backend(_Backend())
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(
             prompt="refactor the authentication subsystem and run all tests",
             workspace=WorkspaceSpec(

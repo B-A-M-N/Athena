@@ -167,16 +167,16 @@ async def test_opaque_execution_cannot_write_the_real_workspace(tmp_path):
     await engine.discard(branch, reason="test cleanup")
 
 
-def test_coding_tasks_default_to_speculative_workspace():
+async def test_coding_tasks_default_to_speculative_workspace():
     service = AthenaService.in_memory()
-    spec = service._build_task_spec(
+    spec = await service._build_task_spec(
         AgentRequest(prompt="fix the parser", autonomy=AutonomyLevel.CODING),
         "session-reality-gate",
     )
     assert spec.workspace is not None
     assert spec.workspace.mutation_mode is MutationMode.SPECULATIVE
 
-    direct = service._build_task_spec(
+    direct = await service._build_task_spec(
         AgentRequest(
             prompt="run a direct maintenance operation",
             autonomy=AutonomyLevel.CODING,

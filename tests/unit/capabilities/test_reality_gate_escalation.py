@@ -265,9 +265,9 @@ def _noop_branch():
     return None
 
 
-def test_coding_tasks_default_to_speculative_workspace():
+async def test_coding_tasks_default_to_speculative_workspace():
     service = AthenaService.in_memory()
-    spec = service._build_task_spec(
+    spec = await service._build_task_spec(
         AgentRequest(prompt="fix the parser", autonomy=AutonomyLevel.CODING),
         "session-escalation",
     )

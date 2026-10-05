@@ -160,7 +160,7 @@ class SelfHostService:
             metadata={"acceptance_criteria": list(criteria)},
         )
         session_id = request.session_id or new_id("session")
-        spec = self._ports.build_task_spec(
+        spec = await self._ports.build_task_spec(
             request,
             session_id,
             trusted_verification=verification,

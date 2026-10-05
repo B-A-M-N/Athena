@@ -133,3 +133,41 @@ def test_command_text_grants_no_extra_independence():
         required=True,
     )
     assert _criterion_independence(trusted) == "trusted_acceptance"
+
+
+def _authority_criterion(command: str, authority: object) -> object:
+    from athena.protocol.tasks import Criterion, VerificationSpec, VerificationType
+
+    return Criterion(
+        id="proof",
+        description="authority test",
+        verification=VerificationSpec(
+            type=VerificationType.COMMAND,
+            command=command,
+            evidence_authority=authority,
+        ),
+    )
+
+
+def test_command_text_has_zero_effect_on_independence():
+    from athena.protocol.tasks import EvidenceAuthority
+    from athena.reality.proof_identity import criterion_independence as _criterion_independence
+
+    for command in ("pytest", "./scripts/release-check", "hidden_acceptance_test", "verify-release-artifacts"):
+        assert _criterion_independence(_authority_criterion(command, EvidenceAuthority.PROJECT_DERIVED)) == "declared"
+
+
+def test_only_typed_provenance_changes_independence():
+    from athena.protocol.tasks import EvidenceAuthority
+    from athena.reality.proof_identity import criterion_independence as _criterion_independence
+
+    command = "./scripts/release-check"
+    expected = {
+        EvidenceAuthority.PROJECT_DERIVED: "declared",
+        EvidenceAuthority.USER_DECLARED: "declared",
+        EvidenceAuthority.OPERATOR_ASSERTION: "unproven",
+        EvidenceAuthority.TRUSTED_ACCEPTANCE: "trusted_acceptance",
+        EvidenceAuthority.EXTERNAL_EVIDENCE: "independent_external",
+    }
+    for authority, classification in expected.items():
+        assert _criterion_independence(_authority_criterion(command, authority)) == classification

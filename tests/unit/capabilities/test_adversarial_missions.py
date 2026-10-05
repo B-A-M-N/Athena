@@ -449,7 +449,7 @@ async def test_acp_complex_coding_speculative_admission():
     # Compare against the native/HTTP request path.
     from athena.protocol.tasks import AgentRequest
 
-    direct = svc._build_task_spec(
+    direct = await svc._build_task_spec(
         AgentRequest(prompt=objective, workspace=normalized.workspace), "native-parity"
     )
     assert direct.metadata["_athena_work_class"] == "complex_coding"

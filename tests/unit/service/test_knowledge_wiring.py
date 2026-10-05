@@ -68,7 +68,7 @@ async def test_created_intake_is_restart_reconcilable_after_canonical_write_cras
 ):
     request = _req("recover this interrupted intake")
     request = type(request)(prompt=request.prompt, session_id="session-intake-crash")
-    spec = service._build_task_spec(request, request.session_id)
+    spec = await service._build_task_spec(request, request.session_id)
     original = service._record_canonical_user_turn
 
     async def crash(*args, **kwargs):
@@ -109,7 +109,7 @@ async def test_created_intake_is_restart_reconcilable_after_canonical_write_cras
 async def test_existing_created_task_retries_the_same_intake_protocol(service, monkeypatch):
     request = _req("retry the same durable intake")
     request = type(request)(prompt=request.prompt, session_id="session-intake-existing")
-    spec = service._build_task_spec(request, request.session_id)
+    spec = await service._build_task_spec(request, request.session_id)
     original = service._record_canonical_user_turn
 
     async def crash(*args, **kwargs):
@@ -148,7 +148,7 @@ async def test_existing_created_task_retries_the_same_intake_protocol(service, m
 async def test_created_intake_recovers_after_enqueue_failure(service, monkeypatch):
     request = _req("recover after enqueue failure")
     request = type(request)(prompt=request.prompt, session_id="session-intake-enqueue")
-    spec = service._build_task_spec(request, request.session_id)
+    spec = await service._build_task_spec(request, request.session_id)
     original_enqueue = service._task_manager.enqueue
 
     async def crash(task_id):
@@ -180,7 +180,7 @@ async def test_created_intake_recovers_after_enqueue_failure(service, monkeypatc
 async def test_intake_remains_queued_if_phase_receipt_fails_after_enqueue(service, monkeypatch):
     request = _req("recover after enqueue receipt failure")
     request = type(request)(prompt=request.prompt, session_id="session-intake-receipt")
-    spec = service._build_task_spec(request, request.session_id)
+    spec = await service._build_task_spec(request, request.session_id)
     original_mark = TaskAPI._mark_intake_phase
 
     async def crash_after_enqueue(owner, task_id, phase):
@@ -222,7 +222,7 @@ async def test_criteria_metadata_builds_required_criteria(service):
         metadata={"acceptance_criteria": ["command:true", "the file exists"]},
     )
     session_id = "session_criteria"
-    spec = service._build_task_spec(request, session_id)
+    spec = await service._build_task_spec(request, session_id)
     crits = spec.acceptance_criteria
     assert len(crits) == 2
     assert all(c.required for c in crits)

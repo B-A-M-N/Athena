@@ -56,6 +56,8 @@ class StartupPhaseRunner:
         )
         authorities.task_manager.add_finalize_observer(observers.knowledge)
         authorities.task_manager.add_finalize_observer(observers.delivery)
+        if observers.outcome_claims is not None:
+            authorities.task_manager.add_finalize_observer(observers.outcome_claims)
         reasoning = await build_reasoning_components(
             self._lifecycle,
             cfg=cfg,

@@ -567,9 +567,9 @@ async def test_cancelled_task_discards_uncommitted_candidate(tmp_path):
     assert (project / "README.txt").read_text(encoding="utf-8") == "base\n"
 
 
-def test_coding_tasks_default_to_speculative_workspace():
+async def test_coding_tasks_default_to_speculative_workspace():
     service = AthenaService.in_memory()
-    spec = service._build_task_spec(
+    spec = await service._build_task_spec(
         AgentRequest(prompt="fix the parser", autonomy=AutonomyLevel.CODING),
         "session-lifecycle",
     )
@@ -577,10 +577,10 @@ def test_coding_tasks_default_to_speculative_workspace():
     assert spec.workspace.mutation_mode is MutationMode.SPECULATIVE
 
 
-def test_self_host_forces_candidate_boundary_even_for_direct_request():
+async def test_self_host_forces_candidate_boundary_even_for_direct_request():
     service = AthenaService.in_memory()
     with pytest.raises(ValueError, match="reserved Athena metadata"):
-        service._build_task_spec(
+        await service._build_task_spec(
             AgentRequest(
                 prompt="improve Athena",
                 autonomy=AutonomyLevel.SUPERVISED,

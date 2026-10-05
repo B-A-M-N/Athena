@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from athena.api.app import build_agent_request
 from athena.protocol.tasks import AgentRequest, AutonomyLevel
 from athena.service.service import AthenaService
@@ -18,7 +20,8 @@ def test_http_explicit_autonomy_is_preserved():
     assert request.autonomy is AutonomyLevel.CODING
 
 
-def test_service_resolves_omitted_autonomy_from_configuration():
+@pytest.mark.asyncio
+async def test_service_resolves_omitted_autonomy_from_configuration():
     full = AthenaService.in_memory()
     config = full.config
     request = AgentRequest(prompt="inspect the release")
@@ -26,7 +29,7 @@ def test_service_resolves_omitted_autonomy_from_configuration():
     service.config = config
     service._default_workspace = full._default_workspace
     service._task_intake = TaskIntake(service)
-    spec = service._build_task_spec(request, "session-autonomy")
+    spec = await service._build_task_spec(request, "session-autonomy")
     assert spec.metadata["autonomy"] == config.autonomy_level.value
 
 

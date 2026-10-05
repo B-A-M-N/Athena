@@ -37,12 +37,13 @@ class TestCriterionIndependence:
     def test_required_external_evidence_is_strongest(self):
         assert criterion_independence(_criterion(evidence_required=True)) == "independent_external"
 
-    def test_acceptance_command_is_trusted_acceptance(self):
+    def test_command_text_never_grants_trust(self):
+        """Typed provenance, not command wording, is the only trust authority."""
         for command in ("pytest --hidden", "make acceptance", "npm run release"):
             criterion = _criterion(
                 verification=VerificationSpec(type=VerificationType.COMMAND, command=command)
             )
-            assert criterion_independence(criterion) == "trusted_acceptance", command
+            assert criterion_independence(criterion) == "declared", command
 
     def test_manual_criterion_is_unproven(self):
         criterion = _criterion(verification=VerificationSpec(type=VerificationType.MANUAL))

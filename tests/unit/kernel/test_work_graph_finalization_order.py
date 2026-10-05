@@ -58,52 +58,28 @@ async def test_speculative_proof_precedes_work_graph_verification():
 
 
 @pytest.mark.asyncio
-async def test_completion_walks_dependent_milestones_with_canonical_proof(tmp_path):
-    from athena.protocol.tasks import TaskStatus
+async def test_completion_does_not_retroactively_verify_pending_milestones(tmp_path):
+    """A complete objective does not retroactively close pending milestones.
+
+    This is the regression for the false development-chronology defect: the
+    graph must describe real milestone order, not narrate it after COMPLETE.
+    """
     from athena.tasks.work_graph import TaskWorkGraph
 
     graph = TaskWorkGraph("task-chain")
     graph.initialize(objective="repair", acceptance_criteria=())
     graph.add_milestone("first", title="first")
     graph.add_milestone("second", title="second", dependencies=("first",))
-    graph.add_milestone("third", title="third", dependencies=("second",))
     graph.activate("first", evidence=("kernel",))
     updates = []
     events = []
-
-    class Checkpoints:
-        def __init__(self):
-            self.captured_labels = []
-            self.manifests = {}
-
-        async def capture(self, **kwargs):
-            self.captured_labels.append(kwargs["label"])
-            manifest = {
-                "manifest_version": 2,
-                "id": f"checkpoint-{len(self.captured_labels)}",
-                "task_id": kwargs.get("task_id"),
-                "workspace_fingerprint": f"digest-{len(self.captured_labels)}",
-                "metadata": {"kind": "verified_work_milestone", "task_id": kwargs.get("task_id")},
-            }
-            from athena.causal.checkpoint import checkpoint_evidence_digest
-
-            manifest["manifest_digest"] = checkpoint_evidence_digest(manifest)
-            self.manifests[manifest["id"]] = manifest
-            return manifest
-
-        def _inspect_sync(self, checkpoint_id: str):
-            if checkpoint_id not in self.manifests:
-                raise KeyError(checkpoint_id)
-            return self.manifests[checkpoint_id]
 
     class Tasks:
         async def update_metadata(self, task_id, values):
             updates.append(values)
 
-    checkpoints = Checkpoints()
-
     class Kernel:
-        _checkpoint_manager = checkpoints
+        _checkpoint_manager = None
         _task_store = Tasks()
 
         async def _emit(self, type_, payload, task):
@@ -117,25 +93,18 @@ async def test_completion_walks_dependent_milestones_with_canonical_proof(tmp_pa
                 self, task, state, node_id, evidence=evidence
             )
 
-    kernel = Kernel()
-    state = SimpleNamespace(work_graph=graph)
     await AgentKernel._verify_work_graph_on_complete(
-        kernel,
+        Kernel(),
         SimpleNamespace(id="task-chain", workspace=SimpleNamespace(root=str(tmp_path))),
-        state,
+        SimpleNamespace(work_graph=graph),
         TaskStatus.COMPLETE,
     )
-    assert [node.status for node in graph.nodes.values() if node.kind == "milestone"] == [
-        "VERIFIED",
-        "VERIFIED",
-        "VERIFIED",
-    ]
-    assert len(checkpoints.captured_labels) == 3
-    assert all(
-        any("objective-complete" in evidence for evidence in node.evidence)
-        for node in graph.nodes.values()
-        if node.kind == "milestone"
-    )
+    # The activated milestone was not retroactively closed and the dependent
+    # pending milestone was not activated after objective-complete.
+    assert graph.nodes["first"].status == "IN_PROGRESS"
+    assert graph.nodes["second"].status == "PENDING"
+    assert updates == []
+    assert events == []
 
 
 @pytest.mark.asyncio

@@ -6,10 +6,7 @@ from dataclasses import replace
 from typing import Any, Mapping
 
 from athena.protocol.ids import new_id
-from athena.service.evidence_obligation import (
-    derive_evidence_obligation,
-)
-from athena.service.plan_reconciliation import merge_plans_monotonic
+from athena.service.spec_normalization import normalize_prebuilt_spec
 from athena.service.capability_policy_intake import normalize_requested_capabilities
 from athena.service.isolation_floor import resolve_isolation_floor
 from athena.service.mutation_mode_reconciliation import resolve_mutation_mode
@@ -21,15 +18,19 @@ from athena.protocol.tasks import (
     NetworkPolicy,
     ResourceBudget,
     SpeculationDepth as ProtocolSpeculationDepth,
-    TaskExecutionPlan,
     TaskSpec,
     VerificationStrength,
     WorkClass as ProtocolWorkClass,
 )
 from athena.execution.environment import VerificationEnvironment
-from athena.service.work_classification import SpeculationDepth, WorkClass, decide_speculation
+from athena.service.work_classification import SpeculationDepth, WorkClass
 from athena.protocol.task_codec import decode_criteria
 from athena.protocol.evidence import WorkIntent
+from athena.service.continuation_resolution import (
+    predecessor_obligation,
+    resolve_continuation_intent,
+)
+from athena.service.plan_intake import build_admission_plan
 from athena.service.records import default_model_policy
 from athena.strategy import resolve_turn_intent
 from athena.service.task_context_refs import context_refs_from_attachments
@@ -46,24 +47,28 @@ __all__ = ["TaskIntake", "TaskIntakePorts"]
 
 
 
-def _work_intent_for(objective: str) -> WorkIntent:
+def _work_intent_for(objective: str, *, prior_intent: WorkIntent | None = None) -> WorkIntent:
     """Map a turn's advisory intent onto the typed completion intent.
 
     The lexical classifier returns richer labels than the protocol enum has
     members for -- notably ``continuation``, which is a *referential* turn
     ("continue", "go ahead", "then commit it").  Such a turn cannot be typed
     as a response: it carries no answer of its own and its completion depends
-    on real work evidence.  It maps to ``OBSERVATION`` so termination still
-    requires evidence rather than accepting prose.
+    on real work evidence inherited from the referenced task.
 
-    Unknown or unmapped labels fail closed to ``OBSERVATION`` for the same
-    reason: an unrecognised action-shaped turn must not be satisfiable by a
-    response alone.
+    When a prior work intent is supplied (from the referenced task/turn),
+    a continuation resolves to that intent -- never to a weaker OBSERVATION.
+
+    Unknown or unmapped labels still fail closed to ``OBSERVATION``: an
+    unrecognised action-shaped turn must not be satisfiable by a response
+    alone.
     """
     kind = resolve_turn_intent(objective).kind
     try:
         return WorkIntent(kind)
     except ValueError:
+        if prior_intent is not None:
+            return prior_intent
         return WorkIntent.OBSERVATION
 
 
@@ -77,92 +82,13 @@ class TaskIntake:
 
     @staticmethod
     def normalize_spec(spec: TaskSpec, *, trusted: bool = False) -> TaskSpec:
-        """Apply service-owned work classification to an already-built spec.
-
-        Transports may construct provisional protocol objects, but they may
-        not decide admission authority. Trusted internal records cannot remove
-        a complex-coding decision or forge a stronger one.
-        """
-        decision = decide_speculation(spec.objective)
-        metadata = dict(spec.metadata or {})
-        workspace = spec.workspace
-        work_intent = spec.work_intent or _work_intent_for(spec.objective)
-        from athena.service.task_admission_floor import admitted_mutation_mode as _adm
-        floor = _adm(decision.work_class, workspace.mutation_mode if workspace else None)
-        current_plan = TaskExecutionPlan(
-            work_class=ProtocolWorkClass(decision.work_class.value),
-            speculation_depth=ProtocolSpeculationDepth(decision.depth.value),
-            isolation_floor=floor,
-            verification_floor=(
-                VerificationStrength.STRONG
-                if decision.work_class is WorkClass.COMPLEX_CODING
-                else VerificationStrength.NONE
-            ),
-            work_intent=work_intent,
-        )
-        derived_floor = TaskExecutionPlan(
-            work_class=ProtocolWorkClass(decision.work_class.value),
-            speculation_depth=ProtocolSpeculationDepth(decision.depth.value),
-            isolation_floor=floor,
-            verification_floor=(
-                VerificationStrength.STRONG
-                if decision.work_class is WorkClass.COMPLEX_CODING
-                else VerificationStrength.NONE
-            ),
-            evidence_obligation=derive_evidence_obligation(
-                work_class=decision.work_class,
-                acceptance_criteria=spec.acceptance_criteria,
-                work_intent=work_intent,
-            ),
-        )
-        # `derived_floor` already carries every field plus the evidence
-        # obligation, so it is the derived plan directly; rebuilding a copy
-        # of it would only risk the two drifting apart.
-        current_plan = replace(derived_floor, work_intent=work_intent)
-        if trusted and spec.execution_plan is not None:
-            # A trusted internal schedule snapshot is admission authority, not
-            # a caller suggestion.  Current safety rules may strengthen it,
-            # but they may never silently downgrade a persisted decision.
-            execution_plan = merge_plans_monotonic(spec.execution_plan, current_plan)
-            metadata["_athena_work_class"] = execution_plan.work_class.value
-            metadata["_athena_speculation_depth"] = execution_plan.speculation_depth.value
-            if (
-                execution_plan.work_class is ProtocolWorkClass.COMPLEX_CODING
-                and workspace is not None
-                and workspace.mutation_mode is MutationMode.DIRECT
-            ):
-                workspace = replace(workspace, mutation_mode=MutationMode.SPECULATIVE)
-            return replace(
-                spec,
-                workspace=workspace,
-                metadata=metadata,
-                execution_plan=execution_plan,
-                work_intent=execution_plan.work_intent or work_intent,
-            )
-        # Trusted framework metadata may supply protected authority fields,
-        # but it never bypasses deterministic safety floors. Apply the floors
-        # before preserving any trusted, stricter metadata.
-        metadata["_athena_work_class"] = decision.work_class.value
-        metadata["_athena_speculation_depth"] = decision.depth.value
-        if (
-            decision.work_class is WorkClass.COMPLEX_CODING
-            and workspace is not None
-            and workspace.mutation_mode is MutationMode.DIRECT
-        ):
-            workspace = replace(workspace, mutation_mode=MutationMode.SPECULATIVE)
-        execution_plan = current_plan
-        return replace(
-            spec,
-            workspace=workspace,
-            metadata=metadata,
-            execution_plan=execution_plan,
-            work_intent=execution_plan.work_intent,
-        )
+        """Apply service-owned work classification to an already-built spec."""
+        return normalize_prebuilt_spec(spec, trusted=trusted)
 
     def __init__(self, service: Any, *, ports: TaskIntakePorts | None = None) -> None:
         self._ports = ports or TaskIntakePorts(service)
 
-    def build_spec(
+    async def build_spec(
         self,
         request: AgentRequest,
         session_id: str,
@@ -241,18 +167,38 @@ class TaskIntake:
             request.requested_capabilities,
             request.capability_policy,
         )
-        work_intent = request.work_intent or _work_intent_for(request.prompt)
-        execution_plan = TaskExecutionPlan(
-            work_class=protocol_work_class,
-            speculation_depth=protocol_depth,
+        continuation_intent = None
+        continuation_obligation = None
+        try:
+            task_manager = self._ports.task_manager
+            prior = (
+                await task_manager.list_by_session(session_id)
+                if task_manager is not None
+                else []
+            )
+            continuation_intent = resolve_continuation_intent(request.prompt, prior)
+            if continuation_intent is not None:
+                predecessor = next(
+                    (t for t in reversed(prior) if getattr(t, "work_intent", None) == continuation_intent),
+                    None,
+                )
+                if predecessor is not None:
+                    continuation_obligation = predecessor_obligation(predecessor)
+        except Exception:
+            continuation_intent = None
+            continuation_obligation = None
+        work_intent = request.work_intent or _work_intent_for(
+            request.prompt, prior_intent=continuation_intent
+        )
+        execution_plan = build_admission_plan(
+            work_class=work_class,
+            acceptance_criteria=criteria,
+            work_intent=work_intent,
             isolation_floor=ws.mutation_mode if ws is not None else MutationMode.DIRECT,
             verification_floor=verification_floor,
-            evidence_obligation=derive_evidence_obligation(
-                work_class=work_class,
-                acceptance_criteria=criteria,
-                work_intent=work_intent,
-            ),
-            work_intent=work_intent,
+            predecessor_obligation=continuation_obligation,
+            protocol_work_class=protocol_work_class,
+            protocol_depth=protocol_depth,
         )
         if work_class is not WorkClass.NON_CODING:
             meta["_athena_work_class"] = work_class.value
@@ -274,7 +220,7 @@ class TaskIntake:
             context_refs=tuple(context_refs),
             metadata=meta,
             execution_plan=execution_plan,
-            work_intent=request.work_intent or _work_intent_for(request.prompt),
+            work_intent=work_intent,
         )
         if criteria:
             spec_kwargs["acceptance_criteria"] = tuple(criteria)

@@ -13,20 +13,18 @@ from decimal import Decimal
 from typing import Any, Mapping
 
 from athena.protocol.evidence import WorkIntent
+from athena.protocol.criteria_codec import decode_criteria, encode_criteria
 from athena.protocol.tasks import (
     CapabilityPolicy,
     ContextRef,
-    Criterion,
-    TaskExecutionPlan,
     DeliverySpec,
+    TaskExecutionPlan,
     ModelPolicy,
     MutationMode,
     NetworkPolicy,
     PathRule,
     ResourceBudget,
     TaskSpec,
-    VerificationSpec,
-    VerificationType,
     WorkspaceSpec,
 )
 
@@ -179,95 +177,6 @@ def decode_mutation_mode(raw: Any) -> MutationMode | None:
     if raw is None or raw == "":
         return None
     return _enum(raw, MutationMode, MutationMode.DIRECT.value)
-
-
-def encode_criteria(criteria: tuple[Criterion, ...] | None) -> str:
-    result = []
-    for criterion in criteria or ():
-        verification = criterion.verification
-        result.append(
-            {
-                "id": criterion.id,
-                "description": criterion.description,
-                "required": criterion.required,
-                "evidence_required": criterion.evidence_required,
-                "evidence_requirement_id": criterion.evidence_requirement_id,
-                "verification": (
-                    {
-                        "type": verification.type.value,
-                        "command": verification.command,
-                        "path": verification.path,
-                        "predicate": verification.predicate,
-                        "capability": verification.capability,
-                    }
-                    if verification is not None
-                    else None
-                ),
-            }
-        )
-    return json.dumps(result, sort_keys=True)
-
-
-def decode_criteria(raw: Any) -> tuple[Criterion, ...]:
-    result: list[Criterion] = []
-    for index, item in enumerate(_items(raw, "acceptance_criteria")):
-        verification: VerificationSpec | None = None
-        if isinstance(item, str):
-            description = item.strip()
-            if not description:
-                continue
-            if description.casefold().startswith("command:"):
-                verification = VerificationSpec(
-                    type=VerificationType.COMMAND,
-                    command=description.split(":", 1)[1].strip(),
-                )
-            else:
-                verification = VerificationSpec(
-                    type=VerificationType.MODEL_JUDGMENT,
-                    predicate=description,
-                )
-            result.append(
-                Criterion(
-                    id=f"ac_{index + 1}",
-                    description=description,
-                    verification=verification,
-                    required=True,
-                    evidence_required=False,
-                )
-            )
-            continue
-        if not isinstance(item, Mapping):
-            raise TaskCodecError("acceptance criteria entries must be objects")
-        verification_data = item.get("verification")
-        if verification_data:
-            if not isinstance(verification_data, Mapping):
-                raise TaskCodecError("criterion verification must be an object")
-            verification = VerificationSpec(
-                type=_enum(
-                    verification_data.get("type"),
-                    VerificationType,
-                    VerificationType.MODEL_JUDGMENT.value,
-                ),
-                command=verification_data.get("command"),
-                path=verification_data.get("path"),
-                predicate=verification_data.get("predicate"),
-                capability=verification_data.get("capability"),
-            )
-        result.append(
-            Criterion(
-                id=str(item.get("id") or ""),
-                description=str(item.get("description") or ""),
-                verification=verification,
-                required=bool(item.get("required", True)),
-                evidence_required=bool(item.get("evidence_required", False)),
-                evidence_requirement_id=(
-                    str(item["evidence_requirement_id"])
-                    if item.get("evidence_requirement_id") is not None
-                    else None
-                ),
-            )
-        )
-    return tuple(result)
 
 
 def encode_budget(budget: ResourceBudget | None) -> str:
@@ -486,7 +395,9 @@ def decode_task_spec(raw: Mapping[str, Any], *, status: str | None = None) -> Ta
         objective=str(raw.get("objective") or ""),
         session_id=raw.get("session_id"),
         parent_task_id=raw.get("parent_task_id"),
-        acceptance_criteria=decode_criteria(raw.get("acceptance_criteria")),
+        acceptance_criteria=decode_criteria(
+            raw.get("acceptance_criteria"), trusted_authority=True
+        ),
         context_refs=decode_context_refs(raw.get("context_refs")),
         workspace=decode_workspace(raw.get("workspace")),
         capability_policy=decode_capability_policy(raw.get("capability_policy")),

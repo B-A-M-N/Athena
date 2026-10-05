@@ -22,8 +22,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from athena.protocol.tasks import Criterion, VerificationType
+from athena.protocol.tasks import Criterion
 from athena.verification.identity import proof_subsumes, verification_proof_id
+from athena.verification.proof_independence import criterion_independence
 
 __all__ = ["criterion_independence", "deduplicate_criteria", "impact_tests"]
 
@@ -36,30 +37,6 @@ def impact_tests(impact: Mapping[str, Any] | None) -> tuple[str, ...]:
     if not isinstance(values, (list, tuple, set)):
         return ()
     return tuple(sorted({str(value) for value in values if str(value).strip()}))
-
-
-def criterion_independence(criterion: Criterion) -> str:
-    if criterion.evidence_required:
-        return "independent_external"
-    verification = criterion.verification
-    if verification is None:
-        return "unproven"
-    if verification.type is VerificationType.MANUAL:
-        return "unproven"
-    # Typed provenance is the sole authority on proof independence (audit
-    # item 5). Command text never grants extra authority.
-    authority = getattr(verification, "evidence_authority", None)
-    if authority is not None:
-        value = getattr(authority, "value", str(authority))
-        if value == "trusted_acceptance":
-            return "trusted_acceptance"
-        if value == "external_evidence":
-            return "independent_external"
-        if value == "user_declared":
-            return "declared"
-        if value == "operator_assertion":
-            return "unproven"
-    return "declared"
 
 
 def deduplicate_criteria(criteria: tuple[Criterion, ...]) -> tuple[Criterion, ...]:

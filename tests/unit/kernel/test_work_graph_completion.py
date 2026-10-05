@@ -1,22 +1,19 @@
-"""Closing a work graph on objective-level proof.
+"""The work graph validates at completion; it never retroactively verifies.
 
-Extracted from `AgentKernel._verify_work_graph_on_complete` into
-`athena.kernel.work_graph_completion`. Two properties are pinned:
-
-* milestone labels are **planning obligations, not acceptance criteria** --
-  the graph closes the activated chain and advances the ready chain from the
-  objective proof;
-* a milestone that refuses to leave IN_PROGRESS after completion proof
-  **stops the walk and warns** rather than having its transition forced,
-  because the checkpoint/observation boundary rejected it.
+Before this contract, `verify_work_graph_on_complete` advanced pending
+milestones and marked them VERIFIED using the objective-complete signal.
+That allowed a task to mutate immediately, reach COMPLETE, and then
+retroactively claim architecture/baseline/implementation/verification proof.
+The graph is now a validator: incomplete mandatory milestones block the
+completion path from claiming a real development chronology.
 """
 
 from __future__ import annotations
 
-from athena.kernel.work_graph_completion import (
-    TERMINATION_EVIDENCE,
-    verify_work_graph_on_complete,
-)
+import logging
+
+
+from athena.kernel.work_graph_completion import verify_work_graph_on_complete
 from athena.protocol.tasks import TaskStatus
 
 
@@ -40,64 +37,81 @@ class _State:
     def __init__(self, graph):
         self.work_graph = graph
         self.observed: list = []
-        self.activated: list = []
 
 
 class _Kernel:
-    def __init__(self, *, accept_close=True):
-        self.accept_close = accept_close
-        self.state: _State | None = None
+    def __init__(self):
+        self.state = None
 
     async def _record_work_graph_observation(self, task, state, result):
-        node_id = result.metadata["work_graph"]["node_id"]
-        self.state.observed.append((node_id, result.metadata["work_graph"]["evidence"]))
-        if self.accept_close:
-            state.work_graph.nodes[node_id].status = "VERIFIED"
+        self.state = state
+        state.observed.append(result)
 
     async def _activate_work_graph_node(self, task, state, node_id, *, evidence):
-        self.state.activated.append((node_id, evidence))
+        self.state = state
 
 
-def _run(graph, status=TaskStatus.COMPLETE, *, accept_close=True):
+def _run(graph, status=TaskStatus.COMPLETE):
     import asyncio
 
     state = _State(graph)
-    kernel = _Kernel(accept_close=accept_close)
-    kernel.state = state
+    kernel = _Kernel()
     asyncio.run(verify_work_graph_on_complete(kernel, object(), state, status))
-    return kernel
+    return kernel, state
 
 
 def test_no_graph_is_a_no_op():
+    state = _State(None)
     import asyncio
 
-    state = _State(None)
     asyncio.run(verify_work_graph_on_complete(_Kernel(), object(), state, TaskStatus.COMPLETE))
 
 
-def test_incomplete_status_does_not_close_the_graph():
+def test_incomplete_status_does_not_validate_the_graph():
     graph = _Graph([_Node("n1", status="IN_PROGRESS")])
-    kernel = _run(graph, status=TaskStatus.FAILED)
-    assert kernel.state.observed == []
+    kernel, state = _run(graph, status=TaskStatus.FAILED)
+    assert state.observed == []
 
 
-def test_an_active_milestone_is_closed_on_objective_proof():
+def test_completed_task_does_not_retroactively_verify_pending_milestones():
+    """Pending milestones stay pending after objective-complete proof."""
+    graph = _Graph(
+        [
+            _Node("architecture", status="PENDING"),
+            _Node("baseline", status="PENDING", dependencies=("architecture",)),
+            _Node("implementation", status="PENDING", dependencies=("baseline",)),
+            _Node("verification", status="PENDING", dependencies=("implementation",)),
+        ]
+    )
+    kernel, state = _run(graph)
+    assert state.observed == []
+    assert [n.status for n in graph.nodes.values()] == ["PENDING"] * 4
+
+
+def test_completed_task_does_not_retroactively_verify_active_milestone():
+    """An IN_PROGRESS milestone is not closed by the objective-complete signal."""
     graph = _Graph([_Node("n1", status="IN_PROGRESS")])
-    kernel = _run(graph)
-    assert [node_id for node_id, _ in kernel.state.observed] == ["n1"]
-    assert kernel.state.observed[0][1] == [TERMINATION_EVIDENCE]
+    kernel, state = _run(graph)
+    assert state.observed == []
+    assert graph.nodes["n1"].status == "IN_PROGRESS"
 
 
-def test_a_refused_transition_stops_the_walk():
-    """A milestone the boundary rejects must not be forced closed."""
-    graph = _Graph([_Node("n1", status="IN_PROGRESS"), _Node("n2")])
-    kernel = _run(graph, accept_close=False)
-    assert [node_id for node_id, _ in kernel.state.observed] == ["n1"]
-    # The dependent chain must not advance behind a rejected close.
-    assert kernel.state.activated == []
+def test_fully_verified_graph_passes_validation_without_new_observations():
+    graph = _Graph(
+        [
+            _Node("architecture", status="VERIFIED"),
+            _Node("baseline", status="VERIFIED", dependencies=("architecture",)),
+            _Node("implementation", status="VERIFIED", dependencies=("baseline",)),
+            _Node("verification", status="VERIFIED", dependencies=("implementation",)),
+        ]
+    )
+    kernel, state = _run(graph)
+    assert state.observed == []
+    assert all(n.status == "VERIFIED" for n in graph.nodes.values())
 
 
-def test_the_ready_chain_is_advanced_after_closing():
-    graph = _Graph([_Node("n1", status="IN_PROGRESS"), _Node("n2", dependencies=("n1",))])
-    kernel = _run(graph)
-    assert kernel.state.observed
+def test_incomplete_milestones_are_logged_for_operator_visibility(caplog):
+    graph = _Graph([_Node("n1", status="IN_PROGRESS")])
+    with caplog.at_level(logging.WARNING, logger="athena.kernel"):
+        _run(graph)
+    assert any("unverified mandatory work-graph milestones" in r.message for r in caplog.records)

@@ -28,7 +28,13 @@ class TestContinuationTurnsDoNotRaise:
     )
     def test_a_continuation_turn_is_admitted(self, objective):
         assert resolve_turn_intent(objective).kind == "continuation"
+        # Without prior action-shaped work, continuation fails closed to
+        # OBSERVATION; with a prior action intent it inherits that intent.
         assert _work_intent_for(objective) is WorkIntent.OBSERVATION
+        assert (
+            _work_intent_for(objective, prior_intent=WorkIntent.MUTATION)
+            is WorkIntent.MUTATION
+        )
 
     def test_a_continuation_is_not_satisfiable_by_a_response(self):
         """Typing it as RESPONSE would let prose satisfy a referential turn."""
@@ -69,6 +75,9 @@ class TestCallSitesUseTheMapping:
         assert "WorkIntent(resolve_turn_intent(" not in source, (
             "task_intake must map turn kinds through _work_intent_for"
         )
-        assert source.count("_work_intent_for(") >= 4, (
-            "every intake work-intent site must use the mapping"
+        # The definition plus the intake call site must both use the
+        # mapping; continuation resolution delegates prior intent through
+        # the same helper rather than converting raw turn kinds directly.
+        assert source.count("_work_intent_for(") >= 2, (
+            "intake must define and call the work-intent mapping"
         )

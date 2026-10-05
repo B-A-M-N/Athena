@@ -35,7 +35,7 @@ def deserialize_task(row: dict[str, Any]) -> TaskSpec:
 
 
 def _decode_criteria(raw: Any) -> tuple[Criterion, ...]:
-    return _decode_criteria_canonical(raw)
+    return _decode_criteria_canonical(raw, trusted_authority=True)
 
 
 def _decode_context_refs(raw: Any) -> tuple[ContextRef, ...]:

@@ -1217,7 +1217,7 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
             metadata=TrustedTaskMetadata(dict(normalized.metadata), _intake_owner="athena"),
         )
 
-    def _build_task_spec(
+    async def _build_task_spec(
         self,
         request: AgentRequest,
         session_id: str,
@@ -1228,7 +1228,7 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
         trusted_gate_bundle: Mapping[str, Any] | None = None,
         trusted_mission_plan: Mapping[str, Any] | None = None,
     ) -> TaskSpec:
-        return self._task_intake.build_spec(
+        return await self._task_intake.build_spec(
             request,
             session_id,
             trusted_verification=trusted_verification,

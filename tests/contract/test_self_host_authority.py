@@ -25,10 +25,10 @@ from athena.self_host.risk import SelfHostRiskClassifier
 from athena.service.service import AthenaService
 
 
-def test_generic_metadata_cannot_activate_self_host():
+async def test_generic_metadata_cannot_activate_self_host():
     service = AthenaService.in_memory()
     with pytest.raises(ValueError, match="reserved Athena metadata"):
-        service._build_task_spec(  # noqa: SLF001 - frozen authority assertion
+        await service._build_task_spec(  # noqa: SLF001 - frozen authority assertion
             AgentRequest(
                 prompt="attempt boundary bypass",
                 metadata={"_athena_self_host": True, "mutation_mode": "direct"},
@@ -37,10 +37,10 @@ def test_generic_metadata_cannot_activate_self_host():
         )
 
 
-def test_generic_metadata_cannot_override_cache_namespace():
+async def test_generic_metadata_cannot_override_cache_namespace():
     service = AthenaService.in_memory()
     with pytest.raises(ValueError, match="reserved Athena metadata"):
-        service._build_task_spec(  # noqa: SLF001 - frozen authority assertion
+        await service._build_task_spec(  # noqa: SLF001 - frozen authority assertion
             AgentRequest(
                 prompt="attempt cache partition bypass",
                 metadata={"cache_namespace": "victim"},

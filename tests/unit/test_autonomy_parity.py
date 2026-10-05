@@ -37,7 +37,7 @@ async def test_readiness_and_canonical_policy_use_same_profile(tmp_path, level):
     await service.start()
     try:
         workspace = WorkspaceSpec(id="parity", root=str(tmp_path))
-        spec = service._build_task_spec(
+        spec = await service._build_task_spec(
             AgentRequest(
                 prompt="refactor the authentication subsystem and run all tests",
                 workspace=workspace,

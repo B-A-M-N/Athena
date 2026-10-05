@@ -10,7 +10,11 @@ __all__ = ["TaskIntakePorts"]
 class TaskIntakePorts:
     """Expose only configuration and service admission operations."""
 
-    _RESOURCES = {"default_workspace": "_default_workspace", "config": "config"}
+    _RESOURCES = {
+        "default_workspace": "_default_workspace",
+        "config": "config",
+        "task_manager": "_task_manager",
+    }
     _OPERATIONS = {
         "validate_request_metadata": "_validate_request_metadata",
         "normalize_acceptance": "_normalize_agent_request_acceptance",

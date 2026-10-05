@@ -74,7 +74,7 @@ class TaskAPI:
         await self._ports.require_agent_ready(request)
         self._ports.validate_request_metadata(request.metadata)
         session_id = request.session_id or new_id("session")
-        spec = self._ports.build_task_spec(request, session_id)
+        spec = await self._ports.build_task_spec(request, session_id)
         # Admission must inspect the canonical TaskSpec as well as the
         # request envelope. This keeps typed acceptance criteria and every
         # future authority field on the same preflight path.

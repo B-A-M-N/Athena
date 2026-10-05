@@ -6,11 +6,12 @@ from decimal import Decimal
 import pytest
 
 from athena.api.app import build_agent_request
-from athena.kernel.lifecycle import deserialize_task
-from athena.protocol.task_codec import decode_task_spec, encode_task_spec
+from athena.kernel.lifecycle_decode import deserialize_task
+from athena.protocol.task_codec import decode_criteria, decode_task_spec, encode_criteria, encode_task_spec
 from athena.protocol.tasks import (
     AgentRequest,
     Criterion,
+    EvidenceAuthority,
     ModelPolicy,
     MutationMode,
     VerificationSpec,
@@ -33,6 +34,63 @@ def _criterion() -> Criterion:
         ),
         required=True,
     )
+
+
+def test_durable_criteria_round_trip_every_evidence_authority():
+    for authority in EvidenceAuthority:
+        criterion = Criterion(
+            id="proof-provenance",
+            description="typed authority survives persistence",
+            verification=VerificationSpec(
+                type=VerificationType.COMMAND,
+                command="pytest -q",
+                evidence_authority=authority,
+            ),
+        )
+        encoded = encode_criteria((criterion,))
+        decoded = decode_criteria(encoded, trusted_authority=True)
+        assert decoded[0].verification is not None
+        assert decoded[0].verification.evidence_authority is authority
+
+
+def test_untrusted_criteria_cannot_self_elevate_privileged_authority():
+    for privileged in (
+        EvidenceAuthority.TRUSTED_ACCEPTANCE,
+        EvidenceAuthority.SERVICE_DERIVED,
+        EvidenceAuthority.EXTERNAL_EVIDENCE,
+    ):
+        criterion = Criterion(
+            id="untrusted-proof",
+            description="request authority is clamped",
+            verification=VerificationSpec(
+                type=VerificationType.COMMAND,
+                command="pytest -q",
+                evidence_authority=privileged,
+            ),
+        )
+        decoded = decode_criteria(encode_criteria((criterion,)))
+        assert decoded[0].verification is not None
+        assert decoded[0].verification.evidence_authority is EvidenceAuthority.PROJECT_DERIVED
+
+
+def test_untrusted_criteria_preserve_non_privileged_authority():
+    for authority in (
+        EvidenceAuthority.USER_DECLARED,
+        EvidenceAuthority.PROJECT_DERIVED,
+        EvidenceAuthority.OPERATOR_ASSERTION,
+    ):
+        criterion = Criterion(
+            id=f"untrusted-{authority.value}",
+            description="request provenance is preserved when safe",
+            verification=VerificationSpec(
+                type=VerificationType.COMMAND,
+                command="pytest -q",
+                evidence_authority=authority,
+            ),
+        )
+        decoded = decode_criteria(encode_criteria((criterion,)))
+        assert decoded[0].verification is not None
+        assert decoded[0].verification.evidence_authority is authority
 
 
 def test_http_boundary_exposes_typed_authority_fields():
@@ -102,7 +160,7 @@ async def test_typed_task_authority_round_trips_through_db_and_recovery(tmp_path
         acceptance_criteria=(_criterion(),),
         model_policy=model_policy,
     )
-    spec = service._build_task_spec(request, "typed-session")
+    spec = await service._build_task_spec(request, "typed-session")
     assert spec.workspace == workspace
     assert spec.acceptance_criteria == (_criterion(),)
 

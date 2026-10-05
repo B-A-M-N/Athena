@@ -16,8 +16,8 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-
 import pytest
+
 
 from athena.capabilities.dispatcher import DispatchDirectives
 
@@ -478,7 +478,7 @@ def test_legacy_single_effect_grant_is_a_one_element_envelope():
 # ---------------------------------------------------------------------- #
 
 
-def _spec_for(prompt: str, **kwargs):
+async def _spec_for(prompt: str, **kwargs):
     from athena.protocol.tasks import AgentRequest
     from athena.service import service as svc
     from athena.service.task_intake import TaskIntake
@@ -488,18 +488,20 @@ def _spec_for(prompt: str, **kwargs):
     service.config = svc.AthenaConfig()
     service._default_workspace = WorkspaceSpec(id="w", root="/tmp/ws")
     request = AgentRequest(prompt=prompt, **kwargs)
-    return service._build_task_spec(request, "session-invariant")
+    return await service._build_task_spec(request, "session-invariant")
 
 
-def test_offline_autonomy_hard_narrows_model_privacy():
-    spec = _spec_for("OFFLINE TASK", autonomy=AutonomyLevel.OFFLINE)
+@pytest.mark.asyncio
+async def test_offline_autonomy_hard_narrows_model_privacy():
+    spec = await _spec_for("OFFLINE TASK", autonomy=AutonomyLevel.OFFLINE)
     assert spec.model_policy.privacy in ("offline", "local")
 
 
-def test_offline_autonomy_narrows_even_explicit_remote_request():
+@pytest.mark.asyncio
+async def test_offline_autonomy_narrows_even_explicit_remote_request():
     from athena.protocol.tasks import ModelPolicy
 
-    spec = _spec_for(
+    spec = await _spec_for(
         "OFFLINE TASK",
         autonomy=AutonomyLevel.OFFLINE,
         model_policy=ModelPolicy(privacy="remote"),
@@ -507,18 +509,20 @@ def test_offline_autonomy_narrows_even_explicit_remote_request():
     assert spec.model_policy.privacy in ("offline", "local")
 
 
-def test_network_denied_workspace_pins_model_egress_local():
+@pytest.mark.asyncio
+async def test_network_denied_workspace_pins_model_egress_local():
     ws = WorkspaceSpec(
         id="w2",
         root="/tmp/ws",
         network_policy=NetworkPolicy.DENY,
     )
-    spec = _spec_for("NETDENIED TASK", workspace=ws)
+    spec = await _spec_for("NETDENIED TASK", workspace=ws)
     assert spec.model_policy.privacy in ("offline", "local")
 
 
-def test_coding_default_privacy_unchanged():
-    spec = _spec_for("CODING TASK", autonomy=AutonomyLevel.CODING)
+@pytest.mark.asyncio
+async def test_coding_default_privacy_unchanged():
+    spec = await _spec_for("CODING TASK", autonomy=AutonomyLevel.CODING)
     assert spec.model_policy.privacy not in ("offline", "local")
 
 

@@ -198,10 +198,10 @@ async def test_self_host_python_verification_imports_candidate_code(tmp_path):
     assert Path(result.stdout.strip()).resolve() == init.resolve()
 
 
-def test_self_host_control_metadata_cannot_enter_generic_request():
+async def test_self_host_control_metadata_cannot_enter_generic_request():
     svc = AthenaService.in_memory()
     with pytest.raises(ValueError, match="reserved Athena metadata"):
-        svc._build_task_spec(
+        await svc._build_task_spec(
             AgentRequest(
                 prompt="self-host escape",
                 metadata={
@@ -214,7 +214,7 @@ def test_self_host_control_metadata_cannot_enter_generic_request():
         )
 
 
-def test_service_owned_self_host_context_forces_boundary_and_required_gates():
+async def test_service_owned_self_host_context_forces_boundary_and_required_gates():
     svc = AthenaService.in_memory()
     verification = VerificationEnvironment(
         project_root="/repo",
@@ -224,7 +224,7 @@ def test_service_owned_self_host_context_forces_boundary_and_required_gates():
         environment={"UV_PROJECT_ENVIRONMENT": "/repo/.venv"},
         readonly_mounts=("/repo/.venv", "/usr/local/bin/uv"),
     )
-    spec = svc._build_task_spec(
+    spec = await svc._build_task_spec(
         AgentRequest(prompt="self-host", metadata={"acceptance_criteria": ["command:true"]}),
         "self-host-session",
         trusted_verification=verification,
