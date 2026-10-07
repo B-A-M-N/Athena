@@ -120,14 +120,35 @@ def resolve_admission_intent(objective: str) -> AdmissionIntent:
 
     # Quoted content is never a directive for effects.
     clean = _QUOTED_TEXT.sub(" ", raw)
-    clean_text = clean.casefold()
 
     negation_targets: set[str] = set()
-    has_global_negation = bool(_NEGATION_GLOBAL.search(clean_text))
+    # Negation is clause-scoped first. A clause that names an explicit object
+    # ("make no edits to README") is a target restriction, not a global
+    # prohibition; only whole-effect-domain clauses ("make no edits",
+    # "read-only", "do not change anything") suppress mutation globally.
+    def _clause_is_global_negation(clause: str) -> bool:
+        clause_clean = _QUOTED_TEXT.sub(" ", clause).casefold()
+        if not _NEGATION_GLOBAL.search(clause_clean):
+            return False
+        # A clause with a scoped target restriction names a bounded object.
+        if _NEGATION_SCOPED.search(clause_clean):
+            return False
+        # "without editing" and "read-only" have no explicit target: they
+        # name the whole effect domain. "do not modify the code" and
+        # "make no changes to the repository" name the whole workspace.
+        if not _PERSISTENT_TARGET.search(clause_clean):
+            return True
+        return bool(re.search(
+            r"\b(?:anything|anything\s+else|any\s+files?|any\s+code|"
+            r"the\s+(?:repo(?:sitory)?|code|codebase|project)|"
+            r"(?:to\s+)?(?:the\s+)?(?:repo(?:sitory)?|code|codebase|project))\b",
+            clause_clean,
+        ))
+
+    has_global_negation = any(_clause_is_global_negation(clause) for clause in clauses)
     if has_global_negation:
-        # Also collect scoped targets to allow asymmetric overrides:
-        # "do not edit README; fix parser" — global negation in the first
-        # clause, but scoped mutation in the second overrides for parser.
+        # Collect scoped targets as well so later asymmetric clauses remain
+        # available to target-specific authorization reasoning.
         scoped = _NEGATION_SCOPED.findall(clean)
         if scoped:
             negation_targets.update(str(t).casefold() for t in scoped)
@@ -153,7 +174,8 @@ def resolve_admission_intent(objective: str) -> AdmissionIntent:
                 # even when a target is present.  "make no edits" wins.
                 observation_requested = True
                 continue
-            # Check for scoped negation in this clause.
+            # A clause with an explicit negated object is a target
+            # restriction, not a global mutation prohibition.
             scoped_match = _NEGATION_SCOPED.search(clause_clean)
             if scoped_match:
                 negation_targets.add(scoped_match.group(1).casefold())

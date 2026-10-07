@@ -24,7 +24,12 @@ from athena.service.work_classification import WorkClass
 __all__ = ["normalize_prebuilt_spec"]
 
 
-def normalize_prebuilt_spec(spec: Any, *, trusted: bool = False) -> Any:
+def normalize_prebuilt_spec(
+    spec: Any,
+    *,
+    trusted: bool = False,
+    has_committed_effect_receipts: bool | None = None,
+) -> Any:
     """Apply service-owned work classification to an already-built spec."""
     from athena.service.task_intake import _work_intent_for
     from athena.service.work_classification import decide_speculation
@@ -58,8 +63,8 @@ def normalize_prebuilt_spec(spec: Any, *, trusted: bool = False) -> Any:
         execution_plan = merge_plans_monotonic(
             spec.execution_plan,
             current_plan,
-            admission_version=ADMISSION_INTENT_VERSION,
-            has_effect_receipts=_has_effect_receipts(spec),
+            current_admission_version=ADMISSION_INTENT_VERSION,
+            has_effect_receipts=bool(has_committed_effect_receipts),
         )
         metadata["_athena_work_class"] = execution_plan.work_class.value
         metadata["_athena_speculation_depth"] = execution_plan.speculation_depth.value
@@ -84,7 +89,7 @@ def normalize_prebuilt_spec(spec: Any, *, trusted: bool = False) -> Any:
         and workspace.mutation_mode is MutationMode.DIRECT
     ):
         workspace = replace(workspace, mutation_mode=MutationMode.SPECULATIVE)
-    execution_plan = current_plan
+    execution_plan = replace(current_plan, admission_intent_version=ADMISSION_INTENT_VERSION)
     return replace(
         spec,
         workspace=workspace,
@@ -95,15 +100,7 @@ def normalize_prebuilt_spec(spec: Any, *, trusted: bool = False) -> Any:
 
 
 def _has_effect_receipts(spec: Any) -> bool:
-    """Check whether the task already carries effect-bearing receipts."""
-    from athena.protocol.evidence import WorkIntent
-
-    plan = getattr(spec, "execution_plan", None)
-    intent = getattr(plan, "work_intent", None) if plan is not None else getattr(spec, "work_intent", None)
-    if intent is None:
-        return False
-    return intent in {
-        WorkIntent.MUTATION,
-        WorkIntent.EXECUTION,
-        WorkIntent.EXTERNAL_ACTION,
-    }
+    """Compatibility alias retained for direct synchronous callers."""
+    # Intent is not history. Durable stores must prove committed effects;
+    # without such evidence, corrective downgrade is conservatively denied.
+    return True

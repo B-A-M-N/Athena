@@ -102,6 +102,37 @@ class CapabilityRegistry:
         """Return the canonical executor inventory without exposing storage."""
         return tuple(self._by_id.values())
 
+    def operation_readiness(self, capability_id: str, operation: str) -> dict[str, str | None]:
+        """Return the executor-owned readiness contract for one operation.
+
+        Unknown capability, missing contract, and unknown operation all fail
+        closed: profile admission must not treat an unverified operation as
+        available.
+        """
+        executor = self._by_id.get(capability_id)
+        if executor is None:
+            return {
+                "status": "unavailable",
+                "reason": f"capability {capability_id} is not registered",
+            }
+        readiness = getattr(executor, "operation_readiness", None)
+        if not callable(readiness):
+            return {
+                "status": "unavailable",
+                "reason": f"capability {capability_id} exposes no operation readiness contract",
+            }
+        try:
+            mapping = readiness()
+        except Exception as exc:  # noqa: BLE001 - admission must observe probe failure
+            return {"status": "unavailable", "reason": f"readiness probe failed: {exc}"}
+        record = (mapping or {}).get(operation)
+        if record is None:
+            return {
+                "status": "unavailable",
+                "reason": f"operation {operation} has no readiness record",
+            }
+        return dict(record)
+
     def validate(
         self,
         capability_id: str,

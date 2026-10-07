@@ -15,11 +15,14 @@ from athena.service.task_intake import TaskIntake
 
 
 def _authority_plan(**overrides):
+    from athena.protocol.admission_intent import ADMISSION_INTENT_VERSION
+
     values = {
         "work_class": WorkClass.COMPLEX_CODING,
         "speculation_depth": SpeculationDepth.MULTI_CANDIDATE,
         "isolation_floor": MutationMode.SPECULATIVE,
         "verification_floor": VerificationStrength.STRONG,
+        "admission_intent_version": ADMISSION_INTENT_VERSION,
     }
     values.update(overrides)
     return TaskExecutionPlan(**values)

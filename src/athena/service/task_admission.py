@@ -12,6 +12,12 @@ __all__ = ["admit_task_spec"]
 
 async def admit_task_spec(service: Any, spec: Any, *, trusted: bool = False) -> Any:
     """Normalize, readiness-check, and metadata-validate a pre-built task."""
+    ports = getattr(service, "_task_intake", None)  # architecture-lint: allow domain-host-attribute-reachthrough
+    if ports is not None and hasattr(ports, "_ports"):
+        try:
+            await ports._ports.committed_effects(spec.id)
+        except (AttributeError, TypeError, ValueError):
+            pass
     normalized = service.normalize_spec(spec, trusted=trusted)
     await service.require_task_ready(normalized)
     if not trusted:

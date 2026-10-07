@@ -158,15 +158,30 @@ class BackendReadiness:
         except Exception as exc:  # noqa: BLE001
             return {"available": False, "reason": str(exc), "backend": backend, "runtime": runtime}
         if selected is not None:
-            # Registered backend: use its own capability contract.
+            # Registered backend: combine its advertised runtime contract with
+            # a current backend liveness probe. An advertised runtime is not
+            # proof that the backend can execute it right now.
             try:
                 capabilities = selected.capabilities()
                 supported = getattr(capabilities, "supported_runtimes", ())
                 normalized = {self._canonical_runtime(str(r)) for r in supported}
-                available = canonical in normalized
+                if canonical not in normalized:
+                    return {
+                        "available": False,
+                        "reason": f"backend {backend!r} does not support runtime {runtime!r}",
+                        "backend": backend,
+                        "runtime": runtime,
+                        "supported": sorted(normalized),
+                    }
+                probe = getattr(selected, "available", None)
+                backend_available = bool(probe()) if callable(probe) else False
                 return {
-                    "available": available,
-                    "reason": None if available else f"backend {backend!r} does not support runtime {runtime!r}",
+                    "available": backend_available,
+                    "reason": (
+                        None
+                        if backend_available
+                        else f"backend {backend!r} is not currently available for runtime {runtime!r}"
+                    ),
                     "backend": backend,
                     "runtime": runtime,
                     "supported": sorted(normalized),

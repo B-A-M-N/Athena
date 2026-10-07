@@ -150,6 +150,7 @@ def test_corrective_downgrade_requires_no_effect_receipts():
         isolation_floor=MutationMode.SPECULATIVE,
         verification_floor=VerificationStrength.STRONG,
         work_intent=WorkIntent.MUTATION,
+        admission_intent_version=1,
     )
     derived = TaskExecutionPlan(
         work_class=ProtocolWorkClass.NON_CODING,
@@ -159,13 +160,13 @@ def test_corrective_downgrade_requires_no_effect_receipts():
         work_intent=WorkIntent.OBSERVATION,
     )
     # Corrective downgrade allowed: no effect receipts, newer version
-    result = merge_plans_monotonic(persisted, derived, admission_version=2, has_effect_receipts=False)
+    result = merge_plans_monotonic(persisted, derived, current_admission_version=2, has_effect_receipts=False)
     assert result.work_class is ProtocolWorkClass.NON_CODING
     # Monotonic rule preserved when effect receipts exist
-    result2 = merge_plans_monotonic(persisted, derived, admission_version=2, has_effect_receipts=True)
+    result2 = merge_plans_monotonic(persisted, derived, current_admission_version=2, has_effect_receipts=True)
     assert result2.work_class is ProtocolWorkClass.COMPLEX_CODING
     # Monotonic rule preserved when version matches (no newer interpretation)
-    result3 = merge_plans_monotonic(persisted, derived, admission_version=None)
+    result3 = merge_plans_monotonic(persisted, derived, current_admission_version=None)
     assert result3.work_class is ProtocolWorkClass.COMPLEX_CODING
 
 

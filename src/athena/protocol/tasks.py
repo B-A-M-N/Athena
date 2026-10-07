@@ -311,6 +311,10 @@ class TaskExecutionPlan:
     # persisted before this field existed still decode; it is a record of
     # the admission decision, not an authority to widen the plan's floors.
     work_intent: WorkIntent | None = None
+    # The durable admission semantic version this plan was recorded under.
+    # Plans persisted before this field existed decode as 0 so corrective
+    # reconciliation can prove that the recorded interpretation is stale.
+    admission_intent_version: int = 0
 
     @classmethod
     def from_record(cls, raw: Mapping[str, Any]) -> "TaskExecutionPlan":
@@ -343,6 +347,7 @@ class TaskExecutionPlan:
                 if raw.get("work_intent") in WorkIntent._value2member_map_
                 else None
             ),
+            admission_intent_version=int(raw.get("admission_intent_version") or 0),
         )
 
     def to_record(self) -> dict[str, Any]:
@@ -354,6 +359,8 @@ class TaskExecutionPlan:
         }
         if self.work_intent is not None:
             record["work_intent"] = self.work_intent.value
+        if self.admission_intent_version:
+            record["admission_intent_version"] = self.admission_intent_version
         if self.evidence_obligation is not None:
             record["evidence_obligation"] = self.evidence_obligation.to_record()
         return record

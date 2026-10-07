@@ -5,10 +5,16 @@ intake owns building a ``TaskSpec``; this module owns the one question that
 arises when a plan was persisted earlier -- what happens when the deterministic
 admission rules have since changed?
 
-The answer is *never downgrade*. A trusted internal schedule snapshot is
-admission authority, not a caller suggestion, so current safety rules may
+The default answer is *never downgrade*. A trusted internal schedule snapshot
+is admission authority, not a caller suggestion, so current safety rules may
 strengthen a persisted plan but may never silently weaken it. Every field is
 therefore merged by rank, taking the maximum:
+
+The one bounded exception is a corrective downgrade of ``complex_coding`` to
+``non_coding``. It is legal only when the persisted plan was recorded under an
+older admission semantic version, the newer parser proves the earlier
+classification false, and durable history proves no effect-bearing operation
+has begun. Once reconciled, the current admission version is persisted.
 
 * ``isolation_floor`` is the exception, and deliberately so -- ``SPECULATIVE``
   is the stronger floor, and a plan that only recorded ``DIRECT`` is raised to
@@ -22,6 +28,8 @@ never admitted.
 
 from __future__ import annotations
 
+
+from dataclasses import replace
 
 from athena.protocol.tasks import (
     MutationMode,
@@ -59,15 +67,16 @@ def merge_plans_monotonic(
     persisted: TaskExecutionPlan,
     derived: TaskExecutionPlan,
     *,
-    admission_version: int | None = None,
+    current_admission_version: int | None = None,
     has_effect_receipts: bool = False,
 ) -> TaskExecutionPlan:
     """Merge persisted plan and deterministic floor without downgrade.
 
-    A corrective downgrade is allowed only when:
-    1. the persisted plan was recorded under an older admission version,
-    2. the task has no effect-bearing receipts (no mutation/execution/external),
-    3. the newer interpretation proves the old classification was a false positive.
+    Default behavior never weakens a persisted plan. The one bounded corrective
+    downgrade is legal only when the persisted plan was recorded under an older
+    admission semantic version, the newer parser proves the earlier
+    classification false, and durable history proves no effect-bearing
+    operation has begun.
     """
 
     rank = {
@@ -84,13 +93,19 @@ def merge_plans_monotonic(
     # receipts exist, the persisted plan may be corrected down.  This is
     # NOT the generic "may never downgrade" path; it is a bounded correction
     # for intent-parser false positives detected by the newer authority.
+    persisted_version = int(getattr(persisted, "admission_intent_version", 0) or 0)
+    newer_interpretation = (
+        current_admission_version is not None
+        and persisted_version < current_admission_version
+    )
     if (
-        admission_version is not None
+        newer_interpretation
         and not has_effect_receipts
         and persisted.work_class.value == "complex_coding"
         and derived.work_class.value == "non_coding"
     ):
-        return derived
+        assert current_admission_version is not None
+        return replace(derived, admission_intent_version=current_admission_version)
     # A plan persisted before `work_intent` was recorded carries no intent at
     # all. Absence is not a weak intent to be upgraded: an explicitly trusted
     # spec is returned unchanged, so a plan that never recorded an intent keeps
@@ -104,6 +119,9 @@ def merge_plans_monotonic(
     if work_intent is not None and rank[derived.work_intent] > rank[persisted.work_intent]:
         work_intent = derived.work_intent
     return TaskExecutionPlan(
+        admission_intent_version=(
+            current_admission_version if current_admission_version is not None else persisted_version
+        ),
         work_class=max(
             (persisted.work_class, derived.work_class),
             key=lambda value: PLAN_CLASS_RANK[value],

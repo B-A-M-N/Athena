@@ -15,10 +15,28 @@ from athena.capabilities.environment_common import _result
 from athena.concurrency import run_blocking
 
 
+def _is_git_workspace(root: str) -> bool:
+    """Recognize ordinary, linked, and subdirectory Git workspaces.
+
+    A worktree stores ``.git`` as a file; a workspace rooted below the repo
+    still belongs to an ancestor repository. Only a confirmed Git topology is
+    Git-backed; unknown topology must not silently use the mtime heuristic.
+    """
+    current = os.path.abspath(root)
+    while True:
+        candidate = os.path.join(current, ".git")
+        if os.path.isdir(candidate) or os.path.isfile(candidate):
+            return True
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        current = parent
+
+
 async def _changed_files(root: str, request) -> Any:
     """F3: Git rc == 0 with empty output means "clean"; never fall through
     to mtime in a Git-backed workspace.  Git failures return failed results,
-    and only genuinely non-Git workspaces use the weaker mtime heuristic."""
+    and only confirmed non-Git workspaces use the weaker mtime heuristic."""
     from athena.capabilities.environment_common import _result
     from athena.concurrency import run_blocking
 
@@ -26,7 +44,7 @@ async def _changed_files(root: str, request) -> Any:
         rc, out, _ = _facade._run(["git", "-C", root, "status", "--porcelain"])
         if rc == 0:
             return {"source": "git", "changed": out, "ok": True}
-        if not os.path.isdir(os.path.join(root, ".git")):
+        if not _is_git_workspace(root):
             entries = []
             for d, _, fs in os.walk(root):
                 if ".git" in d:
@@ -149,7 +167,7 @@ class WorkspaceCapability:
                     for f in fs
                     if os.path.exists(os.path.join(d, f))
                 )
-                git = "yes" if os.path.isdir(os.path.join(root, ".git")) else "no"
+                git = "yes" if _is_git_workspace(root) else "no"
                 return f"root={root}\nfiles={files}\nbytes={size}\ngit={git}"
 
             return _result(request, output=await run_blocking(_st))

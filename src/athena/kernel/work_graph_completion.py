@@ -24,7 +24,7 @@ from typing import Any
 
 from athena.protocol.tasks import TaskStatus
 
-__all__ = ["WorkGraphReconciliation", "reconcile_work_graph_on_complete", "verify_work_graph_on_complete"]
+__all__ = ["WorkGraphReconciliation", "reconcile_work_graph_on_complete"]
 
 
 @dataclass(frozen=True)
@@ -61,16 +61,3 @@ async def reconcile_work_graph_on_complete(
             reason="unverified mandatory work-graph milestones",
         )
     return WorkGraphReconciliation(status=TaskStatus.COMPLETE)
-
-
-async def verify_work_graph_on_complete(
-    kernel: Any,
-    task: Any,
-    state: Any,
-    status: Any,
-) -> None:
-    """Compatibility wrapper: reconcile without changing status (legacy callers)."""
-    # Kept for backward compatibility with existing kernel wiring.  New
-    # code should call reconcile_work_graph_on_complete and handle the
-    # typed result.  This wrapper does not downgrade COMPLETE; the caller
-    # must use the typed result for that.

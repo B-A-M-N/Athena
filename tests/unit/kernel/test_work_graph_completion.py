@@ -1,6 +1,6 @@
 """The work graph validates at completion; it never retroactively verifies.
 
-Before this contract, `verify_work_graph_on_complete` advanced pending
+Before this contract, `reconcile_work_graph_on_complete` advanced pending
 milestones and marked them VERIFIED using the objective-complete signal.
 That allowed a task to mutate immediately, reach COMPLETE, and then
 retroactively claim architecture/baseline/implementation/verification proof.
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 
 
-from athena.kernel.work_graph_completion import verify_work_graph_on_complete
+from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
 from athena.protocol.tasks import TaskStatus
 
 
@@ -55,7 +55,7 @@ def _run(graph, status=TaskStatus.COMPLETE):
 
     state = _State(graph)
     kernel = _Kernel()
-    asyncio.run(verify_work_graph_on_complete(kernel, object(), state, status))
+    asyncio.run(reconcile_work_graph_on_complete(object(), state, status))
     return kernel, state
 
 
@@ -63,7 +63,7 @@ def test_no_graph_is_a_no_op():
     state = _State(None)
     import asyncio
 
-    asyncio.run(verify_work_graph_on_complete(_Kernel(), object(), state, TaskStatus.COMPLETE))
+    asyncio.run(reconcile_work_graph_on_complete(_Kernel(), state, TaskStatus.COMPLETE))
 
 
 def test_incomplete_status_does_not_validate_the_graph():

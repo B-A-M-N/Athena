@@ -406,7 +406,6 @@ async def test_budget_exhausted_skips_fusion():
     assert len(dispatched) == 1  # primary dispatch only
     assert state.model_calls == 0
     await stack.db.close()
-    await stack.db.close()
 
 
 async def test_generated_failure_arms_one_canonical_repair_turn():

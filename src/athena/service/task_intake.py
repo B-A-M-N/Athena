@@ -85,6 +85,24 @@ class TaskIntake:
         """Apply service-owned work classification to an already-built spec."""
         return normalize_prebuilt_spec(spec, trusted=trusted)
 
+    @staticmethod
+    def _apply_admission_negation_targets(workspace: Any, objective: str) -> Any:
+        """Turn scoped admission negation into structural write denials.
+
+        A clause like ``do not edit README`` authorizes mutation elsewhere but
+        forbids README. Classification alone is insufficient; the deny rule is
+        attached to the workspace contract so every write path, including
+        speculative commit, crosses the same policy boundary.
+        """
+        from athena.protocol.admission_intent import resolve_admission_intent
+        from athena.protocol.tasks import PathRule
+
+        admission = resolve_admission_intent(objective)
+        if workspace is None or not admission.negation_targets:
+            return workspace
+        denied = tuple(PathRule(path=target, allow=False) for target in sorted(admission.negation_targets))
+        return replace(workspace, writable=workspace.writable + denied)
+
     def __init__(self, service: Any, *, ports: TaskIntakePorts | None = None) -> None:
         self._ports = ports or TaskIntakePorts(service)
 
@@ -190,6 +208,7 @@ class TaskIntake:
         work_intent = request.work_intent or _work_intent_for(
             request.prompt, prior_intent=continuation_intent
         )
+        ws = self._apply_admission_negation_targets(ws, request.prompt)
         execution_plan = build_admission_plan(
             work_class=work_class,
             acceptance_criteria=criteria,

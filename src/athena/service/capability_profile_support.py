@@ -93,16 +93,9 @@ class CapabilityProfileSupport:
                         if descriptor.availability is not Availability.AVAILABLE:
                             reason = f"capability is {descriptor.availability.value}"
                         elif op is not None:
-                            executor = registry.executor_for(resolved_id)
-                            readiness = getattr(
-                                getattr(executor, "underlying_executor", executor),
-                                "operation_readiness",
-                                None,
-                            )
-                            if callable(readiness):
-                                op_status = readiness().get(op)
-                                if op_status and op_status.get("status") == "unavailable":
-                                    reason = op_status.get("reason") or f"operation {op} is unavailable"
+                            op_status = registry.operation_readiness(resolved_id, op)
+                            if op_status.get("status") != "available":
+                                reason = op_status.get("reason") or f"operation {op} is not available"
                     except Exception:
                         reason = "capability is not registered"
             elif kind == "delegate":
@@ -205,16 +198,9 @@ class CapabilityProfileSupport:
                         if descriptor.availability is not Availability.AVAILABLE:
                             reason = f"capability is {descriptor.availability.value}"
                         elif op is not None:
-                            executor = registry.executor_for(resolved_name)
-                            readiness = getattr(
-                                getattr(executor, "underlying_executor", executor),
-                                "operation_readiness",
-                                None,
-                            )
-                            if callable(readiness):
-                                op_status = readiness().get(op)
-                                if op_status and op_status.get("status") == "unavailable":
-                                    reason = op_status.get("reason") or f"operation {op} is unavailable"
+                            op_status = registry.operation_readiness(resolved_name, op)
+                            if op_status.get("status") != "available":
+                                reason = op_status.get("reason") or f"operation {op} is not available"
             else:
                 reason = f"unknown capability requirement kind: {kind}"
             if reason is None:

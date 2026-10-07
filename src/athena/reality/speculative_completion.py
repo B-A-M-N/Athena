@@ -20,6 +20,7 @@ certificate and the later commit share one policy identity.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any
 
 from athena.concurrency.autonomy import resolve_autonomy_value
@@ -27,6 +28,7 @@ from athena.protocol.events import EV
 from athena.protocol.tasks import TaskStatus
 from athena.protocol.termination import TerminationDecision
 from athena.reality.completion_result import RealityCompletionResult
+from athena.reality.verified_completion_replay import replay_verified_completion
 from athena.strategy import MUTATION, resolve_turn_intent
 from athena.reality.candidate_impact import candidate_impact
 from athena.reality.verification_events import (
@@ -34,7 +36,11 @@ from athena.reality.verification_events import (
     emit_verification_started,
 )
 
-__all__ = ["prepare_speculative_completion"]
+__all__ = [
+    "commit_speculative_completion",
+    "prepare_speculative_completion",
+    "prepare_speculative_completion_proof",
+]
 
 _logger = logging.getLogger("athena.reality")
 
@@ -45,8 +51,28 @@ async def prepare_speculative_completion(
     decision: Any,
     branch: Any,
 ) -> RealityCompletionResult:
-    """Verify and promote one durable task-local candidate."""
+    """Prove, reconcile, and only then promote one durable task-local candidate."""
+    completion = await prepare_speculative_completion_proof(
+        coordinator, task, decision, branch
+    )
+    if completion.prepared_branch_id is None:
+        return completion
+    return await commit_speculative_completion(
+        coordinator,
+        task,
+        completion.decision,
+        branch,
+        prepared_branch_id=completion.prepared_branch_id,
+    )
 
+
+async def prepare_speculative_completion_proof(
+    coordinator: Any,
+    task: Any,
+    decision: Any,
+    branch: Any,
+) -> RealityCompletionResult:
+    """Verify one durable task-local candidate without mutating reality."""
     changed_resources, impact = await candidate_impact(coordinator, branch)
 
     # A mutation objective must have an actual candidate diff. Passing
@@ -149,6 +175,34 @@ async def prepare_speculative_completion(
             branch_id=branch.id,
         )
 
+    # The work graph is a completion authority, not a post-promotion auditor.
+    # Reconcile before persistence and before any Reality promotion so Reality
+    # can never become more committed than the terminal decision permits.
+    if decision.status is TaskStatus.COMPLETE:
+        from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
+
+        reconciliation = await reconcile_work_graph_on_complete(
+            task, decision, decision.status
+        )
+        if not reconciliation.is_complete:
+            merged_unresolved = tuple(dict.fromkeys(
+                (*(decision.unresolved or ()), *reconciliation.unresolved_milestones)
+            ))
+            await coordinator._discard_branch(
+                branch,
+                reason="work graph rejected complete",
+            )
+            return RealityCompletionResult(
+                decision=replace(
+                    decision,
+                    status=reconciliation.status,
+                    reason=reconciliation.reason or decision.reason,
+                    unresolved=merged_unresolved,
+                ),
+                branch_id=branch.id,
+                reconciliation=reconciliation,
+            )
+
     if bool((task.metadata or {}).get("_athena_review_before_commit")):
         # Verification is complete, but self-hosted work has an explicit
         # human gate. Reattach the verified branch so Git/execute and the
@@ -181,6 +235,67 @@ async def prepare_speculative_completion(
         branch_id=branch.id,
         decision=decision,
         certificate=branch.verification_certificate,
+    )
+    return RealityCompletionResult(
+        decision=decision,
+        branch_id=branch.id,
+        prepared_branch_id=branch.id,
+        certificate=(
+            branch.verification_certificate.to_record()
+            if hasattr(branch.verification_certificate, "to_record")
+            else dict(branch.verification_certificate or {})
+        ),
+    )
+
+
+async def commit_speculative_completion(
+    coordinator: Any,
+    task: Any,
+    decision: Any,
+    branch: Any,
+    *,
+    prepared_branch_id: str,
+) -> RealityCompletionResult:
+    """Promote exactly one prepared proof after its terminal authority accepts it."""
+    if branch.id != prepared_branch_id:
+        return RealityCompletionResult(
+            decision=TerminationDecision(
+                terminal=True,
+                status=TaskStatus.RECOVERY_REQUIRED,
+                reason="prepared Reality proof identity does not match the selected candidate",
+            ),
+            branch_id=branch.id,
+            prepared_branch_id=prepared_branch_id,
+        )
+    certificate = branch.verification_certificate
+    candidate_revision = replay_verified_completion(
+        coordinator._shadow._manifest(branch.shadow_workspace.root)
+    )
+    base_revision = replay_verified_completion(branch.base_manifest)
+    if (
+        not getattr(certificate, "valid", lambda: False)()
+        or str(certificate.get("branch_id") or "") != branch.id
+        or str(certificate.get("task_id") or "") != task.id
+        or str(certificate.get("base_revision") or "") != base_revision
+        or str(certificate.get("candidate_revision") or "") != candidate_revision
+    ):
+        return RealityCompletionResult(
+            decision=TerminationDecision(
+                terminal=True,
+                status=TaskStatus.RECOVERY_REQUIRED,
+                reason="prepared Reality proof identity is stale or invalid",
+            ),
+            branch_id=branch.id,
+            prepared_branch_id=prepared_branch_id,
+        )
+
+    # Begin/reuse the journal only after both terminal authorities accept
+    # the same proof identity and before the uncertain promotion boundary.
+    coordinator._completion.begin_verified(
+        task_id=task.id,
+        branch_id=branch.id,
+        decision=decision,
+        certificate=certificate,
     )
 
     commit = await coordinator._shadow.commit(branch, defer_cleanup=True)

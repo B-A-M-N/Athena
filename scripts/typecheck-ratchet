@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""No-regression typecheck ratchet keyed by diagnostic identity.
+
+A count-only baseline can hide new defects. This gate records the stable
+identity of every existing diagnostic -- file, error code, enclosing
+definition when available, and normalized message -- then rejects any current
+diagnostic that is not already present. Existing identities may disappear;
+they may not mutate into unrelated new ones.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+BASELINE = Path("docs/typecheck-diagnostics.json")
+
+
+def enclosing(path: Path, line: int) -> str:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return ""
+    best = ""
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if node.lineno <= line:
+            best = f"{type(node).__name__}:{node.name}"
+    return best
+
+
+def normalize(message: str) -> str:
+    text = re.sub(r"line \d+", "line N", message)
+    text = re.sub(r"0x[0-9a-f]+", "0xN", text, flags=re.I)
+    return " ".join(text.split())
+
+
+def diagnostics() -> set[str]:
+    proc = subprocess.run(
+        ["mypy", "src/athena"], text=True, capture_output=True, check=False
+    )
+    identities = set()
+    pattern = re.compile(r"^(.+?):(\d+): error: (.+)  \[([^]]+)\]$")
+    for line in (proc.stdout + proc.stderr).splitlines():
+        match = pattern.match(line)
+        if not match:
+            continue
+        path_text, line_text, message, code = match.groups()
+        path = Path(path_text)
+        identity = {
+            "file": str(path),
+            "code": code,
+            "symbol": enclosing(path, int(line_text)),
+            "message": normalize(message),
+        }
+        digest = hashlib.sha256(
+            json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        identities.add(digest)
+    return identities
+
+
+def load_baseline() -> set[str]:
+    try:
+        value = json.loads(BASELINE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"invalid typecheck baseline: {exc}")
+    if not isinstance(value, list):
+        raise SystemExit("typecheck baseline must be a JSON list")
+    return {str(item) for item in value}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--update", action="store_true", help="replace the committed baseline")
+    args = parser.parse_args()
+    current = diagnostics()
+    baseline = load_baseline()
+    new = current - baseline
+    if args.update:
+        BASELINE.parent.mkdir(parents=True, exist_ok=True)
+        BASELINE.write_text(
+            json.dumps(sorted(current), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        print(f"typecheck ratchet baseline updated: {len(current)} diagnostics")
+        return 0
+    if new:
+        print(f"typecheck ratchet failed: {len(new)} new diagnostic identities")
+        raise SystemExit(2)
+    print(f"typecheck ratchet passed: {len(current)} existing diagnostics, 0 new")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

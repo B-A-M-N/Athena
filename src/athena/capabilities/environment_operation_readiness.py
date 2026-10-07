@@ -26,6 +26,7 @@ def network_operation_readiness() -> dict[str, dict[str, str | None]]:
     """Network capability per-operation readiness (F6)."""
     return {
         "http": {"status": "available", "reason": None},
+        "http_transaction": {"status": "available", "reason": None},
         "tcp_connect": {"status": "available", "reason": None},
         "dns": {"status": "available", "reason": None},
         "listeners": command_readiness("ss"),
@@ -50,4 +51,5 @@ def service_operation_readiness() -> dict[str, dict[str, str | None]]:
         "disable": dict(systemctl),
         "mask": dict(systemctl),
         "unmask": dict(systemctl),
+        "service_transaction": dict(systemctl),
     }

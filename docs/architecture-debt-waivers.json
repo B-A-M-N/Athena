@@ -1,3 +1,46 @@
 {
-  "waivers": []
+  "waivers": [
+    {
+      "family": "python",
+      "path": "capabilities/environment_workspace.py",
+      "old_budget": 316,
+      "new_budget": 333,
+      "rationale": "F3: Git topology recognition for worktree .git files and ancestor repository roots."
+    },
+    {
+      "family": "python",
+      "path": "capabilities/registry.py",
+      "old_budget": 152,
+      "new_budget": 183,
+      "rationale": "F6: registry becomes the operation-readiness boundary and removes service executor reach-through."
+    },
+    {
+      "family": "python",
+      "path": "kernel/kernel.py",
+      "old_budget": 1756,
+      "new_budget": 1763,
+      "rationale": "F2: typed work-graph reconciliation replaces the discarded status-only wrapper."
+    },
+    {
+      "family": "python",
+      "path": "kernel/run_finalizer.py",
+      "old_budget": 234,
+      "new_budget": 262,
+      "rationale": "F2: one terminal path carries typed reconciliation, proof/promotion sequencing, and post-reconciliation telemetry."
+    },
+    {
+      "family": "python",
+      "path": "protocol/tasks.py",
+      "old_budget": 816,
+      "new_budget": 818,
+      "rationale": "F1: durable admission_intent_version on the canonical execution-plan contract."
+    },
+    {
+      "family": "python",
+      "path": "service/task_intake.py",
+      "old_budget": 229,
+      "new_budget": 248,
+      "rationale": "F1: scoped negation targets become structural workspace deny rules at admission."
+    }
+  ]
 }

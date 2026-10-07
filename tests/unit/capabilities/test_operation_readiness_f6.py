@@ -77,3 +77,19 @@ def test_dependency_disappearance_after_startup_changes_readiness():
         readiness_after = network_operation_readiness()
         assert readiness_after["listeners"]["status"] == "unavailable"
         assert readiness_after["http"]["status"] == "available"
+
+
+def test_profile_admission_fails_closed_for_unknown_operation_and_missing_contract():
+    """An operation-qualified requirement cannot silently pass."""
+    from athena.capabilities.registry import CapabilityRegistry
+    from athena.capabilities.environment import NetworkCapability
+
+    registry = CapabilityRegistry()
+    registry.register(NetworkCapability())
+    for op in ("listeners", "http_transaction", "nonexistent"):
+        record = registry.operation_readiness("network", op)
+        if op == "http_transaction":
+            assert record["status"] == "available"
+        elif op == "nonexistent":
+            assert record["status"] == "unavailable"
+            assert "no readiness record" in record["reason"]

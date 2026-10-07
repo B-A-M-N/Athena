@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from athena.evidence import result_qualifies_as_work_evidence
 from athena.kernel.termination import TerminationDecision
+from athena.kernel.work_graph_completion import WorkGraphReconciliation
 from athena.protocol.messages import CapabilityResultBlock
 from athena.protocol.models import ModelResponse
 from athena.protocol.tasks import TaskResult, TaskSpec, TaskStatus, UsageSummary
@@ -43,43 +44,55 @@ class RunFinalizer:
         self._k = kernel
 
     async def _finalize(self, task, state, status: TaskStatus, reason: str) -> TaskResult:
-        await self._emit_model_escalation_outcome(task, state, status)
-        reconcile = getattr(self._k, "_reconcile_work_graph", None)
-        if reconcile is not None:
-            await reconcile(task, state, status)
-        if self._k._reality_coordinator is not None:
-            cleanup_status = await self._k._reality_coordinator.discard_incomplete(task.id, status)
-            if cleanup_status is TaskStatus.RECOVERY_REQUIRED:
-                status = TaskStatus.RECOVERY_REQUIRED
-                reason = f"{reason}; reality compensation requires recovery"
-        return await self._k._lifecycle.finalize(
+        return await self._finalize_decision(
             task,
-            status=status,
-            reason=reason,
-            usage=UsageSummary(
-                input_tokens=state.input_tokens,
-                output_tokens=state.output_tokens,
-                model_calls=state.model_calls,
-                cost_usd=state.cost,
-                cost_known=state.cost_known,
-                duration_ms=state.elapsed_ms,
+            state,
+            TerminationDecision(
+                terminal=True,
+                status=status,
+                reason=reason,
             ),
         )
 
     async def _finalize_decision(self, task, state, decision: TerminationDecision) -> TaskResult:
+        completion = None
+        if self._k._reality_coordinator is not None:
+            completion = await self._k._reality_coordinator.prepare_completion(task, decision)
+            decision = completion.decision
+        reconciliation = await self._k._reconcile_work_graph(
+            task,
+            state,
+            decision,
+            existing=completion.reconciliation if completion is not None else None,
+        )
+        if (
+            decision.status is TaskStatus.COMPLETE
+            and reconciliation is not None
+            and not reconciliation.is_complete
+        ):
+            decision = replace(
+                decision,
+                status=reconciliation.status,
+                reason=reconciliation.reason or decision.reason,
+                unresolved=self._merge_unresolved(
+                    decision.unresolved,
+                    reconciliation.unresolved_milestones,
+                ),
+            )
+        if self._k._reality_coordinator is not None:
+            cleanup_status = await self._k._reality_coordinator.discard_incomplete(task.id, decision.status)
+            if cleanup_status is TaskStatus.RECOVERY_REQUIRED:
+                decision = replace(
+                    decision,
+                    status=TaskStatus.RECOVERY_REQUIRED,
+                    reason=f"{decision.reason}; reality compensation requires recovery",
+                )
+
         await self._emit_model_escalation_outcome(
             task,
             state,
             decision.status or TaskStatus.FAILED,
         )
-        completion = None
-        if self._k._reality_coordinator is not None:
-            completion = await self._k._reality_coordinator.prepare_completion(task, decision)
-            decision = completion.decision
-        reconcile = getattr(self._k, "_reconcile_work_graph", None)
-        graph_status = await reconcile(task, state, decision.status or TaskStatus.FAILED) if reconcile else None
-        if decision.status is TaskStatus.COMPLETE and graph_status is not None:
-            decision = replace(decision, status=graph_status)
         result = await self._k._lifecycle.finalize(
             task,
             decision=decision,
@@ -97,7 +110,7 @@ class RunFinalizer:
                 await self._k._reality_coordinator.mark_finalized(task.id)
             except Exception as exc:  # noqa: BLE001 - task result is already durable
                 # The completion journal is deliberately replayable.  Do not
-                # turn an already persisted COMPLETE task into an exception
+                # turn an already persisted terminal task into an exception
                 # merely because the final journal tombstone was interrupted;
                 # startup reconciliation will close it on the next run.
                 _logger.warning(
@@ -107,18 +120,33 @@ class RunFinalizer:
                 )
         return result
 
-    async def _reconcile_work_graph(self, task, state, status) -> TaskStatus | None:
-        """Return the graph-supported terminal status for COMPLETE tasks.
-
-        COMPLETE is downgraded to PARTIAL when mandatory milestones are not
-        VERIFIED.  Other statuses (failure, cancellation) are untouched.
-        """
+    async def _reconcile_work_graph(
+        self,
+        task,
+        state,
+        decision: TerminationDecision,
+        *,
+        existing: WorkGraphReconciliation | None = None,
+    ) -> WorkGraphReconciliation | None:
+        """Return the graph's typed terminal reconciliation, if one applies."""
+        status = decision.status or TaskStatus.FAILED
         if status is not TaskStatus.COMPLETE:
             return None
+        if existing is not None:
+            return existing
         from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
 
-        reconciliation = await reconcile_work_graph_on_complete(task, state, status)
-        return reconciliation.status
+        return await reconcile_work_graph_on_complete(task, state, status)
+
+    @staticmethod
+    def _merge_unresolved(*groups: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(
+            item
+            for group in groups
+            if group
+            for item in group
+            if item
+        ))
 
     async def _emit_model_escalation_outcome(self, task, state, status) -> None:
         if state.model_escalation is None or state.model_escalation_outcome_emitted:

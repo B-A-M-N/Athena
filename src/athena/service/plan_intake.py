@@ -10,6 +10,7 @@ from athena.protocol.tasks import (
     TaskExecutionPlan,
     VerificationStrength,
 )
+from athena.protocol.admission_intent import ADMISSION_INTENT_VERSION
 from athena.service.continuation_resolution import merge_obligations_monotonic
 from athena.service.evidence_obligation import derive_evidence_obligation
 from athena.service.work_classification import WorkClass
@@ -37,6 +38,7 @@ def build_admission_plan(
     if predecessor_obligation is not None:
         obligation = merge_obligations_monotonic(derived, predecessor_obligation)
     return TaskExecutionPlan(
+        admission_intent_version=ADMISSION_INTENT_VERSION,
         work_class=protocol_work_class,
         speculation_depth=protocol_depth,
         isolation_floor=isolation_floor,

@@ -136,6 +136,7 @@ async def _create(stack, objective, *, budget=None):
     spec = _task(objective, session_id, budget=budget)
     await stack.manager.create(spec)
     await stack.manager.enqueue(spec.id)
+    await stack.manager.acquire_for_test_only(spec.id)
     return spec
 
 

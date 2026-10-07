@@ -40,6 +40,7 @@ class TaskAPIPorts:
         "_build_task_spec": "_build_task_spec",
         "require_task_ready": "require_task_ready",
         "check_complex_coding_readiness": "check_complex_coding_readiness",
+        "admit_task_spec": "admit_task_spec",
         "_emit": "_emit",
         "emit": "_emit",
         "normalize_spec": "normalize_spec",
@@ -122,10 +123,7 @@ class TaskAPI:
         transports share the same authority boundary.
         """
         tm = self._ports.require_task_manager()
-        spec = self._ports.normalize_spec(spec, trusted=trusted)
-        await self._ports.require_task_ready(spec)
-        if not trusted:
-            self._ports.validate_request_metadata(spec.metadata)
+        spec = await self._ports.admit_task_spec(spec, trusted=trusted)
         if not spec.session_id:
             session_id = new_id("session")
             spec = replace(spec, session_id=session_id)

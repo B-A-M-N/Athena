@@ -70,12 +70,14 @@ def check_execution_preconditions(
         return None, f"unsupported language: {language}"
     code = args.get("code", "")
     runtime_name = map_runtime(language)
+    # Request validity precedes runtime preflight: a workspace-less request is
+    # invalid regardless of which backend would otherwise be probed.
+    if workspace is None:
+        return None, "no workspace bound"
     backend = getattr(workspace, "execution_backend", None) or "local"
     readiness = runtime_readiness(backend, runtime_name)
     if not readiness.get("available", False):
         return None, readiness.get("reason") or f"runtime unavailable: {language}"
-    if workspace is None:
-        return None, "no workspace bound"
     try:
         cwd = resolve_cwd(workspace, args.get("cwd"))
     except ValueError as exc:

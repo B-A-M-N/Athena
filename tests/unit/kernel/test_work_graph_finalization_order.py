@@ -17,10 +17,13 @@ async def test_speculative_proof_precedes_work_graph_verification():
     class Coordinator:
         async def prepare_completion(self, task, decision):
             calls.append("reality-proof")
-            return SimpleNamespace(decision=decision, committed=False)
+            return SimpleNamespace(decision=decision, committed=False, reconciliation=None)
 
         async def mark_finalized(self, task_id):
             calls.append("reality-finalized")
+
+        async def discard_incomplete(self, task_id, terminal_status):
+            return None
 
     class Lifecycle:
         async def finalize(self, *args, **kwargs):
@@ -31,12 +34,12 @@ async def test_speculative_proof_precedes_work_graph_verification():
         _reality_coordinator = Coordinator()
         _lifecycle = Lifecycle()
 
-        def _emit_model_escalation_outcome(self, task, state, status):
-            calls.append("escalation-outcome")
-
-        async def _reconcile_work_graph(self, task, state, status):
-            calls.append(f"graph-verify:{status.value}")
-            return None  # None means COMPLETE was not downgraded
+        async def _reconcile_work_graph(self, task, state, decision, *, existing=None):
+            reconciliation = await RunFinalizer._reconcile_work_graph(
+                self, task, state, decision, existing=existing
+            )
+            calls.append(f"graph-verify:{decision.status.value}")
+            return reconciliation
 
     finalizer = RunFinalizer(Kernel())
     await finalizer._finalize_decision(
@@ -95,11 +98,15 @@ async def test_completion_does_not_retroactively_verify_pending_milestones(tmp_p
                 self, task, state, node_id, evidence=evidence
             )
 
-    await AgentKernel._verify_work_graph_on_complete(
+    await AgentKernel._reconcile_work_graph(
         Kernel(),
         SimpleNamespace(id="task-chain", workspace=SimpleNamespace(root=str(tmp_path))),
         SimpleNamespace(work_graph=graph),
-        TaskStatus.COMPLETE,
+        __import__("athena.protocol.termination", fromlist=["TerminationDecision"]).TerminationDecision(
+            terminal=True,
+            status=TaskStatus.COMPLETE,
+            reason="objective",
+        ),
     )
     # The activated milestone was not retroactively closed and the dependent
     # pending milestone was not activated after objective-complete.
@@ -142,10 +149,14 @@ async def test_completion_chain_stops_when_checkpoint_rejects_milestone(tmp_path
                 self, task, state, node_id, evidence=evidence
             )
 
-    await AgentKernel._verify_work_graph_on_complete(
+    await AgentKernel._reconcile_work_graph(
         Kernel(),
         SimpleNamespace(id="task-chain-failure", workspace=SimpleNamespace(root=str(tmp_path))),
         SimpleNamespace(work_graph=graph),
-        TaskStatus.COMPLETE,
+        __import__("athena.protocol.termination", fromlist=["TerminationDecision"]).TerminationDecision(
+            terminal=True,
+            status=TaskStatus.COMPLETE,
+            reason="objective",
+        ),
     )
     assert graph.nodes["first"].status == "IN_PROGRESS"

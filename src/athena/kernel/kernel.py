@@ -89,7 +89,7 @@ from athena.kernel.interpreter_dispatch import (
     bind_dispatch_kwargs,
     interpreter_call_block,
 )
-from athena.kernel.work_graph_completion import verify_work_graph_on_complete
+
 from athena.kernel.work_graph_template import (
     COMPLEX_CODING,
     WORK_CLASS_KEY,
@@ -1534,16 +1534,23 @@ class AgentKernel:
         """Apply explicitly supplied milestone evidence to the durable graph."""
         await record_work_graph_observation(self, task, state, result)
 
-    async def _verify_work_graph_on_complete(self, task, state, status) -> None:
-        """Close the graph after canonical objective proof."""
-        await verify_work_graph_on_complete(self, task, state, status)
+    async def _reconcile_work_graph(
+        self,
+        task,
+        state,
+        decision,
+        *,
+        existing=None,
+    ) -> Any:
+        """Return the graph-supported typed terminal reconciliation (F2)."""
+        from athena.kernel.run_finalizer import RunFinalizer
 
-    async def _reconcile_work_graph(self, task, state, status) -> Any:
-        """Return the graph-supported terminal status for COMPLETE tasks (F2)."""
-        from athena.kernel.work_graph_completion import reconcile_work_graph_on_complete
-
-        reconciliation = await reconcile_work_graph_on_complete(task, state, status)
-        return reconciliation.status
+        return await RunFinalizer(self)._reconcile_work_graph(
+            task,
+            state,
+            decision,
+            existing=existing,
+        )
 
     def _approval_path(self, task, state, outcome: DispatchResult):
         return ContinuationCoordinator(self)._approval_path(task, state, outcome)

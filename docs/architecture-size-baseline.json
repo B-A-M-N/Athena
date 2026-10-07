@@ -49,7 +49,7 @@
     "capabilities/environment_database.py": 924,
     "capabilities/environment_network.py": 731,
     "capabilities/environment_service.py": 569,
-    "capabilities/environment_workspace.py": 316,
+    "capabilities/environment_workspace.py": 333,
     "capabilities/execute.py": 517,
     "capabilities/external_delegate.py": 155,
     "capabilities/files.py": 15,
@@ -70,7 +70,7 @@
     "capabilities/reflection_availability.py": 219,
     "capabilities/reflection_inventory.py": 227,
     "capabilities/reflection_passport.py": 250,
-    "capabilities/registry.py": 152,
+    "capabilities/registry.py": 183,
     "capabilities/research.py": 42,
     "capabilities/research_contract.py": 227,
     "capabilities/runtime_escalation.py": 227,
@@ -174,11 +174,11 @@
     "kernel/continuations_coordinator.py": 906,
     "kernel/dispatch.py": 259,
     "kernel/inference_broker.py": 430,
-    "kernel/kernel.py": 1756,
+    "kernel/kernel.py": 1763,
     "kernel/lifecycle.py": 143,
     "kernel/messages.py": 81,
     "kernel/policy_context.py": 62,
-    "kernel/run_finalizer.py": 234,
+    "kernel/run_finalizer.py": 262,
     "kernel/termination.py": 312,
     "kernel/tokens.py": 173,
     "kernel/verifiers.py": 611,
@@ -274,7 +274,7 @@
     "protocol/resources.py": 48,
     "protocol/scheduling.py": 352,
     "protocol/task_codec.py": 504,
-    "protocol/tasks.py": 816,
+    "protocol/tasks.py": 818,
     "protocol/termination.py": 21,
     "protocol/work_classification.py": 151,
     "protocol/workflows.py": 24,
@@ -336,7 +336,7 @@
     "service/service.py": 1729,
     "service/stop_sequence.py": 44,
     "service/task_api.py": 388,
-    "service/task_intake.py": 229,
+    "service/task_intake.py": 248,
     "service/watchers.py": 114,
     "service/work_classification.py": 10,
     "service/workflow_runner.py": 96,
@@ -457,7 +457,7 @@
       "InferenceBroker": 363
     },
     "kernel/kernel.py": {
-      "AgentKernel": 1128
+      "AgentKernel": 1135
     },
     "memory/store.py": {
       "MemoryStore": 360
@@ -846,6 +846,55 @@
       "old_budget": 205,
       "path": "python-function/service/reasoning_components.py::build_reasoning_components",
       "rationale": "incremental source growth during convergence refactor; decomposition in progress"
+    },
+    {
+      "file": "capabilities/environment_workspace.py",
+      "kind": "module",
+      "new_budget": 333,
+      "old_budget": 316,
+      "rationale": "F3: Git topology recognition (worktree/file/ancestor-root) requires repository-identity helper and updated status reporting."
+    },
+    {
+      "file": "capabilities/registry.py",
+      "kind": "module",
+      "new_budget": 183,
+      "old_budget": 152,
+      "rationale": "F6: registry is the new operation-readiness boundary; removes service reach-through into executor topology."
+    },
+    {
+      "file": "kernel/kernel.py",
+      "kind": "module",
+      "new_budget": 1763,
+      "old_budget": 1756,
+      "rationale": "F2: typed work-graph reconciliation replaces discarded status-only wrapper at the kernel authority boundary."
+    },
+    {
+      "file": "kernel/run_finalizer.py",
+      "kind": "module",
+      "new_budget": 262,
+      "old_budget": 234,
+      "rationale": "F2: one terminal path now carries typed reconciliation, proof/promotion sequencing, and post-reconciliation telemetry."
+    },
+    {
+      "file": "protocol/tasks.py",
+      "kind": "module",
+      "new_budget": 818,
+      "old_budget": 816,
+      "rationale": "F1: durable admission_intent_version field on the canonical execution-plan contract."
+    },
+    {
+      "file": "service/task_intake.py",
+      "kind": "module",
+      "new_budget": 248,
+      "old_budget": 229,
+      "rationale": "F1: scoped negation targets become structural workspace deny rules at admission."
+    },
+    {
+      "file": "kernel/kernel.py",
+      "kind": "class AgentKernel",
+      "new_budget": 1135,
+      "old_budget": 1128,
+      "rationale": "F2: typed reconciliation helper retained on the single kernel authority rather than duplicating it in another module."
     }
   ]
 }

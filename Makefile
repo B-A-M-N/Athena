@@ -22,6 +22,12 @@ lint:
 typecheck:
 	$(MYPY) src/athena
 
+typecheck-strict:
+	$(MYPY) src/athena
+
+typecheck-ratchet:
+	$(PYTHON) scripts/typecheck-ratchet
+
 compile:
 	$(PYTHON) -m compileall -q src tests
 
@@ -103,7 +109,7 @@ performance:
 full-test: format-check static-critical lint typecheck compile native-fmt native-clippy
 	$(PYTEST) -q
 
-check: lint typecheck compile
+check: lint typecheck-ratchet compile
 	$(PYTEST) -q \
 		tests/unit/affordances/test_validation.py \
 		tests/unit/capabilities/test_synthesis_capability.py \

@@ -171,8 +171,12 @@ service composition lifecycle.
   metadata key with the typed field; any conflict is an error, never a preference.
 - `capability_policy_intake.py` reconciles `requested_capabilities` with an
   explicit `capability_policy`; disagreement is refused rather than resolved.
-- `plan_reconciliation.py` merges a persisted plan with current floors without
-  ever downgrading. `work_intent` absence is not a weak intent to be upgraded.
+- `plan_reconciliation.py` merges a persisted plan with current floors and by
+  default never downgrades. The one bounded corrective downgrade applies only
+  when the persisted plan was recorded under an older admission semantic
+  version, the newer parser proves the earlier classification false, and
+  durable history proves no effect-bearing operation has begun.
+  `work_intent` absence is not a weak intent to be upgraded.
 - `mechanism_composition.py` binds the composition root's subordinate owners.
   Every collaborator is reached through a **late-bound accessor**, not a captured
   value: most owners are constructed before the store they need, because startup
