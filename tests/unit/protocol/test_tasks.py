@@ -3,6 +3,7 @@ import pytest
 from datetime import timedelta
 
 
+from athena.protocol.task_policy import intersect_resource_budgets
 from athena.protocol.tasks import (
     CapabilityPolicy,
     FINAL_STATUSES,
@@ -13,7 +14,6 @@ from athena.protocol.tasks import (
     TaskStatus,
     capability_policy_covers,
     effective_capability_policy,
-    intersect_resource_budgets,
 )
 
 

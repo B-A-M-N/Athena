@@ -10,7 +10,9 @@ Two behaviours are about surviving imperfect storage rather than reading it:
   accepted everywhere, because a row written by an older build, an in-memory
   test double, and a fresh write all legitimately differ. Decoding is
   best-effort: malformed JSON yields an empty tuple rather than raising, so one
-  corrupt column cannot make an entire task row unreadable.
+  corrupt column cannot make an entire task row unreadable. However, F7
+  requires callers to distinguish genuinely empty proof from unreadable
+  proof: each decode helper returns an integrity state alongside the data.
 * **A missing terminal status is inferred, never invented.** ``result_status``
   is the authority; the task's current status is consulted only when it is
   already terminal. A row mid-flight therefore decodes to no result rather than
@@ -23,11 +25,15 @@ the provider did not report one, and the caller has to be able to tell.
 
 from __future__ import annotations
 
+import enum
+import json as _json
 from decimal import Decimal
 from typing import Any
 
+from athena.protocol.artifacts import ArtifactRef
 from athena.protocol.tasks import (
     ContextRef,
+    MutationRef,
     TERMINAL_STATUSES,
     TaskResult,
     TaskStatus,
@@ -38,13 +44,56 @@ __all__ = [
     "autonomy_value",
     "budget_usage_payload",
     "decode_artifact_refs",
+    "decode_artifact_refs_with_integrity",
     "decode_context_refs",
+    "decode_context_refs_with_integrity",
     "decode_mutation_refs",
+    "decode_mutation_refs_with_integrity",
     "decode_result",
+    "ProofIntegrity",
 ]
 
 
+class ProofIntegrity(enum.Enum):
+    VALID = "VALID"
+    MISSING = "MISSING"
+    CORRUPT = "CORRUPT"
+
+
+def _decode_with_integrity(raw: Any, item_decoder) -> tuple[tuple, ProofIntegrity]:
+    """Decode a raw proof column, distinguishing empty from unreadable."""
+    if raw is None or raw == "":
+        return (), ProofIntegrity.MISSING
+    try:
+        items = raw if isinstance(raw, list) else _json.loads(raw)
+    except ValueError:
+        return (), ProofIntegrity.CORRUPT
+    if not isinstance(items, list):
+        return (), ProofIntegrity.CORRUPT
+    return tuple(item_decoder(i) for i in items), ProofIntegrity.VALID
+
+
 def decode_context_refs(raw: Any) -> tuple[ContextRef, ...]:
+    refs, _ = decode_context_refs_with_integrity(raw)
+    return refs
+
+
+def decode_context_refs_with_integrity(raw: Any) -> tuple[tuple[ContextRef, ...], ProofIntegrity]:
+    """Decode context refs, returning the proof-integrity state."""
+
+    def _item(i: dict) -> ContextRef:
+        return ContextRef(
+            kind=i.get("kind", "session"),
+            ref=i.get("ref", ""),
+            source_id=i.get("source_id"),
+            summary=i.get("summary"),
+            mime_type=i.get("mime_type"),
+        )
+
+    return _decode_with_integrity(raw, _item)
+
+
+def _decode_context_refs_legacy(raw: Any) -> tuple[ContextRef, ...]:
     import json as _json
 
     if not raw:
@@ -66,6 +115,33 @@ def decode_context_refs(raw: Any) -> tuple[ContextRef, ...]:
 
 
 def decode_artifact_refs(raw: Any) -> tuple:
+    refs, _ = decode_artifact_refs_with_integrity(raw)
+    return refs
+
+
+def decode_artifact_refs_with_integrity(raw: Any) -> tuple[tuple, ProofIntegrity]:
+    """Decode artifact refs, returning the proof-integrity state."""
+
+    def _item(i):
+        if isinstance(i, ArtifactRef):
+            return i
+        if isinstance(i, dict):
+            return ArtifactRef(
+                id=i.get("id", ""),
+                uri=i.get("uri", ""),
+                hash=i.get("hash"),
+                mime_type=i.get("mime_type"),
+                size=i.get("size"),
+                producer=i.get("producer"),
+                task_id=i.get("task_id"),
+                metadata=i.get("metadata") or {},
+            )
+        return i  # pass-through for unknown shapes
+
+    return _decode_with_integrity(raw, _item)
+
+
+def _decode_artifact_refs_legacy(raw: Any) -> tuple:
     from athena.protocol.artifacts import ArtifactRef
     import json as _json
 
@@ -96,6 +172,25 @@ def decode_artifact_refs(raw: Any) -> tuple:
 
 
 def decode_mutation_refs(raw: Any) -> tuple:
+    refs, _ = decode_mutation_refs_with_integrity(raw)
+    return refs
+
+
+def decode_mutation_refs_with_integrity(raw: Any) -> tuple[tuple, ProofIntegrity]:
+    """Decode mutation refs, returning the proof-integrity state."""
+
+    def _item(i: dict) -> MutationRef:
+        return MutationRef(
+            id=i.get("id", ""),
+            resource=i.get("resource", ""),
+            operation=i.get("operation", ""),
+            reversible=bool(i.get("reversible", False)),
+        )
+
+    return _decode_with_integrity(raw, _item)
+
+
+def _decode_mutation_refs_legacy(raw: Any) -> tuple:
     from athena.protocol.tasks import MutationRef
     import json as _json
 
@@ -130,13 +225,19 @@ def decode_result(row: dict[str, Any]) -> TaskResult | None:
         if isinstance(row.get("usage"), dict)
         else (_json.loads(row["usage"]) if row.get("usage") else {})
     )
+    evidence, evidence_integrity = decode_context_refs_with_integrity(row.get("evidence"))
+    artifacts, artifact_integrity = decode_artifact_refs_with_integrity(row.get("artifacts"))
+    mutations, mutation_integrity = decode_mutation_refs_with_integrity(row.get("mutations"))
     return TaskResult(
         task_id=row["id"],
         status=TaskStatus(status),
         summary=row.get("summary") or "",
-        evidence=decode_context_refs(row.get("evidence")),
-        artifacts=decode_artifact_refs(row.get("artifacts")),
-        mutations=decode_mutation_refs(row.get("mutations")),
+        evidence=evidence,
+        artifacts=artifacts,
+        mutations=mutations,
+        evidence_integrity=evidence_integrity.value,
+        artifact_integrity=artifact_integrity.value,
+        mutation_integrity=mutation_integrity.value,
         unresolved=tuple(row["unresolved"])
         if isinstance(row.get("unresolved"), (list, tuple))
         else (tuple(_json.loads(row["unresolved"])) if row.get("unresolved") else ()),

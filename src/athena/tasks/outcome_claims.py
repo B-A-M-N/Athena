@@ -52,8 +52,20 @@ async def record_task_outcome_claim(
     Only COMPLETE outcomes produce a current claim. The claim cites the same
     resources the task mutated/produced, so the standard typed invalidation
     path flips it to STALE when those dependencies change.
+
+    F3: task completion alone does not prove current outcome validity.
+    Without an independent observation of the requested real-world condition,
+    the claim is PENDING_OBSERVATION rather than VERIFIED.
+
+    F8: a REQUIRED_OUTCOME delivery that has not proven receipt also prevents
+    a VERIFIED claim; delivery success must be observed first.
     """
     if result.status is not TaskStatus.COMPLETE:
+        return
+    delivery_mode = getattr(getattr(task, "delivery", None), "mode", None)
+    if delivery_mode is not None and str(getattr(delivery_mode, "value", delivery_mode)) == "REQUIRED_OUTCOME":
+        # Required delivery is part of the intended outcome; the delivery
+        # observer owns the VERIFIED promotion after receipt proof arrives.
         return
     if world_state_store is None:
         _logger.warning("task %s has no durable outcome-claim authority; skipping", result.task_id)
@@ -67,7 +79,7 @@ async def record_task_outcome_claim(
                 "id": new_id("claim"),
                 "task_id": result.task_id,
                 "text": f"{OUTCOME_CLAIM_PREFIX}{result.task_id}",
-                "status": "VERIFIED",
+                "status": "PENDING_OBSERVATION",
                 "evidence": {
                     "kind": "task_outcome",
                     "task_id": result.task_id,

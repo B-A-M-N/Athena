@@ -29,16 +29,8 @@ from athena.scheduler.authority import (
     _model_policy_record,
 )
 from athena.protocol.messages import utcnow
-from athena.protocol.tasks import (
-    CapabilityPolicy,
-    DeliverySpec,
-    capability_policy_covers,
-    intersect_capability_policies,
-    intersect_model_policies,
-    intersect_resource_budgets,
-    model_policy_covers,
-    resource_budget_covers,
-)
+from athena.protocol.task_policy import intersect_model_policies, intersect_resource_budgets, model_policy_covers, resource_budget_covers  # noqa: E501
+from athena.protocol.tasks import CapabilityPolicy, DeliverySpec, capability_policy_covers, intersect_capability_policies  # noqa: E501
 from athena.state.schedules import ScheduleStore
 
 _UNSET = object()

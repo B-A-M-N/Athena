@@ -18,6 +18,7 @@ from athena.protocol.errors import (
 from athena.protocol.failure import FailureInfo
 from athena.protocol.messages import utcnow
 from athena.protocol.task_codec import decode_task_spec
+from athena.protocol.admission_identity import TaskIdentityConflict, admission_fingerprint
 from athena.protocol.tasks import (
     Durability,
     TaskSpec,
@@ -79,6 +80,17 @@ class TaskNotRunnable(TaskError):
         super().__init__(message or f"task {task_id} not runnable (status={status.value})")
         self.task_id = task_id
         self.status = status
+
+
+def _check_admission_identity(spec: TaskSpec, current: TaskSpec) -> None:
+    """Raise ``TaskIdentityConflict`` when the immutable admitted contract differs.
+
+    The canonical fingerprint covers every authority-bearing field. Legacy rows
+    that predate the fingerprint column still compare by the full decoded spec
+    rather than the old three-field subset.
+    """
+    if admission_fingerprint(current) != admission_fingerprint(spec):
+        raise TaskIdentityConflict(spec.id)
 
 
 class TaskManager(TaskFinalizationMixin):
@@ -200,12 +212,7 @@ class TaskManager(TaskFinalizationMixin):
         existing = await self._store.get(spec.id)
         if existing is not None:
             current = _deserialize(existing)
-            if (
-                current.objective != spec.objective
-                or current.session_id != spec.session_id
-                or current.parent_task_id != spec.parent_task_id
-            ):
-                raise ValueError(f"task id {spec.id!r} already identifies different work")
+            _check_admission_identity(spec, current)
             return current
         await self._ensure_session(spec)
         # AUTHORITY (Durability.AUTHORITY): the durable task row is the single
@@ -221,6 +228,7 @@ class TaskManager(TaskFinalizationMixin):
                 spec.session_id,
                 spec.parent_task_id,
                 spec.objective,
+                admission_fingerprint=admission_fingerprint(spec),
                 autonomy=autonomy_value(spec),
                 acceptance_criteria=spec.acceptance_criteria,
                 context_refs=spec.context_refs,
@@ -240,12 +248,7 @@ class TaskManager(TaskFinalizationMixin):
             if existing is None:
                 raise
             current = _deserialize(existing)
-            if (
-                current.objective != spec.objective
-                or current.session_id != spec.session_id
-                or current.parent_task_id != spec.parent_task_id
-            ):
-                raise ValueError(f"task id {spec.id!r} already identifies different work")
+            _check_admission_identity(spec, current)
             return current
 
         # ---- BOOKKEEPING (Durability.BOOKKEEPING), after the commit ------ #

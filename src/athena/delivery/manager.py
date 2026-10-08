@@ -34,23 +34,13 @@ from athena.delivery.adapters import (
 )
 from athena.protocol.tasks import DeliverySpec, TaskResult, TaskSpec
 
+from athena.delivery.receipt_helpers import _destination_identifier
+
 _logger = logging.getLogger("athena.delivery")
 
 _DEFAULT_MAX_ATTEMPTS = 3
 _DEFAULT_BASE_BACKOFF_S = 0.5
 _MAX_BACKOFF_S = 8.0
-
-
-def _destination_identifier(destination: object) -> str | None:
-    """Hash a delivery destination before it enters an operator receipt."""
-    value = str(destination or "")
-    if not value:
-        return None
-    if value.startswith("destination:"):
-        return value
-    import hashlib
-
-    return f"destination:{hashlib.sha256(value.encode()).hexdigest()[:24]}"
 
 
 class DeliveryManager:
@@ -182,10 +172,14 @@ class DeliveryManager:
             return
         receipt = dict(outcome.receipt or {})
         attempted_at = attempted_at or datetime.now(timezone.utc).isoformat()
+        delivery_mode = getattr(task.delivery, "mode", None)
         receipt.update(
             {
                 "delivery_channel": str(getattr(task.delivery, "channel", None) or "event_log"),
                 "destination": _destination_identifier(getattr(task.delivery, "destination", None)),
+                "delivery_mode": (
+                    getattr(delivery_mode, "value", None) or "BEST_EFFORT"
+                ),
                 "delivery_status": outcome.status,
                 "ok": outcome.ok,
                 "attempts": attempts,

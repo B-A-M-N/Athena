@@ -8,16 +8,18 @@ from hypothesis import given, strategies as st
 
 from athena.scheduler.control import _intersect_workspace_records, _workspace_covers
 from athena.policy.path_scope import intersect_path_rules, path_rules_cover
+from athena.protocol.task_policy import (
+    intersect_model_policies,
+    intersect_resource_budgets,
+    model_policy_covers,
+    resource_budget_covers,
+)
 from athena.protocol.tasks import (
     CapabilityPolicy,
     ModelPolicy,
     ResourceBudgetCeiling,
     capability_policy_covers,
     intersect_capability_policies,
-    intersect_model_policies,
-    intersect_resource_budgets,
-    model_policy_covers,
-    resource_budget_covers,
 )
 
 

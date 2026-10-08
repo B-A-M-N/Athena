@@ -17,6 +17,7 @@ from athena.protocol.criteria_codec import decode_criteria, encode_criteria
 from athena.protocol.tasks import (
     CapabilityPolicy,
     ContextRef,
+    DeliveryMode,
     DeliverySpec,
     TaskExecutionPlan,
     ModelPolicy,
@@ -322,7 +323,11 @@ def encode_delivery(delivery: DeliverySpec | None) -> str | None:
     if delivery is None:
         return None
     return json.dumps(
-        {"channel": delivery.channel, "destination": delivery.destination},
+        {
+            "channel": delivery.channel,
+            "destination": delivery.destination,
+            "mode": delivery.mode.value,
+        },
         sort_keys=True,
     )
 
@@ -331,7 +336,16 @@ def decode_delivery(raw: Any) -> DeliverySpec | None:
     data = _mapping(raw, "delivery")
     if data is None:
         return None
-    return DeliverySpec(channel=data.get("channel"), destination=data.get("destination"))
+    mode_raw = data.get("mode")
+    try:
+        mode = DeliveryMode(str(mode_raw)) if mode_raw else DeliveryMode.BEST_EFFORT
+    except ValueError:
+        mode = DeliveryMode.BEST_EFFORT
+    return DeliverySpec(
+        channel=data.get("channel"),
+        destination=data.get("destination"),
+        mode=mode,
+    )
 
 
 def encode_task_spec(task: TaskSpec) -> dict[str, Any]:

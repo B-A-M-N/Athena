@@ -45,6 +45,7 @@ class TaskStore(TaskClaimMixin):
         delivery: Any = None,
         execution_plan: Any = None,
         work_intent: Any = None,
+        admission_fingerprint: str | None = None,
         metadata: dict | None = None,
         status: TaskStatus = TaskStatus.CREATED,
     ) -> None:
@@ -54,8 +55,8 @@ class TaskStore(TaskClaimMixin):
             "id, session_id, parent_task_id, status, autonomy, objective, "
             "acceptance_criteria, context_refs, workspace, capability_policy, "
             "model_policy, resource_budget, deadline, delivery, execution_plan, "
-            "work_intent, created_at, updated_at, metadata"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "work_intent, admission_fingerprint, created_at, updated_at, metadata"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 task_id,
                 session_id,
@@ -73,6 +74,7 @@ class TaskStore(TaskClaimMixin):
                 encode_delivery(delivery),
                 encode_execution_plan(execution_plan),
                 encode_work_intent(work_intent),
+                admission_fingerprint,
                 now,
                 now,
                 json.dumps(dict(metadata or {})),
@@ -416,5 +418,6 @@ class TaskStore(TaskClaimMixin):
                     "updated_at = ? WHERE task_id = ?",
                     (now, task_id),
                 )
+
 
 __all__ = ["TaskStore"]

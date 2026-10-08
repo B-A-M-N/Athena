@@ -4,9 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from athena.protocol.errors import AthenaError
 from athena.protocol.evidence import CompletionProofMode, EvidenceObligation, WorkIntent
 
-__all__ = ["merge_obligations_monotonic", "resolve_continuation_intent"]
+__all__ = [
+    "ContinuationUnavailable",
+    "merge_obligations_monotonic",
+    "resolve_continuation_contract",
+    "resolve_continuation_intent",
+]
 
 
 def _action_intents() -> frozenset[WorkIntent]:
@@ -67,24 +73,74 @@ def merge_obligations_monotonic(
     """Merge the predecessor's proof contract without weakening either side."""
 
     def _mode_order(mode: CompletionProofMode) -> int:
-        return {CompletionProofMode.STATE_OR_EVIDENCE: 0,
-                CompletionProofMode.EVIDENCE_REQUIRED: 1}.get(mode, 1)
+        return {
+            CompletionProofMode.STATE_OR_EVIDENCE: 0,
+            CompletionProofMode.EVIDENCE_REQUIRED: 1,
+        }.get(mode, 1)
 
     return EvidenceObligation(
         allowed_kinds=derived.allowed_kinds | predecessor.allowed_kinds,
         required_resource_ids=tuple(
             dict.fromkeys((*derived.required_resource_ids, *predecessor.required_resource_ids))
         ),
-        causal_proof_required=(
-            derived.causal_proof_required or predecessor.causal_proof_required
-        ),
+        causal_proof_required=(derived.causal_proof_required or predecessor.causal_proof_required),
         external_receipt_required=(
             derived.external_receipt_required or predecessor.external_receipt_required
         ),
         unsatisfiable=(derived.unsatisfiable or predecessor.unsatisfiable),
         completion_proof_mode=(
             derived.completion_proof_mode
-            if _mode_order(derived.completion_proof_mode) >= _mode_order(predecessor.completion_proof_mode)
+            if _mode_order(derived.completion_proof_mode)
+            >= _mode_order(predecessor.completion_proof_mode)
             else predecessor.completion_proof_mode
         ),
     )
+
+
+class ContinuationUnavailable(AthenaError):
+    """Retrieval/predecessor uncertainty prevents safe continuation admission."""
+
+    code = "continuation_unavailable"
+
+
+def _is_action_intent(intent: WorkIntent) -> bool:
+    return intent in {WorkIntent.EXECUTION, WorkIntent.MUTATION, WorkIntent.EXTERNAL_ACTION}
+
+
+async def resolve_continuation_contract(
+    task_manager: Any,
+    session_id: str,
+    prompt: str,
+) -> tuple[WorkIntent | None, EvidenceObligation | None]:
+    """Resolve continuation intent and obligation, failing closed on uncertainty.
+
+    F2: retrieval failure or a missing action-shaped predecessor must not
+    silently weaken the governing work intent to OBSERVATION.
+    """
+
+    try:
+        prior = await task_manager.list_by_session(session_id) if task_manager is not None else []
+    except AttributeError:
+        # Task-manager port not wired (interface-only admission path).
+        prior = []
+    except Exception as exc:
+        raise ContinuationUnavailable(
+            "session-history retrieval failed; continuation admission cannot "
+            "safely derive intent or evidence floor"
+        ) from exc
+
+    intent = resolve_continuation_intent(prompt, prior or [])
+    if intent is None:
+        return None, None
+    predecessor = next(
+        (t for t in reversed(prior or []) if getattr(t, "work_intent", None) == intent),
+        None,
+    )
+    if predecessor is not None:
+        return intent, predecessor_obligation(predecessor)
+    if _is_action_intent(intent):
+        raise ContinuationUnavailable(
+            f"continuation references action intent {intent.value} "
+            "but no durable predecessor task was found in session"
+        )
+    return intent, None

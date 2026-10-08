@@ -75,6 +75,7 @@ def encode_criteria(criteria: tuple[Criterion, ...] | None) -> str:
                         "predicate": verification.predicate,
                         "capability": verification.capability,
                         "evidence_authority": verification.evidence_authority.value,
+                        "required_independence": verification.required_independence,
                     }
                     if verification is not None
                     else None
@@ -127,6 +128,9 @@ def decode_criteria(raw: Any, *, trusted_authority: bool = False) -> tuple[Crite
                 path=verification_data.get("path"),
                 predicate=verification_data.get("predicate"),
                 capability=verification_data.get("capability"),
+                required_independence=str(
+                    verification_data.get("required_independence") or "NONE"
+                ),
                 evidence_authority=_authority(
                     verification_data.get("evidence_authority"),
                     trusted=trusted_authority,

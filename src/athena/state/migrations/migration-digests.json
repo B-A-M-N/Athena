@@ -62,5 +62,6 @@
   "062_claim_dependency_backfill.sql": "2e95d0803025bfc43bc42196734d3e7746b5d6082b99db642ba3dec16db0dc89",
   "063_schedule_event_subscriptions.sql": "ffab26d1f4ad1156b720f3461688b6f93d00de0549ccd19068c10d7abe658569",
   "064_task_authority.sql": "ef55de1a83be3ff6dc60c6754b7c704a05cbf6d37836d8e4f9cf61051d4b8a0f",
-  "065_task_claim_generation.sql": "1971bed16fbc10682e4b2b86612fcba4968d02b0007c30c956709e4be44c56a2"
+  "065_task_claim_generation.sql": "1971bed16fbc10682e4b2b86612fcba4968d02b0007c30c956709e4be44c56a2",
+  "066_task_admission_identity.sql": "7f01739f17c791e124c70d3ac9a2bccd25b87287c1d2751323d6e14a71b21d04"
 }

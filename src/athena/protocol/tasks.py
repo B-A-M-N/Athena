@@ -188,6 +188,10 @@ class VerificationSpec:
     # Typed provenance (audit item 5). Determines proof independence.
     # Only trusted service code may set TRUSTED_ACCEPTANCE.
     evidence_authority: EvidenceAuthority = EvidenceAuthority.PROJECT_DERIVED
+    # F4: required verifier independence from the producing mechanism.
+    # NONE accepts producer-channel evidence; INDEPENDENT_ORACLE requires that
+    # the verification environment identity differ from the producer's.
+    required_independence: str = "NONE"
 
 
 @dataclass(frozen=True)
@@ -366,6 +370,17 @@ class TaskExecutionPlan:
         return record
 
 
+
+
+def _min_opt(a, b):
+    """Return the lower of two optional comparable values."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return min(a, b)
+
+
 @dataclass(frozen=True)
 class ResourceBudget:
     # A bounded default keeps ordinary tasks in the tens; callers with a
@@ -443,12 +458,38 @@ class ResourceBudgetCeiling:
         )
 
 
-def _min_opt(a, b):
-    if a is None:
-        return b
-    if b is None:
-        return a
-    return min(a, b)
+def effective_work_intent(task: "TaskSpec") -> WorkIntent | None:
+    """Return the typed completion intent without a second semantic authority.
+
+    Top-level ``TaskSpec.work_intent`` is the semantic authority.  The copy in
+    the execution plan is the immutable admission snapshot; use it only when
+    the top-level field has not yet been synchronized (legacy/partial decode).
+    """
+    intent = getattr(task, "work_intent", None)
+    if isinstance(intent, WorkIntent):
+        return intent
+    plan = getattr(task, "execution_plan", None)
+    snapshot = getattr(plan, "work_intent", None) if plan is not None else None
+    return snapshot if isinstance(snapshot, WorkIntent) else None
+
+
+class DeliveryMode(str, enum.Enum):
+    """Explicit delivery semantics (audit F8).
+
+    BEST_EFFORT delivery is ancillary: COMPLETE does not imply delivered.
+    REQUIRED_OUTCOME creates a delivery outcome obligation; COMPLETE must not
+    surface as successfully delivered unless the adapter proved receipt.
+    """
+
+    BEST_EFFORT = "BEST_EFFORT"
+    REQUIRED_OUTCOME = "REQUIRED_OUTCOME"
+
+
+@dataclass(frozen=True)
+class DeliverySpec:
+    channel: str | None = None
+    destination: str | None = None
+    mode: DeliveryMode = DeliveryMode.BEST_EFFORT
 
 
 @dataclass(frozen=True)
@@ -485,203 +526,6 @@ class ModelPolicy:
             raise ValueError("max_model_attempts must be between 1 and 8")
         object.__setattr__(self, "max_model_attempts", attempts)
 
-
-# Private compatibility name for older internal callers.
-_effective_capability_policy = effective_capability_policy
-
-
-def intersect_resource_budgets(
-    left: ResourceBudget | ResourceBudgetCeiling | Mapping[str, Any] | None,
-    right: ResourceBudget | ResourceBudgetCeiling | Mapping[str, Any] | None,
-) -> ResourceBudgetCeiling:
-    """Intersect two budgets; omitted limits remain unbounded, not zero."""
-    return _budget_ceiling_from_value(left).merged_with(_budget_ceiling_from_value(right))
-
-
-def _budget_ceiling_from_value(
-    value: ResourceBudget | ResourceBudgetCeiling | Mapping[str, Any] | None,
-) -> ResourceBudgetCeiling:
-    if isinstance(value, ResourceBudgetCeiling):
-        return value
-    if isinstance(value, ResourceBudget):
-        return ResourceBudgetCeiling(
-            max_agent_iterations=value.max_agent_iterations,
-            max_input_tokens=value.max_input_tokens,
-            max_output_tokens=value.max_output_tokens,
-            max_cost_usd=value.max_cost_usd,
-            max_wall_time=value.max_wall_time,
-            max_children=value.max_children,
-            max_child_depth=value.max_child_depth,
-            max_parallel_model_calls=value.max_parallel_model_calls,
-            max_parallel_executions=value.max_parallel_executions,
-            max_artifact_bytes=value.max_artifact_bytes,
-        )
-    if not isinstance(value, Mapping):
-        return ResourceBudgetCeiling()
-    values: dict[str, Any] = {}
-    for name in (
-        "max_agent_iterations",
-        "max_input_tokens",
-        "max_output_tokens",
-        "max_cost_usd",
-        "max_wall_time",
-        "max_children",
-        "max_child_depth",
-        "max_parallel_model_calls",
-        "max_parallel_executions",
-        "max_artifact_bytes",
-    ):
-        if name not in value or value[name] is None:
-            continue
-        raw = value[name]
-        if name == "max_cost_usd":
-            raw = Decimal(str(raw))
-        elif name == "max_wall_time":
-            raw = timedelta(seconds=float(raw))
-        values[name] = raw
-    return ResourceBudgetCeiling(**values)
-
-
-def _budget_from_value(
-    value: ResourceBudget | ResourceBudgetCeiling | Mapping[str, Any] | None,
-) -> ResourceBudgetCeiling:
-    """Backward-compatible private alias for callers in older integrations."""
-    return _budget_ceiling_from_value(value)
-
-
-def resource_budget_covers(
-    upper: ResourceBudget | ResourceBudgetCeiling | Mapping[str, Any] | None,
-    lower: ResourceBudget | ResourceBudgetCeiling | Mapping[str, Any] | None,
-) -> bool:
-    """Return whether every lower budget limit is within the upper limit."""
-    if upper is None:
-        return True
-    a = _budget_from_value(upper)
-    b = _budget_from_value(lower)
-    for name in (
-        "max_agent_iterations",
-        "max_input_tokens",
-        "max_output_tokens",
-        "max_cost_usd",
-        "max_wall_time",
-        "max_children",
-        "max_child_depth",
-        "max_parallel_model_calls",
-        "max_parallel_executions",
-        "max_artifact_bytes",
-    ):
-        high = getattr(a, name)
-        low = getattr(b, name)
-        if high is not None and (low is None or low > high):
-            return False
-    return True
-
-
-def _model_policy_value(value: ModelPolicy | Mapping[str, Any] | None) -> ModelPolicy:
-    if isinstance(value, ModelPolicy):
-        return value
-    if not isinstance(value, Mapping):
-        return ModelPolicy()
-    cost = value.get("max_cost_usd")
-    return ModelPolicy(
-        role=str(value.get("role", "primary")),
-        allowed=tuple(str(item) for item in value.get("allowed") or ()),
-        require_tools=bool(value.get("require_tools", False)),
-        privacy=str(value.get("privacy", "local-preferred")),
-        max_cost_usd=Decimal(str(cost)) if cost not in (None, "") else None,
-        routing_preference=str(value.get("routing_preference", "balanced")),
-        min_quality_tier=(
-            str(value["min_quality_tier"]) if value.get("min_quality_tier") is not None else None
-        ),
-        require_declared_quality=bool(value.get("require_declared_quality", False)),
-        max_model_attempts=int(value.get("max_model_attempts", 2)),
-    )
-
-
-def _privacy_rank(value: str) -> int:
-    return {"offline": 0, "local": 0, "local-preferred": 1, "local-pref": 1, "remote": 2}.get(
-        str(value or "local-preferred"), 0
-    )
-
-
-def _quality_rank(value: str | None) -> int:
-    return {"basic": 0, "standard": 1, "advanced": 2, "frontier": 3}.get(str(value), -1)
-
-
-def intersect_model_policies(
-    left: ModelPolicy | Mapping[str, Any] | None,
-    right: ModelPolicy | Mapping[str, Any] | None,
-) -> ModelPolicy:
-    a = _model_policy_value(left)
-    b = _model_policy_value(right)
-    allowed = tuple(intersect_unrestricted_sets(set(a.allowed), set(b.allowed)))
-    if a.allowed and b.allowed and not allowed:
-        allowed = (_NO_MODEL_INTERSECTION,)
-    floors = [item for item in (a.min_quality_tier, b.min_quality_tier) if item]
-    floor = max(floors, key=_quality_rank) if floors else None
-    return ModelPolicy(
-        role=a.role if a.role == b.role else b.role if a.role == "primary" else a.role,
-        allowed=tuple(sorted(allowed)),
-        require_tools=a.require_tools or b.require_tools,
-        privacy=(a.privacy if _privacy_rank(a.privacy) <= _privacy_rank(b.privacy) else b.privacy),
-        max_cost_usd=_min_opt(a.max_cost_usd, b.max_cost_usd),
-        routing_preference=(
-            b.routing_preference if b.routing_preference != "balanced" else a.routing_preference
-        ),
-        min_quality_tier=floor,
-        require_declared_quality=a.require_declared_quality or b.require_declared_quality,
-        max_model_attempts=min(a.max_model_attempts, b.max_model_attempts),
-    )
-
-
-def model_policy_covers(
-    upper: ModelPolicy | Mapping[str, Any] | None,
-    lower: ModelPolicy | Mapping[str, Any] | None,
-) -> bool:
-    a = _model_policy_value(upper)
-    b = _model_policy_value(lower)
-    if (
-        b.allowed not in {(_NO_MODEL_INTERSECTION,), ("__no_model_intersection__",)}
-        and a.allowed
-        and (not b.allowed or not set(b.allowed).issubset(a.allowed))
-    ):
-        return False
-    if a.max_cost_usd is not None and (b.max_cost_usd is None or b.max_cost_usd > a.max_cost_usd):
-        return False
-    if _privacy_rank(b.privacy) > _privacy_rank(a.privacy):
-        return False
-    if a.min_quality_tier and _quality_rank(b.min_quality_tier) < _quality_rank(a.min_quality_tier):
-        return False
-    if a.require_tools and not b.require_tools:
-        return False
-    if a.require_declared_quality and not b.require_declared_quality:
-        return False
-    if b.max_model_attempts > a.max_model_attempts:
-        return False
-    if a.role != "primary" and b.role != a.role:
-        return False
-    return True
-
-
-def effective_work_intent(task: "TaskSpec") -> WorkIntent | None:
-    """Return the typed completion intent without a second semantic authority.
-
-    Top-level ``TaskSpec.work_intent`` is the semantic authority.  The copy in
-    the execution plan is the immutable admission snapshot; use it only when
-    the top-level field has not yet been synchronized (legacy/partial decode).
-    """
-    intent = getattr(task, "work_intent", None)
-    if isinstance(intent, WorkIntent):
-        return intent
-    plan = getattr(task, "execution_plan", None)
-    snapshot = getattr(plan, "work_intent", None) if plan is not None else None
-    return snapshot if isinstance(snapshot, WorkIntent) else None
-
-
-@dataclass(frozen=True)
-class DeliverySpec:
-    channel: str | None = None
-    destination: str | None = None
 
 
 @dataclass(frozen=True)
@@ -743,6 +587,11 @@ class TaskResult:
     unresolved: tuple[str, ...] = ()
     usage: UsageSummary = UsageSummary()
     created_at: datetime = field(default_factory=utcnow)
+    # F7: proof-integrity envelope distinguishes genuinely empty proof from
+    # durable proof that was present but is now unreadable.
+    evidence_integrity: str = "VALID"
+    artifact_integrity: str = "VALID"
+    mutation_integrity: str = "VALID"
 
 
 @dataclass(frozen=True)
@@ -800,10 +649,7 @@ __all__ = [
     "capability_id_permitted",
     "intersect_capability_policies",
     "capability_policy_covers",
-    "intersect_resource_budgets",
-    "resource_budget_covers",
-    "intersect_model_policies",
-    "model_policy_covers",
+    "DeliveryMode",
     "DeliverySpec",
     "WorkClass",
     "SpeculationDepth",
@@ -816,3 +662,8 @@ __all__ = [
     "TaskResult",
     "AgentRequest",
 ]
+
+
+
+
+

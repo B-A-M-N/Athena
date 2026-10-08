@@ -70,12 +70,12 @@ async def test_provider_admission_failure_releases_scheduled_claim():
     store = _Store()
     tasks = _Tasks()
 
-    async def reject(spec):
+    async def reject(spec, *, wait=False, trusted=False, enqueue=False):
         raise ModelProviderUnconfigured(
             "provider disappeared", provider_state="request_unavailable"
         )
 
-    scheduler = Scheduler(store, tasks, admission=reject)
+    scheduler = Scheduler(store, tasks, intake=reject)
     with pytest.raises(ModelProviderUnconfigured):
         await scheduler.tick(datetime(2026, 1, 1, tzinfo=timezone.utc))
     assert tasks.created == 0
@@ -88,16 +88,14 @@ async def test_scheduled_admission_runs_before_task_creation():
     tasks = _Tasks()
     order = []
 
-    async def admit(spec):
+    async def admit(spec, *, wait=False, trusted=False, enqueue=False):
         order.append("admission")
+        return spec
 
-    original_create = tasks.create
-
-    async def create(spec):
-        order.append("create")
-        return await original_create(spec)
-
-    tasks.create = create
-    scheduler = Scheduler(store, tasks, admission=admit)
+    scheduler = Scheduler(store, tasks, intake=admit)
     assert await scheduler.tick(datetime(2026, 1, 1, tzinfo=timezone.utc)) == 1
-    assert order == ["admission", "create"]
+    # Canonical intake runs admission; the scheduler then enqueues the task.
+    assert order == ["admission"]
+    # Canonical intake replaced direct creation; scheduler enqueues the task.
+    assert tasks.created == 0
+    assert tasks.enqueued

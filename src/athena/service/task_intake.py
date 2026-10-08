@@ -27,8 +27,7 @@ from athena.service.work_classification import SpeculationDepth, WorkClass
 from athena.protocol.task_codec import decode_criteria
 from athena.protocol.evidence import WorkIntent
 from athena.service.continuation_resolution import (
-    predecessor_obligation,
-    resolve_continuation_intent,
+    resolve_continuation_contract,
 )
 from athena.service.plan_intake import build_admission_plan
 from athena.service.records import default_model_policy
@@ -39,29 +38,17 @@ from athena.service.task_intake_ports import TaskIntakePorts
 # ModelRouter LOCAL-only privacy gate (network-DENY narrowing).
 OFFLINE_MODEL_PRIVACY = frozenset({"offline", "local"})
 
-
 __all__ = ["TaskIntake", "TaskIntakePorts"]
-
-
-
-
 
 
 def _work_intent_for(objective: str, *, prior_intent: WorkIntent | None = None) -> WorkIntent:
     """Map a turn's advisory intent onto the typed completion intent.
 
-    The lexical classifier returns richer labels than the protocol enum has
-    members for -- notably ``continuation``, which is a *referential* turn
-    ("continue", "go ahead", "then commit it").  Such a turn cannot be typed
-    as a response: it carries no answer of its own and its completion depends
-    on real work evidence inherited from the referenced task.
-
-    When a prior work intent is supplied (from the referenced task/turn),
-    a continuation resolves to that intent -- never to a weaker OBSERVATION.
-
-    Unknown or unmapped labels still fail closed to ``OBSERVATION``: an
-    unrecognised action-shaped turn must not be satisfiable by a response
-    alone.
+    ``continuation`` is referential: it carries no answer of its own and
+    inherits the referenced task's evidence obligation. A supplied
+    ``prior_intent`` therefore never degrades to OBSERVATION. Unmapped labels
+    fail closed to OBSERVATION so an unrecognized action turn cannot be
+    satisfied by a response alone.
     """
     kind = resolve_turn_intent(objective).kind
     try:
@@ -100,7 +87,9 @@ class TaskIntake:
         admission = resolve_admission_intent(objective)
         if workspace is None or not admission.negation_targets:
             return workspace
-        denied = tuple(PathRule(path=target, allow=False) for target in sorted(admission.negation_targets))
+        denied = tuple(
+            PathRule(path=target, allow=False) for target in sorted(admission.negation_targets)
+        )
         return replace(workspace, writable=workspace.writable + denied)
 
     def __init__(self, service: Any, *, ports: TaskIntakePorts | None = None) -> None:
@@ -185,26 +174,14 @@ class TaskIntake:
             request.requested_capabilities,
             request.capability_policy,
         )
-        continuation_intent = None
-        continuation_obligation = None
         try:
-            task_manager = self._ports.task_manager
-            prior = (
-                await task_manager.list_by_session(session_id)
-                if task_manager is not None
-                else []
-            )
-            continuation_intent = resolve_continuation_intent(request.prompt, prior)
-            if continuation_intent is not None:
-                predecessor = next(
-                    (t for t in reversed(prior) if getattr(t, "work_intent", None) == continuation_intent),
-                    None,
-                )
-                if predecessor is not None:
-                    continuation_obligation = predecessor_obligation(predecessor)
-        except Exception:
-            continuation_intent = None
-            continuation_obligation = None
+            task_manager_port = self._ports.task_manager
+        except AttributeError:
+            task_manager_port = None
+        continuation_intent, continuation_obligation = await resolve_continuation_contract(
+            task_manager_port, session_id, request.prompt
+        )
+
         work_intent = request.work_intent or _work_intent_for(
             request.prompt, prior_intent=continuation_intent
         )

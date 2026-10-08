@@ -18,6 +18,7 @@ from typing import Any, Protocol
 from athena.protocol.messages import TextBlock
 from athena.concurrency.autonomy import resolve_autonomy_value
 from athena.protocol.capabilities import CapabilityRequest, CapabilityRequestOrigin
+from athena.kernel.verification_independence import _independence_satisfied
 from athena.protocol.tasks import (
     Criterion,
     TaskSpec,
@@ -32,7 +33,6 @@ from athena.verification.identity import verification_proof_id
 
 _logger = logging.getLogger("athena.verifier")
 
-
 class _TypeVerifier(Protocol):
     """Verifier for a single verification type."""
 
@@ -45,7 +45,6 @@ class _TypeVerifier(Protocol):
     ) -> bool:
         """Return True if the criterion is satisfied."""
         ...
-
 
 class _CommandVerifier:
     """Verify a command through the canonical restricted execution route.
@@ -99,7 +98,6 @@ class _CommandVerifier:
         except Exception as exc:  # rationale: boundary converts subordinate failure into observable recovery/fallback
             _logger.warning("command verifier failed: %s", exc)
             return False
-
 
 class _FileVerifier:
     """Verify by inspecting filesystem state (read-only).
@@ -211,7 +209,6 @@ class _FileVerifier:
             return needle in (read.output or "")
         return True
 
-
 class _ArtifactPredicateVerifier:
     """Verify by checking an immutable artifact's properties."""
 
@@ -236,7 +233,6 @@ class _ArtifactPredicateVerifier:
             _logger.warning("artifact predicate verifier failed: %s", exc)
             return False
 
-
 class _CapabilityCheckVerifier:
     """Verify a capability is registered and available."""
 
@@ -258,7 +254,6 @@ class _CapabilityCheckVerifier:
             )
         except Exception:  # rationale: availability fallback fails closed to unavailable
             return False
-
 
 class _ModelJudgmentVerifier:
     """Ask the model to judge satisfaction (lower-trust, configurable)."""
@@ -330,13 +325,11 @@ class _ModelJudgmentVerifier:
             _logger.warning("model judgment: inference failed: %s", exc)
             return self._trusted
 
-
 class _ManualVerifier:
     """Manual criteria are never auto-satisfied; user must verify."""
 
     async def verify_one(self, task: TaskSpec, spec: VerificationSpec) -> bool:
         return False
-
 
 class CompositeVerifier:
     """Dispatches acceptance-criteria verification by type."""
@@ -443,6 +436,9 @@ class CompositeVerifier:
             if semantic_id in verified:
                 results.append(verified[semantic_id])
                 continue
+            if not _independence_satisfied(spec, task, verification_environment, criterion.id):
+                results.append(False)
+                continue
             vtype = spec.type
             if vtype == VerificationType.COMMAND:
                 ok = await self._command.verify_one(
@@ -481,11 +477,9 @@ class CompositeVerifier:
             results.append(ok)
         return results
 
-
 def _verification_semantic_id(spec: VerificationSpec) -> str:
     """Identify equivalent probes without depending on object identity."""
     return verification_proof_id(spec)
-
 
 def _task_verification_environment(task: TaskSpec) -> Any:
     """Rebuild a service-approved verification environment from task state."""
@@ -499,7 +493,6 @@ def _task_verification_environment(task: TaskSpec) -> Any:
     except (TypeError, ValueError, OSError) as exc:
         _logger.warning("invalid task verification environment: %s", exc)
         return None
-
 
 async def _verification_manifest(workspace: Any) -> dict[str, str]:
     """Capture the protected view through the same filesystem worker used by
@@ -526,7 +519,6 @@ async def _verification_manifest(workspace: Any) -> dict[str, str]:
         else {}
     )
 
-
 def _verification_writable_paths(task: TaskSpec) -> frozenset[str]:
     raw = (task.metadata or {}).get("_athena_verification_writable_paths", ())
     if isinstance(raw, str):
@@ -535,13 +527,11 @@ def _verification_writable_paths(task: TaskSpec) -> frozenset[str]:
         return frozenset()
     return frozenset(str(path).replace(os.sep, "/") for path in raw)
 
-
 def _manifest_changes(
     before: dict[str, str],
     after: dict[str, str],
 ) -> set[str]:
     return {path for path in set(before) | set(after) if before.get(path) != after.get(path)}
-
 
 @asynccontextmanager
 async def _verification_view(task: TaskSpec, *, enabled: bool):
@@ -589,7 +579,6 @@ async def _verification_view(task: TaskSpec, *, enabled: bool):
                 os.rmdir(parent)
             except OSError:
                 _logger.debug("verification view parent was not empty: %s", parent)
-
 
 def _rebase_rules(
     rules: tuple[PathRule, ...],

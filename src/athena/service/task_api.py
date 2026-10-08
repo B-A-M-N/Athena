@@ -169,12 +169,15 @@ class TaskAPI:
         except KeyError:
             existing = None
         if existing is not None:
-            if (
-                existing.objective != spec.objective
-                or existing.session_id != spec.session_id
-                or existing.parent_task_id != spec.parent_task_id
-            ):
-                raise ValueError(f"task id {spec.id!r} already identifies different work")
+            # Delegate collision detection to the neutral admission identity
+            # authority rather than maintaining a second partial check here.
+            from athena.protocol.admission_identity import (
+                TaskIdentityConflict,
+                admission_fingerprint,
+            )
+
+            if admission_fingerprint(existing) != admission_fingerprint(spec):
+                raise TaskIdentityConflict(spec.id)
             if (existing.metadata or {}).get("status") == TaskStatus.CREATED.value:
                 await self._repair_created_intake(
                     existing, user_request=user_request, enqueue=enqueue
@@ -381,6 +384,4 @@ class TaskAPI:
 
 
 def _is_terminal_status(status: str | None) -> bool:
-    if not status:
-        return False
-    return status in {s.value for s in TERMINAL_STATUSES}
+    return bool(status) and status in {s.value for s in TERMINAL_STATUSES}

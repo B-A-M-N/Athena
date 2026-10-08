@@ -183,7 +183,10 @@ def legacy_qualifies_as_work_evidence(
         operation=operation,
         call_id=str(getattr(result, "call_id", "") or ""),
         mutation_ref=mutation_ref,
-        causal_ref=receipt.causal_ref if receipt is not None else None,
+        # F5: loose receipt metadata is a string, not a DispatchReceipt.
+        # The legacy path has no causal-ref authority; only the canonical
+        # dispatcher receipt can carry causal proof.
+        causal_ref=None,
         artifact_ref=artifact_ref,
         external_receipt=external_receipt,
         research_ready=research.ready,
