@@ -55,9 +55,13 @@ class StartupPhaseRunner:
             store_components=components,
         )
         authorities.task_manager.add_finalize_observer(observers.knowledge)
-        authorities.task_manager.add_finalize_observer(observers.delivery)
+        # P0: outcome claims must be recorded BEFORE delivery settlement so
+        # the claim exists when the delivery observer attempts to promote it.
+        # The delivery manager is an evidence-consuming observer; it must not
+        # depend on registration order for correctness.
         if observers.outcome_claims is not None:
             authorities.task_manager.add_finalize_observer(observers.outcome_claims)
+        authorities.task_manager.add_finalize_observer(observers.delivery)
         reasoning = await build_reasoning_components(
             self._lifecycle,
             cfg=cfg,

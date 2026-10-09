@@ -41,6 +41,10 @@ class VerificationEnvironment:
     writable_mounts: tuple[str, ...] = ()
     base_root: str | None = None
     toolchains: tuple[ToolchainBinding, ...] = ()
+    # P1-02: typed oracle-provenance contract. Only the trusted service
+    # (VerificationSupport) may set this after validating the self-host
+    # bundle; from_record() never carries it from persisted metadata.
+    independent_oracle: bool = False
 
     @classmethod
     def from_project(
@@ -198,6 +202,7 @@ class VerificationEnvironment:
             ),
             base_root=project_root if include_project_root else None,
             toolchains=tuple(toolchains),
+            independent_oracle=False,
         )
 
     def for_workspace(self, workspace_root: str) -> dict[str, str]:
@@ -398,6 +403,7 @@ class VerificationEnvironment:
             writable_mounts=writable_mounts,
             base_root=base_root,
             toolchains=tuple(toolchains),
+            independent_oracle=False,
         )
         if expected is not None and parsed.identity() != expected.identity():
             raise ValueError("verification environment does not match trusted service identity")

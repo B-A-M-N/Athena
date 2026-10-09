@@ -64,9 +64,10 @@ def test_repeated_observer_execution_is_idempotent_not_duplicate():
 
 
 def test_outcome_claim_captures_dispatch_receipt_dependencies():
-    """P1-01: external receipts and capability results become typed deps."""
+    """P0-04: typed capability and external refs come from result evidence."""
     import asyncio
 
+    from athena.protocol.tasks import ContextRef
     from athena.tasks.outcome_claims import record_task_outcome_claim
 
     store = _Store()
@@ -78,12 +79,10 @@ def test_outcome_claim_captures_dispatch_receipt_dependencies():
         status=TaskStatus.COMPLETE,
         mutations=(),
         artifacts=(),
-        metadata={
-            "dispatch_receipt": {
-                "call_id": "call-ext-1",
-                "external_receipt": "receipt-ext-1",
-            }
-        },
+        evidence=(
+            ContextRef(kind="capability", ref="call-ext-1"),
+            ContextRef(kind="external", ref="receipt-ext-1"),
+        ),
     )
     asyncio.run(record_task_outcome_claim(task, result, world_state_store=store))
     assert len(store.saved) == 1
@@ -159,13 +158,50 @@ def test_delivery_manager_leaves_required_delivery_claim_pending_on_failure():
             promoted.append(claim_id)
             return "VERIFIED"
 
-    class _NoEvents:
-        pass
+    from athena.delivery.adapters import DeliveryOutcome
 
-    manager = DeliveryManager(event_store=_NoEvents(), world_state_store=_WorldStore())
+    class _FailAdapter:
+        channel = "carrier_pigeon"
+        async def send(self, spec, result, **kw):
+            return DeliveryOutcome(ok=False, status="FAILED", error="test failure")
+
+    manager = DeliveryManager(world_state_store=_WorldStore())
+    manager.add_adapter(_FailAdapter())
     task = SimpleNamespace(
         delivery=DeliverySpec(channel="carrier_pigeon", mode=DeliveryMode.REQUIRED_OUTCOME),
         session_id="s1",
     )
     asyncio.run(manager(task, _result()))
     assert promoted == []
+
+
+def test_delivery_settlement_survives_missing_event_log():
+    """P1-02: settlement must not depend on event-log availability."""
+    import asyncio
+
+    from athena.delivery import DeliveryManager
+
+    promoted = []
+
+    class _WorldStore:
+        async def verify_outcome_claim(self, claim_id, *, observation=None):
+            promoted.append(claim_id)
+            return "VERIFIED"
+
+    # Delivery succeeds through a non-event-log adapter; no event-log adapter exists.
+    from athena.delivery.adapters import DeliveryOutcome
+
+    class _OkAdapter:
+        channel = "webhook"
+        async def send(self, spec, result, **kw):
+            return DeliveryOutcome(ok=True, status="DELIVERED", receipt={"channel": "webhook"})
+
+    manager = DeliveryManager(world_state_store=_WorldStore())
+    manager.add_adapter(_OkAdapter())
+    task = SimpleNamespace(
+        delivery=DeliverySpec(channel="webhook", destination="http://x", mode=DeliveryMode.REQUIRED_OUTCOME),
+        session_id="s1",
+    )
+    result = _result()
+    asyncio.run(manager(task, result))
+    assert promoted == ["claim_delivery:t1"]

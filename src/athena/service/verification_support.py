@@ -79,7 +79,13 @@ class VerificationSupport:
         expected = VerificationEnvironment.from_project(
             project_root, include_project_root=True, include_rust=True, task_id=task.id
         )
-        return VerificationEnvironment.from_record(record, expected=expected)
+        resolved = VerificationEnvironment.from_record(record, expected=expected)
+        # P1-02: the trusted gate bundle and matching environment identity
+        # prove that this environment is the service-owned independent oracle
+        # channel. from_record() deliberately returns False; only the service
+        # grants this authority after full validation.
+        import dataclasses
+        return dataclasses.replace(resolved, independent_oracle=True)
 
     async def evidence_for(self, task: Any) -> dict[str, Any]:
         evidence: dict[str, Any] = {"objective": task.objective, "task_id": task.id}

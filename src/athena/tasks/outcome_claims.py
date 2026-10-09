@@ -33,16 +33,19 @@ def _resource_refs(result: TaskResult) -> tuple[DependencyRef, ...]:
         refs.append(DependencyRef.workspace_path(str(mutation.resource)))
     for artifact in result.artifacts:
         refs.append(DependencyRef.artifact(str(artifact.id), artifact.hash))
-    # Capture external receipt / capability result refs from result metadata.
-    metadata = getattr(result, "metadata", None) or {}
-    receipt = metadata.get("dispatch_receipt")
-    if isinstance(receipt, dict):
-        call_id = str(receipt.get("call_id") or "")
-        if call_id:
-            refs.append(DependencyRef.capability_result(call_id))
-        external = receipt.get("external_receipt")
-        if external:
-            refs.append(DependencyRef.external_receipt(str(external)))
+    # P0-04: TaskResult has no metadata field. Extract typed capability and
+    # external receipt refs from the durable evidence projection instead.
+    # ContextRef entries with kind "capability" carry the call identity;
+    # kind "external" carries the external transaction identity.
+    for item in result.evidence:
+        kind = str(getattr(item, "kind", "") or "")
+        ref = str(getattr(item, "ref", "") or "")
+        if not ref:
+            continue
+        if kind == "capability":
+            refs.append(DependencyRef.capability_result(ref))
+        elif kind == "external":
+            refs.append(DependencyRef.external_receipt(ref))
     return tuple(refs)
 
 

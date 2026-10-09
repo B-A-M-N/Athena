@@ -130,7 +130,7 @@
     "delegates/registry.py": 111,
     "delegates/sessions.py": 465,
     "delivery/adapters.py": 402,
-    "delivery/manager.py": 248,
+    "delivery/manager.py": 232,
     "evaluation/context_fidelity.py": 116,
     "evaluation/corpus.py": 46,
     "evaluation/neutral.py": 262,
@@ -405,7 +405,9 @@
     "workflows/validation.py": 141,
     "workspace_manifest.py": 229,
     "worldstate/core.py": 452,
-    "worldstate/store.py": 235
+    "worldstate/store.py": 202,
+    "delivery/settlement.py": 55,
+    "worldstate/promotion.py": 80
   },
   "python-class-budgets": {
     "affordances/fabric.py": {

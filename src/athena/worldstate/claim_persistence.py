@@ -48,8 +48,15 @@ async def write_claim(db: Any, record: dict) -> str:
         await db.execute_raw(
             "INSERT INTO claims(id, task_id, text, status, evidence, depends_on_paths, created_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT(id) DO UPDATE SET text=excluded.text, status=excluded.status,"
-            " evidence=excluded.evidence, depends_on_paths=excluded.depends_on_paths",
+            " ON CONFLICT(id) DO UPDATE SET text=excluded.text,"
+            " evidence=excluded.evidence, depends_on_paths=excluded.depends_on_paths,"
+            " status=CASE"
+            "   WHEN claims.status = 'PENDING_OBSERVATION' AND excluded.status IN"
+            "        ('VERIFIED', 'STALE', 'CONTRADICTED') THEN excluded.status"
+            "   WHEN claims.status IN ('VERIFIED', 'STALE', 'CONTRADICTED') AND excluded.status ="
+            "        'PENDING_OBSERVATION' THEN claims.status"
+            "   ELSE excluded.status"
+            " END",
             values,
         )
         # The normalized relation (migration 060) is authoritative and is

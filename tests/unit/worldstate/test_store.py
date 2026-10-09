@@ -462,10 +462,78 @@ async def test_outcome_claim_promotion_requires_pending_and_current_revision(db_
 
     # Wrong-state promotion is rejected.
     with pytest.raises(ValueError, match="not found"):
-        await store.verify_outcome_claim("nonexistent", observation={})
+        await store.verify_outcome_claim("nonexistent", observation={"ok": True})
     # Promote from pending.
-    status = await store.verify_outcome_claim("claim-outcome:t1", observation={"ok": True})
+    status = await store.verify_outcome_claim("claim-outcome:t1", observation={"ok": True, "observer": "test"})
     assert status == "VERIFIED"
     rows = await store.claims_for_task("t1")
     assert rows[0]["status"] == "VERIFIED"
+    await db.close()
+
+
+async def test_pending_replay_does_not_reset_verified(db_path):
+    """Observer replay must never overwrite a promoted terminal status."""
+    db = await _open(db_path)
+    store = WorldStateStore(db)
+    record = {
+        "id": "claim-replay:t1",
+        "task_id": "t1",
+        "text": "outcome",
+        "status": "PENDING_OBSERVATION",
+        "evidence": {"kind": "task_outcome", "task_id": "t1"},
+        "depends_on_paths": [],
+    }
+    await store.save_claim(record)
+    await store.verify_outcome_claim("claim-replay:t1", observation={"ok": True, "observer": "test"})
+    # Replay the original PENDING record after promotion.
+    await store.save_claim(record)
+    rows = await store.claims_for_task("t1")
+    assert rows[0]["status"] == "VERIFIED"
+    await db.close()
+
+
+async def test_empty_observation_rejected(db_path):
+    """P0: an empty observation must not promote a pending claim."""
+    db = await _open(db_path)
+    store = WorldStateStore(db)
+    await store.save_claim(
+        {"id": "c", "task_id": "t", "text": "x", "status": "PENDING_OBSERVATION", "depends_on_paths": []}
+    )
+    import pytest
+    with pytest.raises(ValueError, match="invalid"):
+        await store.verify_outcome_claim("c", observation={})
+    rows = await store.claims_for_task("t")
+    assert rows[0]["status"] == "PENDING_OBSERVATION"
+    await db.close()
+
+
+async def test_failed_observation_rejected(db_path):
+    """P0: an observation with ok=False must not promote a pending claim."""
+    db = await _open(db_path)
+    store = WorldStateStore(db)
+    await store.save_claim(
+        {"id": "c", "task_id": "t", "text": "x", "status": "PENDING_OBSERVATION", "depends_on_paths": []}
+    )
+    import pytest
+    with pytest.raises(ValueError, match="invalid"):
+        await store.verify_outcome_claim("c", observation={"ok": False})
+    rows = await store.claims_for_task("t")
+    assert rows[0]["status"] == "PENDING_OBSERVATION"
+    await db.close()
+
+
+async def test_valid_observation_persists_evidence(db_path):
+    """P0: a valid observation must persist evidence atomically with the transition."""
+    db = await _open(db_path)
+    store = WorldStateStore(db)
+    await store.save_claim(
+        {"id": "c", "task_id": "t", "text": "x", "status": "PENDING_OBSERVATION", "depends_on_paths": []}
+    )
+    await store.verify_outcome_claim("c", observation={"ok": True, "observer": "test-op"})
+    rows = await store.claims_for_task("t")
+    assert rows[0]["status"] == "VERIFIED"
+    evidence = rows[0]["evidence"]
+    assert evidence["observation"]["ok"] is True
+    assert evidence["observer"] == "test-op"
+    assert "observed_at" in evidence
     await db.close()

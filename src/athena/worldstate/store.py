@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 from athena.state.database import Database
 from athena.worldstate.dependencies import DependencyChange, DependencyKind
 from athena.worldstate.claim_persistence import read_claims, write_claim
-from athena.worldstate.dependency_relation import decode_claim_dependencies
 from athena.worldstate.invalidation import (
     _decode_invariant,
     _decode_invariant_result,
@@ -128,48 +127,15 @@ class WorldStateStore:
         observation: dict,
         expected_dependency_revisions: dict[str, str] | None = None,
     ) -> str:
-        """Promote a PENDING_OBSERVATION claim to VERIFIED on trusted observation.
+        """Delegate promotion to the extracted claim-verification boundary."""
+        from athena.worldstate.promotion import verify_outcome_claim as _verify
 
-        P1-01: task completion alone cannot verify a real-world outcome. This
-        is the narrow, durable promotion boundary: the claim must currently be
-        pending, and the observation must cite the dependency revisions being
-        certified. Returns the promoted status string.
-
-        Raises ValueError if the claim is not currently PENDING_OBSERVATION,
-        or if any expected dependency revision does not match the claim's
-        stored dependency revisions.
-        """
-        await self._ensure_schema()
-        async with self._db.transaction(mode="IMMEDIATE"):
-            row = await self._db.fetch_one("SELECT status, depends_on_paths FROM claims WHERE id = ?", (claim_id,))
-            if row is None:
-                raise ValueError(f"outcome claim not found: {claim_id}")
-            if row["status"] != "PENDING_OBSERVATION":
-                raise ValueError(
-                    f"outcome claim {claim_id} is {row['status']!r}; "
-                    "only PENDING_OBSERVATION may be promoted"
-                )
-            # Compare observed dependency versions against the certified ones.
-            refs = decode_claim_dependencies(
-                {"depends_on": json.loads(row["depends_on_paths"] or "[]")}
-            )
-            if expected_dependency_revisions:
-                for ref in refs:
-                    stored_rev = ref.revision
-                    expected_rev = expected_dependency_revisions.get(ref.reference)
-                    if expected_rev is not None and stored_rev is not None and stored_rev != expected_rev:
-                        raise ValueError(
-                            f"dependency {ref.reference} revision {stored_rev!r} does not match "
-                            f"expected {expected_rev!r}; observation is obsolete"
-                        )
-            await self._db.execute_raw(
-                "UPDATE claims SET status = 'VERIFIED' WHERE id = ?", (claim_id,)
-            )
-            await self._db.execute_raw(
-                "INSERT INTO claim_invalidations(claim_id, reason, ts) VALUES (?, ?, ?)",
-                (claim_id, json.dumps({"promoted_by": "outcome_observation"}), _now()),
-            )
-        return "VERIFIED"
+        return await _verify(
+            self._db,
+            claim_id,
+            observation=observation,
+            expected_dependency_revisions=expected_dependency_revisions,
+        )
 
     async def save_invariant(self, record: dict) -> str:
         """Persist a declarative invariant definition."""

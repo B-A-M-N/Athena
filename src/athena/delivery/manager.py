@@ -171,6 +171,9 @@ class DeliveryManager:
         if isinstance(event_adapter, EventLogAdapter):
             events = event_adapter._events  # noqa: SLF001 - same-package seam
         if events is None:
+            # P1-02: event-log projection is a subordinate observation. If the
+            # event log is unavailable, do not skip authoritative settlement.
+            await self._settle_required_delivery_claim(task, result, outcome)
             return
         receipt = dict(outcome.receipt or {})
         attempted_at = attempted_at or datetime.now(timezone.utc).isoformat()
@@ -218,31 +221,12 @@ class DeliveryManager:
     async def _settle_required_delivery_claim(
         self, task: TaskSpec, result: TaskResult, outcome: DeliveryOutcome
     ) -> None:
-        """Settle the required-delivery outcome claim from receipt evidence.
+        """Delegate settlement to the extracted claim-settlement boundary."""
+        from athena.delivery.settlement import settle_required_delivery_claim
 
-        P1-03: successful delivery promotes the pending delivery claim to
-        VERIFIED. Failure keeps it pending so a retry/reconciliation can
-        still settle it without rerunning the task.
-        """
-        delivery_mode = getattr(getattr(task, "delivery", None), "mode", None)
-        if str(getattr(delivery_mode, "value", delivery_mode)) != "REQUIRED_OUTCOME":
-            return
-        store = self._world_state_store
-        if store is None:
-            return
-        claim_id = f"claim_delivery:{result.task_id}"
-        if not outcome.ok:
-            return
-        try:
-            verify = getattr(store, "verify_outcome_claim", None)
-            if callable(verify):
-                await verify(claim_id, observation={"delivery_status": outcome.status})
-        except Exception as exc:  # noqa: BLE001 - settlement is bookkeeping
-            _logger.warning(
-                "required-delivery claim for task %s could not be settled: %s",
-                result.task_id,
-                exc,
-            )
+        await settle_required_delivery_claim(
+            task, result, outcome, store=self._world_state_store
+        )
 
 
 __all__ = ["DeliveryManager"]
