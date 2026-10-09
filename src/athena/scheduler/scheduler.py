@@ -244,23 +244,16 @@ class Scheduler:
         spec = template.build_task_spec(job["id"], occurrence_key=occurrence_key)
         created = None
         try:
-            if self._intake is not None:
-                result = self._intake(spec, wait=False, trusted=True, enqueue=False)
-                created = await result if asyncio.iscoroutine(result) else result
-            else:
-                # F9: the direct TaskManager.create path is a test/compatibility
-                # fallback. Production composition (service lifecycle_registration)
-                # always provides the canonical transforming intake. This branch
-                # must never be reachable in a supported production runtime.
-                if self._readiness_guard is not None:
-                    result = self._readiness_guard(spec)
-                    if asyncio.iscoroutine(result):
-                        await result
-                created = await self._tm.create(spec)
-                if created is None:
-                    raise RuntimeError(
-                        "TaskManager.create returned no Task for scheduled occurrence"
-                    )
+            # P2-02: canonical intake is required. Production composition
+            # always provides the transforming admission path; a scheduler
+            # without it cannot safely create scheduled work.
+            if self._intake is None:
+                raise RuntimeError(
+                    "scheduler requires canonical intake; direct TaskManager.create "
+                    "is no longer a supported admission path"
+                )
+            result = self._intake(spec, wait=False, trusted=True, enqueue=False)
+            created = await result if asyncio.iscoroutine(result) else result
             if created is None:
                 raise RuntimeError("TaskManager.create returned no Task for scheduled occurrence")
         except Exception:  # rationale: scheduler occurrence isolation

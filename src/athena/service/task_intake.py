@@ -68,9 +68,18 @@ class TaskIntake:
     """
 
     @staticmethod
-    def normalize_spec(spec: TaskSpec, *, trusted: bool = False) -> TaskSpec:
+    def normalize_spec(
+        spec: TaskSpec,
+        *,
+        trusted: bool = False,
+        has_committed_effect_receipts: bool | None = None,
+    ) -> TaskSpec:
         """Apply service-owned work classification to an already-built spec."""
-        return normalize_prebuilt_spec(spec, trusted=trusted)
+        return normalize_prebuilt_spec(
+            spec,
+            trusted=trusted,
+            has_committed_effect_receipts=has_committed_effect_receipts,
+        )
 
     @staticmethod
     def _apply_admission_negation_targets(workspace: Any, objective: str) -> Any:

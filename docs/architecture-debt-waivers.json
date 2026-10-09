@@ -41,6 +41,27 @@
       "old_budget": 229,
       "new_budget": 248,
       "rationale": "F1: scoped negation targets become structural workspace deny rules at admission."
+    },
+    {
+      "family": "python",
+      "path": "evidence.py",
+      "old_budget": 158,
+      "new_budget": 163,
+      "rationale": "P0-04: explicitly present dispatch receipts now fail closed instead of downgrading to legacy proof; the boundary rule requires a short branch."
+    },
+    {
+      "family": "python",
+      "path": "worldstate/store.py",
+      "old_budget": 184,
+      "new_budget": 235,
+      "rationale": "P1-01: verify_outcome_claim adds the one durable PENDING_OBSERVATION->VERIFIED promotion boundary with revision checks."
+    },
+    {
+      "family": "python",
+      "path": "delivery/manager.py",
+      "old_budget": 222,
+      "new_budget": 248,
+      "rationale": "P1-03: required-delivery receipt settlement into the outcome-claim authority."
     }
   ]
 }

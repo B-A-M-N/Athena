@@ -239,6 +239,12 @@ class DispatchReceipt:
         return bool(
             effects
             & {
+                "read_local",
+                "network_read",
+                "secret_read",
+                "computer_input",
+                "financial",
+                "privileged",
                 "write_local",
                 "delete",
                 "network_write",

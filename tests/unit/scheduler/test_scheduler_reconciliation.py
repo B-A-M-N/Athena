@@ -306,7 +306,10 @@ async def test_tick_run_now_and_duplicate_event_delivery_share_claim_boundary() 
                 self.enqueued.append(task_id)
 
         tasks = _Tasks()
-        scheduler = Scheduler(schedules, tasks)
+        async def _admission(spec, *, wait=False, trusted=False, enqueue=False):
+            return await tasks.create(spec)
+
+        scheduler = Scheduler(schedules, tasks, intake=_admission)
         event = SimpleNamespace(
             id="event-concurrent-1",
             type="ArtifactCreated",

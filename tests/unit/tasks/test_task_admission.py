@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from athena.protocol.admission_identity import TaskIdentityConflict
 from athena.protocol.errors import ModelProviderUnconfigured
 from athena.protocol.tasks import Durability, TaskSpec
 from athena.state.database import Database
@@ -132,5 +133,93 @@ async def test_bookkeeping_helper_enforces_durability_split() -> None:
         # AUTHORITY: failure propagates — the operation did not happen.
         with pytest.raises(RuntimeError, match="sink down"):
             await manager._bookkeeping("t1", Durability.AUTHORITY, "status transition", boom)
+    finally:
+        await db.close()
+
+@pytest.mark.asyncio
+async def test_same_task_id_authority_metadata_change_is_rejected() -> None:
+    """F1 boundary: resolved autonomy is admission identity, not mutable metadata."""
+    db = Database(":memory:")
+    await db._ensure_ready()
+    try:
+        tasks = TaskStore(db)
+        manager = TaskManager(task_store=tasks, events=EventStore(db))
+        await manager.create(
+            TaskSpec(
+                id="authority-collision",
+                objective="same work",
+                metadata={"autonomy": "supervised", "status": "RUNNING"},
+            )
+        )
+        with pytest.raises(TaskIdentityConflict):
+            await manager.create(
+                TaskSpec(
+                    id="authority-collision",
+                    objective="same work",
+                    metadata={"autonomy": "autonomous", "status": "RUNNING"},
+                )
+            )
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_same_task_id_runtime_bookkeeping_remains_idempotent() -> None:
+    """F1 positive control: lifecycle bookkeeping cannot fork admission identity."""
+    db = Database(":memory:")
+    await db._ensure_ready()
+    try:
+        tasks = TaskStore(db)
+        manager = TaskManager(task_store=tasks, events=EventStore(db))
+        first = await manager.create(
+            TaskSpec(
+                id="runtime-bookkeeping",
+                objective="same work",
+                metadata={"autonomy": "supervised", "status": "RUNNING"},
+            )
+        )
+        second = await manager.create(
+            TaskSpec(
+                id="runtime-bookkeeping",
+                objective="same work",
+                metadata={"autonomy": "supervised", "status": "COMPLETE", "recovery_required": True},
+            )
+        )
+        assert second.id == first.id
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_row_without_fingerprint_rejects_authority_change() -> None:
+    """Legacy rows without a durable fingerprint must not silently rewrite identity."""
+    db = Database(":memory:")
+    await db._ensure_ready()
+    try:
+        tasks = TaskStore(db)
+        manager = TaskManager(task_store=tasks, events=EventStore(db))
+        await tasks.insert_task(
+            "legacy-row",
+            None,
+            None,
+            "same work",
+            admission_fingerprint=None,
+            metadata={"autonomy": "supervised", "status": "RUNNING"},
+        )
+        await manager.create(
+            TaskSpec(
+                id="legacy-row",
+                objective="same work",
+                metadata={"autonomy": "supervised", "status": "RUNNING"},
+            )
+        )
+        with pytest.raises(TaskIdentityConflict):
+            await manager.create(
+                TaskSpec(
+                    id="legacy-row",
+                    objective="same work",
+                    metadata={"autonomy": "autonomous", "status": "RUNNING"},
+                )
+            )
     finally:
         await db.close()

@@ -1203,9 +1203,19 @@ class AthenaService(ServiceReadinessAPI, ProviderOutcomeRecoveryAPI, ServiceWatc
         return await self._operator_query.invoke_synthesis(arguments, task_id=task_id)
 
     # ------------------------------------------------------------------ #
-    def normalize_spec(self, spec: TaskSpec, *, trusted: bool = False) -> TaskSpec:
+    def normalize_spec(
+        self,
+        spec: TaskSpec,
+        *,
+        trusted: bool = False,
+        has_committed_effect_receipts: bool | None = None,
+    ) -> TaskSpec:
         """Canonical admission normalization for pre-built protocol tasks."""
-        normalized = self._task_intake.normalize_spec(spec, trusted=trusted)
+        normalized = self._task_intake.normalize_spec(
+            spec,
+            trusted=trusted,
+            has_committed_effect_receipts=has_committed_effect_receipts,
+        )
         if trusted:
             return normalized
         # The classifier just wrote this service-owned authority field. Mark

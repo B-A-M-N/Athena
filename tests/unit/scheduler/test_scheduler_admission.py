@@ -99,3 +99,15 @@ async def test_scheduled_admission_runs_before_task_creation():
     # Canonical intake replaced direct creation; scheduler enqueues the task.
     assert tasks.created == 0
     assert tasks.enqueued
+
+
+@pytest.mark.asyncio
+async def test_scheduler_without_canonical_intake_cannot_start():
+    """P2-02: production scheduler requires the transforming admission path."""
+    from athena.scheduler.scheduler import Scheduler
+
+    tasks = _Tasks()
+    scheduler = Scheduler(_Store(), tasks)
+    with pytest.raises(RuntimeError, match="canonical intake"):
+        await scheduler.tick(datetime(2026, 1, 1, tzinfo=timezone.utc))
+    assert tasks.created == 0

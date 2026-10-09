@@ -34,6 +34,7 @@ def build_finalize_observers(
     delivery = DeliveryManager(
         event_store=store_components.events,
         external_store=ports.external_effect_store,
+        world_state_store=store_components.world_state_store,
     )
     outcome_claims = make_outcome_claim_observer(
         world_state_store=store_components.world_state_store,

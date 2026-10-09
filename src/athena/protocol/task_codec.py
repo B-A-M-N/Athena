@@ -337,10 +337,12 @@ def decode_delivery(raw: Any) -> DeliverySpec | None:
     if data is None:
         return None
     mode_raw = data.get("mode")
+    # P1-03: only truly absent mode may default to BEST_EFFORT. An invalid
+    # persisted mode must not silently weaken a required-delivery contract.
     try:
         mode = DeliveryMode(str(mode_raw)) if mode_raw else DeliveryMode.BEST_EFFORT
-    except ValueError:
-        mode = DeliveryMode.BEST_EFFORT
+    except ValueError as exc:
+        raise TaskCodecError(f"invalid delivery mode: {mode_raw!r}") from exc
     return DeliverySpec(
         channel=data.get("channel"),
         destination=data.get("destination"),

@@ -96,17 +96,22 @@ def result_qualifies_as_work_evidence(
         if status != "ok":
             return None
     capability_id = str(getattr(result, "capability_id", "") or "")
-    # Canonical dispatch receipt: authoritative proof path first.
-    receipt = DispatchReceipt.from_result_metadata(
-        call_id=str(getattr(result, "call_id", "") or ""),
-        capability_id=capability_id,
-        metadata=dict(getattr(result, "metadata", None) or {}),
-    )
     # Parse capability-owned research proof once so both canonical receipt
     # and legacy paths retain research completion evidence.
     metadata = dict(getattr(result, "metadata", None) or {})
     research = _research_evidence_from_metadata(metadata)
-    if receipt is not None and receipt.qualifies_as_work_evidence():
+    # Canonical dispatch receipt: authoritative proof path. An explicitly
+    # present receipt has only two outcomes -- valid canonical evidence or
+    # rejected evidence. It must never downgrade to weaker legacy inference.
+    receipt_present = "dispatch_receipt" in metadata
+    receipt = DispatchReceipt.from_result_metadata(
+        call_id=str(getattr(result, "call_id", "") or ""),
+        capability_id=capability_id,
+        metadata=metadata,
+    )
+    if receipt_present:
+        if receipt is None or not receipt.qualifies_as_work_evidence():
+            return None
         resolved = {effect.casefold() for effect in receipt.resolved_effects}
         if resolved & {"write_local", "delete"} or receipt.mutation_ref:
             kind = MUTATION

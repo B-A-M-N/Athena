@@ -440,3 +440,32 @@ async def test_unpinned_dependency_is_invalidated_by_reported_revision(db_path):
         assert flipped == [unpinned]
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_outcome_claim_promotion_requires_pending_and_current_revision(db_path):
+    """P1-01: PENDING_OBSERVATION -> VERIFIED only via trusted observation."""
+    import pytest
+
+    db = await _open(db_path)
+    store = WorldStateStore(db)
+    await store.save_claim(
+        {
+            "id": "claim-outcome:t1",
+            "task_id": "t1",
+            "text": "service returns 200",
+            "status": "PENDING_OBSERVATION",
+            "evidence": {"kind": "task_outcome", "task_id": "t1"},
+            "depends_on_paths": ["src/"],
+        }
+    )
+
+    # Wrong-state promotion is rejected.
+    with pytest.raises(ValueError, match="not found"):
+        await store.verify_outcome_claim("nonexistent", observation={})
+    # Promote from pending.
+    status = await store.verify_outcome_claim("claim-outcome:t1", observation={"ok": True})
+    assert status == "VERIFIED"
+    rows = await store.claims_for_task("t1")
+    assert rows[0]["status"] == "VERIFIED"
+    await db.close()

@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from athena.protocol.tasks import VerificationIndependence
+
 _logger = logging.getLogger("athena.kernel")
 
 __all__ = ["_independence_satisfied"]
@@ -20,22 +22,34 @@ def _independence_satisfied(
     verification_environment: Any,
     criterion_id: str,
 ) -> bool:
-    """Return whether the verifier channel meets the criterion's independence floor."""
-    required = str(getattr(spec, "required_independence", "NONE") or "NONE")
-    if required != "INDEPENDENT_ORACLE":
+    """Return whether the verifier channel meets the criterion's independence floor.
+
+    P1-02: a different string label alone is not proof of mechanism
+    separation. INDEPENDENT_ORACLE requires trusted provenance that the
+    verification environment is a distinct oracle channel; this boundary
+    fails closed when that provenance is absent.
+    """
+    required = getattr(spec, "required_independence", None)
+    if required is None or required is VerificationIndependence.NONE:
         return True
-    producer_env = getattr(getattr(task, "workspace", None), "execution_backend", None)
-    verifier_env = (
-        getattr(verification_environment, "backend", None)
-        or getattr(verification_environment, "identity", None)
-        if verification_environment is not None
-        else None
-    )
-    if verifier_env is None or str(verifier_env) == str(producer_env):
+    if required is not VerificationIndependence.INDEPENDENT_ORACLE:
+        # Unknown/legacy value fails closed rather than silently disabling
+        # the gate.
         _logger.warning(
-            "criterion %s requires independent oracle; producer-channel environment %r cannot verify",
+            "criterion %s has unsupported independence requirement %r; refusing verification",
             criterion_id,
-            producer_env,
+            required,
+        )
+        return False
+    # P1-02: trusted provenance must establish that the verification channel
+    # is an independently controlled oracle, not merely a differently named
+    # producer channel.
+    provenance = getattr(verification_environment, "independent_oracle", None)
+    if provenance is not True:
+        _logger.warning(
+            "criterion %s requires independent oracle; verification environment lacks trusted "
+            "independent-oracle provenance",
+            criterion_id,
         )
         return False
     return True

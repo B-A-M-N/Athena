@@ -64,7 +64,7 @@ def normalize_prebuilt_spec(
             spec.execution_plan,
             current_plan,
             current_admission_version=ADMISSION_INTENT_VERSION,
-            has_effect_receipts=bool(has_committed_effect_receipts),
+            has_effect_receipts=has_committed_effect_receipts,
         )
         metadata["_athena_work_class"] = execution_plan.work_class.value
         metadata["_athena_speculation_depth"] = execution_plan.speculation_depth.value
@@ -97,10 +97,3 @@ def normalize_prebuilt_spec(
         execution_plan=execution_plan,
         work_intent=execution_plan.work_intent,
     )
-
-
-def _has_effect_receipts(spec: Any) -> bool:
-    """Compatibility alias retained for direct synchronous callers."""
-    # Intent is not history. Durable stores must prove committed effects;
-    # without such evidence, corrective downgrade is conservatively denied.
-    return True

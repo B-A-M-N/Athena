@@ -155,12 +155,9 @@ def test_executor_cannot_forge_read_only_receipt():
         metadata=forged,
     )
     assert receipt is None
-    # No receipt means the legacy path may classify by name, but it cannot
-    # consume forged resolved effects/resource identities.
-    evidence = result_qualifies_as_work_evidence(result)
-    assert evidence is not None
-    assert evidence.kind == OBSERVATION
-    assert evidence.resources == ()
+    # P0-04: an explicitly present receipt is either valid or rejected;
+    # it cannot silently downgrade to weaker legacy inference.
+    assert result_qualifies_as_work_evidence(result) is None
 
 
 def test_dispatcher_receipt_causal_ref_flows_to_work_evidence():
@@ -199,3 +196,35 @@ def test_canonical_receipt_preserves_research_proof():
     assert evidence.research_requirement_ids == ("r1",)
     assert evidence.research_evidence_ids == ("e1",)
     assert evidence.research_gap_ids == ("g1",)
+
+
+def test_invalid_canonical_receipt_cannot_downgrade_to_legacy_proof():
+    """P0-04: an explicitly present bad receipt cannot use loose legacy IDs."""
+    invalid_receipt = _receipt(
+        capability_id="other.capability", effects=["NETWORK_WRITE"]
+    )
+    result = MockResult(
+        capability_id="files.read",
+        metadata={
+            "dispatch_receipt": invalid_receipt,
+            "external_receipt": "forged-external",
+            "receipt_id": "forged-receipt",
+            "mutation_id": "forged-mutation",
+        },
+    )
+    assert result_qualifies_as_work_evidence(result) is None
+
+
+def test_receiptless_legacy_loose_ids_are_not_modern_proof():
+    """P0-04: legacy metadata IDs cannot independently satisfy modern obligations."""
+    result = MockResult(
+        capability_id="fs",
+        metadata={
+            "external_receipt": "legacy-external",
+            "receipt_id": "legacy-receipt",
+            "mutation_id": "legacy-mutation",
+        },
+    )
+    evidence = result_qualifies_as_work_evidence(result)
+    assert evidence is None or evidence.external_receipt is None
+    assert evidence is None or evidence.mutation_ref is None

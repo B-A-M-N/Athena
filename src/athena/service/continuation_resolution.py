@@ -6,10 +6,10 @@ from typing import Any
 
 from athena.protocol.errors import AthenaError
 from athena.protocol.evidence import CompletionProofMode, EvidenceObligation, WorkIntent
+from athena.service.evidence_obligation import merge_evidence_obligations  # noqa: E501
 
 __all__ = [
     "ContinuationUnavailable",
-    "merge_obligations_monotonic",
     "resolve_continuation_contract",
     "resolve_continuation_intent",
 ]
@@ -66,37 +66,6 @@ def predecessor_obligation(task: Any) -> EvidenceObligation | None:
     )
 
 
-def merge_obligations_monotonic(
-    derived: EvidenceObligation,
-    predecessor: EvidenceObligation,
-) -> EvidenceObligation:
-    """Merge the predecessor's proof contract without weakening either side."""
-
-    def _mode_order(mode: CompletionProofMode) -> int:
-        return {
-            CompletionProofMode.STATE_OR_EVIDENCE: 0,
-            CompletionProofMode.EVIDENCE_REQUIRED: 1,
-        }.get(mode, 1)
-
-    return EvidenceObligation(
-        allowed_kinds=derived.allowed_kinds | predecessor.allowed_kinds,
-        required_resource_ids=tuple(
-            dict.fromkeys((*derived.required_resource_ids, *predecessor.required_resource_ids))
-        ),
-        causal_proof_required=(derived.causal_proof_required or predecessor.causal_proof_required),
-        external_receipt_required=(
-            derived.external_receipt_required or predecessor.external_receipt_required
-        ),
-        unsatisfiable=(derived.unsatisfiable or predecessor.unsatisfiable),
-        completion_proof_mode=(
-            derived.completion_proof_mode
-            if _mode_order(derived.completion_proof_mode)
-            >= _mode_order(predecessor.completion_proof_mode)
-            else predecessor.completion_proof_mode
-        ),
-    )
-
-
 class ContinuationUnavailable(AthenaError):
     """Retrieval/predecessor uncertainty prevents safe continuation admission."""
 
@@ -118,11 +87,24 @@ async def resolve_continuation_contract(
     silently weaken the governing work intent to OBSERVATION.
     """
 
+    if task_manager is None:
+        # P0-02: no authority means no history. For a continuation prompt
+        # that is a fail-closed condition; for a non-continuation prompt
+        # there is nothing to resolve.
+        from athena.strategy import resolve_turn_intent
+
+        if resolve_turn_intent(prompt).kind == "continuation":
+            raise ContinuationUnavailable(
+                "continuation admission requires an explicit task-history authority"
+            )
+        return None, None
+    if not callable(getattr(task_manager, "list_by_session", None)):
+        raise ContinuationUnavailable(
+            "task-history dependency does not expose list_by_session; "
+            "continuation admission cannot safely derive intent or evidence floor"
+        )
     try:
-        prior = await task_manager.list_by_session(session_id) if task_manager is not None else []
-    except AttributeError:
-        # Task-manager port not wired (interface-only admission path).
-        prior = []
+        prior = await task_manager.list_by_session(session_id)
     except Exception as exc:
         raise ContinuationUnavailable(
             "session-history retrieval failed; continuation admission cannot "
@@ -133,11 +115,23 @@ async def resolve_continuation_contract(
     if intent is None:
         return None, None
     predecessor = next(
-        (t for t in reversed(prior or []) if getattr(t, "work_intent", None) == intent),
+        (t for t in reversed(prior or []) if _task_intent(t) == intent),
         None,
     )
     if predecessor is not None:
-        return intent, predecessor_obligation(predecessor)
+        obligation = predecessor_obligation(predecessor)
+        derived = EvidenceObligation(
+            allowed_kinds=frozenset({intent.value}),
+            causal_proof_required=_is_action_intent(intent),
+            external_receipt_required=(intent is WorkIntent.EXTERNAL_ACTION),
+            completion_proof_mode=CompletionProofMode.EVIDENCE_REQUIRED
+            if _is_action_intent(intent)
+            else CompletionProofMode.STATE_OR_EVIDENCE,
+        )
+        merged = merge_evidence_obligations(derived, obligation)
+        if merged is None:
+            raise ContinuationUnavailable("continuation obligation merge produced no proof contract")
+        return intent, merged
     if _is_action_intent(intent):
         raise ContinuationUnavailable(
             f"continuation references action intent {intent.value} "

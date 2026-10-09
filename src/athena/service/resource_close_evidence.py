@@ -43,6 +43,14 @@ def _close_evidence(name: str, task_id: str, result: Any) -> dict[str, Any]:
         unproven_ids = [
             str(item.get("session_id") or item.get("resource_id") or "unknown") for item in unproven
         ]
+        # P0-05: confirmation is derived from the complete unresolved set.
+        # Remaining sessions and pending cancellations are unproven too;
+        # a caller-reported True cannot override their presence.
+        all_unproven = (
+            [dict(item) for item in unproven]
+            + [{"session_id": item, "kind": "remaining"} for item in remaining]
+            + [{"runtime": item, "kind": "pending_cancellation"} for item in pending]
+        )
         return {
             "task_id": task_id,
             "resource_type": name,
@@ -54,11 +62,9 @@ def _close_evidence(name: str, task_id: str, result: Any) -> dict[str, Any]:
                 )
             ),
             "closed_ids": [str(item) for item in getattr(result, "closed_sessions", ())],
-            "unproven": [dict(item) for item in unproven]
-            + [{"session_id": item, "kind": "remaining"} for item in remaining]
-            + [{"runtime": item, "kind": "pending_cancellation"} for item in pending],
+            "unproven": all_unproven,
             "errors": [],
-            "confirmed": bool(getattr(result, "confirmed", False)) and not unproven,
+            "confirmed": bool(getattr(result, "confirmed", False)) and not all_unproven,
         }
     evidence = dict(getattr(result, "__dict__", {}) or {})
     evidence.setdefault("task_id", task_id)

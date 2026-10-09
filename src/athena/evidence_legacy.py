@@ -16,9 +16,10 @@ strictly weaker -- hence two rules that make it safe to keep at all:
   recalling a memory, listing a workflow, or asking a delegate for status
   cannot satisfy a task that required the underlying observation, execution,
   mutation, artifact, or external receipt;
-* loose resolved-resource metadata is never trusted here. Only the dispatcher
-  receipt can carry resource proof, so this path reports ``resources=()``
-  even when the result metadata appears to name some.
+* loose resolved-resource metadata and loose mutation/external identifiers
+  are never trusted as modern proof. This path may classify capability
+  execution by name for genuinely receipt-less adapters, but it always
+  reports ``resources=()`` and leaves proof identifiers unset.
 
 Anything that needs real proof must arrive with a receipt; this path exists so
 an older adapter is not silently credited with work it never proved.
@@ -140,20 +141,15 @@ def legacy_qualifies_as_work_evidence(
         return None
     if base_capability == "delegate" and operation == "status":
         return None
-    mutation = metadata.get("mutation")
+    # F5/P0-04: loose mutation and external identifiers are compatibility
+    # markers, not proof.  They are deliberately not promoted into the typed
+    # evidence fields; only the dispatcher receipt can carry causal, mutation,
+    # or external proof identities.
     mutation_ref = None
-    if isinstance(mutation, dict):
-        mutation_ref = str(mutation.get("mutation_id") or mutation.get("id") or "") or None
-    mutation_ref = (
-        mutation_ref
-        or str(metadata.get("mutation_ref") or metadata.get("mutation_id") or "")
-        or None
-    )
     artifact_ref = (
         str(getattr(result, "ref_uri", None) or metadata.get("artifact_uri") or "") or None
     )
-    receipt = metadata.get("external_receipt") or metadata.get("receipt_id")
-    external_receipt = str(receipt) if receipt else None
+    external_receipt = None
     # Loose resolved-resource metadata is no longer trusted on the legacy
     # path; only the dispatcher receipt can carry resource proof.
     capability_leaf = capability_id.rsplit(".", 1)[-1]

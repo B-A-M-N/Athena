@@ -61,7 +61,12 @@ class ProofIntegrity(enum.Enum):
 
 
 def _decode_with_integrity(raw: Any, item_decoder) -> tuple[tuple, ProofIntegrity]:
-    """Decode a raw proof column, distinguishing empty from unreadable."""
+    """Decode a raw proof column, distinguishing empty from unreadable.
+
+    P1-04: a syntactically valid array containing a malformed element is
+    CORRUPT, not silently decoded. The item decoder must raise for an
+    invalid element; this boundary then refuses the whole proof column.
+    """
     if raw is None or raw == "":
         return (), ProofIntegrity.MISSING
     try:
@@ -70,7 +75,10 @@ def _decode_with_integrity(raw: Any, item_decoder) -> tuple[tuple, ProofIntegrit
         return (), ProofIntegrity.CORRUPT
     if not isinstance(items, list):
         return (), ProofIntegrity.CORRUPT
-    return tuple(item_decoder(i) for i in items), ProofIntegrity.VALID
+    try:
+        return tuple(item_decoder(i) for i in items), ProofIntegrity.VALID
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return (), ProofIntegrity.CORRUPT
 
 
 def decode_context_refs(raw: Any) -> tuple[ContextRef, ...]:
@@ -82,9 +90,11 @@ def decode_context_refs_with_integrity(raw: Any) -> tuple[tuple[ContextRef, ...]
     """Decode context refs, returning the proof-integrity state."""
 
     def _item(i: dict) -> ContextRef:
+        if not isinstance(i, dict) or not isinstance(i.get("ref"), str):
+            raise ValueError("context ref entry must be an object with a string ref")
         return ContextRef(
-            kind=i.get("kind", "session"),
-            ref=i.get("ref", ""),
+            kind=str(i.get("kind") or "session"),
+            ref=str(i["ref"]),
             source_id=i.get("source_id"),
             summary=i.get("summary"),
             mime_type=i.get("mime_type"),
@@ -125,18 +135,18 @@ def decode_artifact_refs_with_integrity(raw: Any) -> tuple[tuple, ProofIntegrity
     def _item(i):
         if isinstance(i, ArtifactRef):
             return i
-        if isinstance(i, dict):
-            return ArtifactRef(
-                id=i.get("id", ""),
-                uri=i.get("uri", ""),
-                hash=i.get("hash"),
-                mime_type=i.get("mime_type"),
-                size=i.get("size"),
-                producer=i.get("producer"),
-                task_id=i.get("task_id"),
-                metadata=i.get("metadata") or {},
-            )
-        return i  # pass-through for unknown shapes
+        if not isinstance(i, dict) or not isinstance(i.get("uri"), str):
+            raise ValueError("artifact ref entry must be an object with a string uri")
+        return ArtifactRef(
+            id=str(i.get("id") or ""),
+            uri=str(i["uri"]),
+            hash=i.get("hash"),
+            mime_type=i.get("mime_type"),
+            size=i.get("size"),
+            producer=i.get("producer"),
+            task_id=i.get("task_id"),
+            metadata=i.get("metadata") or {},
+        )
 
     return _decode_with_integrity(raw, _item)
 
@@ -180,10 +190,12 @@ def decode_mutation_refs_with_integrity(raw: Any) -> tuple[tuple, ProofIntegrity
     """Decode mutation refs, returning the proof-integrity state."""
 
     def _item(i: dict) -> MutationRef:
+        if not isinstance(i, dict) or not isinstance(i.get("resource"), str):
+            raise ValueError("mutation ref entry must be an object with a string resource")
         return MutationRef(
-            id=i.get("id", ""),
-            resource=i.get("resource", ""),
-            operation=i.get("operation", ""),
+            id=str(i.get("id") or ""),
+            resource=str(i["resource"]),
+            operation=str(i.get("operation") or ""),
             reversible=bool(i.get("reversible", False)),
         )
 

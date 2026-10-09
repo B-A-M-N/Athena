@@ -82,17 +82,6 @@ class TaskNotRunnable(TaskError):
         self.status = status
 
 
-def _check_admission_identity(spec: TaskSpec, current: TaskSpec) -> None:
-    """Raise ``TaskIdentityConflict`` when the immutable admitted contract differs.
-
-    The canonical fingerprint covers every authority-bearing field. Legacy rows
-    that predate the fingerprint column still compare by the full decoded spec
-    rather than the old three-field subset.
-    """
-    if admission_fingerprint(current) != admission_fingerprint(spec):
-        raise TaskIdentityConflict(spec.id)
-
-
 class TaskManager(TaskFinalizationMixin):
     """Canonical task lifecycle owner (BUILDSPEC §15, §17-18).
 
@@ -199,6 +188,35 @@ class TaskManager(TaskFinalizationMixin):
     # ------------------------------------------------------------------ #
     # Creation / intake (BHV-002, BHV-011..013)
     # ------------------------------------------------------------------ #
+    async def validate_admission_identity(self, spec: TaskSpec) -> Task:
+        """Validate an incoming task against the one durable admission identity.
+
+        The persisted fingerprint is authoritative when present. A stale
+        fingerprint from admission-identity v1 is accepted only under the
+        explicit legacy rule: the full decoded contract and the durable
+        autonomy label must also match. The stale identity itself is never
+        rewritten as a side effect of admission.
+        """
+        row = await self._store.get(spec.id)
+        if row is None:
+            raise KeyError(f"Task not found: {spec.id}")
+        current = _deserialize(row)
+        stored = row.get("admission_fingerprint")
+        incoming = admission_fingerprint(spec)
+        if stored == incoming:
+            return current
+        if not stored:
+            if admission_fingerprint(current) == incoming:
+                return current
+        elif (
+            admission_fingerprint(current) == incoming
+            and autonomy_value(current) == autonomy_value(spec)
+        ):
+            # Legacy v1 row: same decoded contract, so do not mint a new
+            # identity or reject a legitimate retry.
+            return current
+        raise TaskIdentityConflict(spec.id)
+
     async def create(self, spec: TaskSpec) -> Task:
         # Readiness validation must precede session allocation and the durable
         # Task row. This is a GUARD, not the transforming admission authority:
@@ -211,9 +229,7 @@ class TaskManager(TaskFinalizationMixin):
                 await result
         existing = await self._store.get(spec.id)
         if existing is not None:
-            current = _deserialize(existing)
-            _check_admission_identity(spec, current)
-            return current
+            return await self.validate_admission_identity(spec)
         await self._ensure_session(spec)
         # AUTHORITY (Durability.AUTHORITY): the durable task row is the single
         # source of truth for the task's existence and state. It commits first
@@ -244,12 +260,7 @@ class TaskManager(TaskFinalizationMixin):
                 status=TaskStatus.CREATED,
             )
         except sqlite3.IntegrityError:
-            existing = await self._store.get(spec.id)
-            if existing is None:
-                raise
-            current = _deserialize(existing)
-            _check_admission_identity(spec, current)
-            return current
+            return await self.validate_admission_identity(spec)
 
         # ---- BOOKKEEPING (Durability.BOOKKEEPING), after the commit ------ #
         # Derived in-memory state (budget ledger, cancellation reset) and the

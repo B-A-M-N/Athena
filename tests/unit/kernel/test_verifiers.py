@@ -164,3 +164,27 @@ def test_model_judgment_uses_kernel_broker():
     assert _run(verifier.verify_one(task, spec)) is True
     assert calls and calls[0]["task"] == task
     assert "the result is correct" in calls[0]["user_prompt"]
+
+
+def test_model_judgment_failure_never_passes_even_when_trusted():
+    """P2-01: trusted=True governs admissibility, not failure semantics."""
+
+    async def boom(**kwargs):
+        raise RuntimeError("broker timeout")
+
+    verifier = _ModelJudgmentVerifier(
+        SimpleNamespace(), trusted=True, inference_broker=boom
+    )
+    assert _run(verifier.verify_one(_task(), VerificationSpec(type=VerificationType.MODEL_JUDGMENT, predicate="ok"))) is False
+
+
+def test_model_judgment_requires_exact_yes_decision():
+
+    for answer, expected in (("YES", True), ("YES.", True), ("YESPROBABLY", False), ("NO", False)):
+        async def broker(**kwargs):
+            return ModelResponse(
+                request_id="judge-1", model="m", provider="p", blocks=(TextBlock(text=answer),)
+            )
+
+        verifier = _ModelJudgmentVerifier(SimpleNamespace(), inference_broker=broker)
+        assert _run(verifier.verify_one(_task(), VerificationSpec(type=VerificationType.MODEL_JUDGMENT, predicate="ok"))) is expected

@@ -23,12 +23,26 @@ OUTCOME_CLAIM_PREFIX = "task_outcome:"
 
 
 def _resource_refs(result: TaskResult) -> tuple[DependencyRef, ...]:
-    """Build typed dependency refs from the result's mutation/artifact proof."""
+    """Build typed dependency refs from all available result proof.
+
+    Includes mutations, artifacts, external receipts (from dispatcher
+    receipt metadata), and capability results -- not just workspace paths.
+    """
     refs: list[DependencyRef] = []
     for mutation in result.mutations:
         refs.append(DependencyRef.workspace_path(str(mutation.resource)))
     for artifact in result.artifacts:
         refs.append(DependencyRef.artifact(str(artifact.id), artifact.hash))
+    # Capture external receipt / capability result refs from result metadata.
+    metadata = getattr(result, "metadata", None) or {}
+    receipt = metadata.get("dispatch_receipt")
+    if isinstance(receipt, dict):
+        call_id = str(receipt.get("call_id") or "")
+        if call_id:
+            refs.append(DependencyRef.capability_result(call_id))
+        external = receipt.get("external_receipt")
+        if external:
+            refs.append(DependencyRef.external_receipt(str(external)))
     return tuple(refs)
 
 
@@ -64,19 +78,48 @@ async def record_task_outcome_claim(
         return
     delivery_mode = getattr(getattr(task, "delivery", None), "mode", None)
     if delivery_mode is not None and str(getattr(delivery_mode, "value", delivery_mode)) == "REQUIRED_OUTCOME":
-        # Required delivery is part of the intended outcome; the delivery
-        # observer owns the VERIFIED promotion after receipt proof arrives.
+        # P1-03: required delivery is part of the intended outcome. Record a
+        # pending delivery-specific claim; the delivery observer owns the
+        # VERIFIED promotion after receipt proof arrives.
+        if world_state_store is None:
+            _logger.warning(
+                "task %s has no durable outcome-claim authority; skipping", result.task_id
+            )
+            return
+        claim_id = f"claim_delivery:{result.task_id}"
+        try:
+            await world_state_store.save_claim(
+                {
+                    "id": claim_id,
+                    "task_id": result.task_id,
+                    "text": f"delivery_outcome:{result.task_id}",
+                    "status": "PENDING_OBSERVATION",
+                    "evidence": {
+                        "kind": "required_delivery",
+                        "task_id": result.task_id,
+                        "status": result.status.value,
+                    },
+                    "depends_on_paths": [],
+                    "depends_on": [],
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - claim loss is bookkeeping failure
+            _logger.warning(
+                "could not record delivery outcome claim for %s: %s", result.task_id, exc
+            )
         return
     if world_state_store is None:
         _logger.warning("task %s has no durable outcome-claim authority; skipping", result.task_id)
         return
     refs = _resource_refs(result)
-    from athena.protocol.ids import new_id
+    # P1-01: deterministic claim ID keyed by task ID. Repeated observer
+    # execution upserts the same logical claim instead of minting duplicates.
+    claim_id = f"claim_outcome:{result.task_id}"
 
     try:
         await world_state_store.save_claim(
             {
-                "id": new_id("claim"),
+                "id": claim_id,
                 "task_id": result.task_id,
                 "text": f"{OUTCOME_CLAIM_PREFIX}{result.task_id}",
                 "status": "PENDING_OBSERVATION",

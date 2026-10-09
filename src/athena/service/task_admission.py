@@ -13,12 +13,16 @@ __all__ = ["admit_task_spec"]
 async def admit_task_spec(service: Any, spec: Any, *, trusted: bool = False) -> Any:
     """Normalize, readiness-check, and metadata-validate a pre-built task."""
     ports = getattr(service, "_task_intake", None)  # architecture-lint: allow domain-host-attribute-reachthrough
+    committed_effects = None
     if ports is not None and hasattr(ports, "_ports"):
         try:
-            await ports._ports.committed_effects(spec.id)
+            committed_effects = await ports._ports.committed_effects(spec.id)
         except (AttributeError, TypeError, ValueError):
-            pass
-    normalized = service.normalize_spec(spec, trusted=trusted)
+            # P1-05: a failed store read is unknown, not "no effects".
+            committed_effects = None
+    normalized = service.normalize_spec(
+        spec, trusted=trusted, has_committed_effect_receipts=committed_effects
+    )
     await service.require_task_ready(normalized)
     if not trusted:
         metadata = dict(normalized.metadata or {})

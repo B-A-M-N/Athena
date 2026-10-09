@@ -5,20 +5,25 @@ from athena.protocol.tasks import (
     Criterion,
     VerificationSpec,
     VerificationType,
+    VerificationIndependence,
     EvidenceAuthority,
     TaskSpec,
     WorkspaceSpec,
 )
 
 
-def _criterion(independence: str) -> Criterion:
+def _criterion(independence: str | VerificationIndependence) -> Criterion:
+    required = (
+        independence if isinstance(independence, VerificationIndependence)
+        else VerificationIndependence(independence)
+    )
     return Criterion(
         id="c1",
         description="must verify independently",
         verification=VerificationSpec(
             type=VerificationType.COMMAND,
             command="true",
-            required_independence=independence,
+            required_independence=required,
             evidence_authority=EvidenceAuthority.PROJECT_DERIVED,
         ),
     )
@@ -61,7 +66,10 @@ def test_independent_oracle_rejects_same_environment_identity():
     assert results == [False]
 
 
-def test_independent_oracle_accepts_distinct_environment_identity():
+def test_independent_oracle_accepts_trusted_provenance():
+    class _TrustedEnv:
+        independent_oracle = True
+
     class _AlwaysTrueVerifier:
         _dispatcher = None
 
@@ -76,10 +84,42 @@ def test_independent_oracle_accepts_distinct_environment_identity():
         verifier.verify(
             _task("local"),
             (_criterion("INDEPENDENT_ORACLE"),),
-            verification_environment=_Env("container"),
+            verification_environment=_TrustedEnv(),
         )
     )
     assert results == [True]
+
+
+def test_independent_oracle_rejects_different_label_without_provenance():
+    """P1-02: a different backend label alone is not mechanism separation."""
+    class _AlwaysTrueVerifier:
+        _dispatcher = None
+
+    verifier = CompositeVerifier()
+    verifier._command = _AlwaysTrueVerifier()
+    import asyncio
+
+    results = asyncio.run(
+        verifier.verify(
+            _task("local"),
+            (_criterion("INDEPENDENT_ORACLE"),),
+            verification_environment=_Env("container"),
+        )
+    )
+    assert results == [False]
+
+
+def test_unknown_independence_value_fails_closed():
+    class _AlwaysTrueVerifier:
+        _dispatcher = None
+
+    verifier = CompositeVerifier()
+    verifier._command = _AlwaysTrueVerifier()
+    spec = _criterion("NONE").verification
+    object.__setattr__(spec, "required_independence", "STRONG")  # type: ignore[arg-type]
+    from athena.kernel.verification_independence import _independence_satisfied
+
+    assert _independence_satisfied(spec, _task("local"), None, "c1") is False
 
 
 def test_none_independence_uses_producer_channel_normally():
@@ -99,3 +139,16 @@ def test_none_independence_uses_producer_channel_normally():
         )
     )
     assert results == [True]
+
+
+def test_identical_commands_with_different_independence_have_distinct_cache_ids():
+    """P1-02: assurance floor is part of the proof-cache identity."""
+    from athena.kernel.verifiers import _verification_semantic_id
+
+    base = VerificationSpec(type=VerificationType.COMMAND, command="pytest -q")
+    independent = VerificationSpec(
+        type=VerificationType.COMMAND,
+        command="pytest -q",
+        required_independence=VerificationIndependence.INDEPENDENT_ORACLE,
+    )
+    assert _verification_semantic_id(base) != _verification_semantic_id(independent)

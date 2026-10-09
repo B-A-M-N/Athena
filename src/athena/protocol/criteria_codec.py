@@ -13,6 +13,7 @@ from typing import Any, Mapping
 from athena.protocol.tasks import (
     Criterion,
     EvidenceAuthority,
+    VerificationIndependence,
     VerificationSpec,
     VerificationType,
 )
@@ -128,8 +129,9 @@ def decode_criteria(raw: Any, *, trusted_authority: bool = False) -> tuple[Crite
                 path=verification_data.get("path"),
                 predicate=verification_data.get("predicate"),
                 capability=verification_data.get("capability"),
-                required_independence=str(
-                    verification_data.get("required_independence") or "NONE"
+                required_independence=VerificationIndependence(
+                    verification_data.get("required_independence")
+                    or VerificationIndependence.NONE.value
                 ),
                 evidence_authority=_authority(
                     verification_data.get("evidence_authority"),

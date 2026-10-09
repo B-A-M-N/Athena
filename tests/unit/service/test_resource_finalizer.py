@@ -232,3 +232,43 @@ async def test_parked_retain_policy_releases_after_ttl():
     assert terminal.calls == 1
     assert events[-1]["mode"] == "retain_expired"
     await finalizer.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_legacy_close_result_cannot_confirm_with_pending_or_remaining_resources():
+    """P0-05: confirmation is derived from every unresolved category."""
+    from athena.service.resource_close_evidence import _close_evidence
+
+    class _Legacy:
+        confirmed = True
+        closed_sessions = ("closed",)
+        remaining_sessions = ("survivor",)
+        pending_runtime_cancellations = ("runtime-a",)
+        unproven_process_kills = ()
+
+    evidence = _close_evidence("execution", "task-close", _Legacy())
+    assert evidence["confirmed"] is False
+    assert evidence["unproven"] == [
+        {"session_id": "survivor", "kind": "remaining"},
+        {"runtime": "runtime-a", "kind": "pending_cancellation"},
+    ]
+
+
+def test_typed_close_result_cannot_represent_contradictory_confirmation():
+    """P0-05: the typed close contract derives confirmation, never trusts it."""
+    contradictory = TaskResourceCloseResult(
+        task_id="task-contradiction",
+        resource_type="terminal",
+        resource_ids=("survivor",),
+        closed_ids=(),
+        unproven=({"resource_id": "survivor", "error": "still alive"},),
+    )
+    assert contradictory.confirmed is False
+    errored = TaskResourceCloseResult(
+        task_id="task-contradiction",
+        resource_type="terminal",
+        resource_ids=("survivor",),
+        closed_ids=(),
+        errors=({"resource_id": "survivor", "error": "close failed"},),
+    )
+    assert errored.confirmed is False

@@ -153,6 +153,18 @@ class Durability(str, enum.Enum):
     BOOKKEEPING = "bookkeeping"
 
 
+class VerificationIndependence(str, enum.Enum):
+    """F4/P1-02: typed independence floor for a verification oracle.
+
+    NONE accepts producer-channel evidence. INDEPENDENT_ORACLE requires
+    trusted provenance establishing actual mechanism separation from the
+    producer, not merely a different label.
+    """
+
+    NONE = "NONE"
+    INDEPENDENT_ORACLE = "INDEPENDENT_ORACLE"
+
+
 class VerificationType(str, enum.Enum):
     COMMAND = "command"
     FILE = "file"
@@ -188,10 +200,8 @@ class VerificationSpec:
     # Typed provenance (audit item 5). Determines proof independence.
     # Only trusted service code may set TRUSTED_ACCEPTANCE.
     evidence_authority: EvidenceAuthority = EvidenceAuthority.PROJECT_DERIVED
-    # F4: required verifier independence from the producing mechanism.
-    # NONE accepts producer-channel evidence; INDEPENDENT_ORACLE requires that
-    # the verification environment identity differ from the producer's.
-    required_independence: str = "NONE"
+    # F4/P1-02: required verifier independence from the producing mechanism.
+    required_independence: VerificationIndependence = VerificationIndependence.NONE
 
 
 @dataclass(frozen=True)
@@ -635,6 +645,7 @@ __all__ = [
     "PAUSED_STATUSES",
     "AutonomyLevel",
     "VerificationType",
+    "VerificationIndependence",
     "VerificationSpec",
     "Criterion",
     "ContextRef",

@@ -159,9 +159,12 @@ def test_corrective_downgrade_requires_no_effect_receipts():
         verification_floor=VerificationStrength.NONE,
         work_intent=WorkIntent.OBSERVATION,
     )
-    # Corrective downgrade allowed: no effect receipts, newer version
+    # Corrective downgrade allowed: proven no effect receipts, newer version
     result = merge_plans_monotonic(persisted, derived, current_admission_version=2, has_effect_receipts=False)
     assert result.work_class is ProtocolWorkClass.NON_CODING
+    # P1-05: unknown receipt state never authorizes downgrade.
+    result_unknown = merge_plans_monotonic(persisted, derived, current_admission_version=2, has_effect_receipts=None)
+    assert result_unknown.work_class is ProtocolWorkClass.COMPLEX_CODING
     # Monotonic rule preserved when effect receipts exist
     result2 = merge_plans_monotonic(persisted, derived, current_admission_version=2, has_effect_receipts=True)
     assert result2.work_class is ProtocolWorkClass.COMPLEX_CODING

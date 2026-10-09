@@ -320,10 +320,15 @@ class _ModelJudgmentVerifier:
                 if isinstance(block, TextBlock) and block.text
             ]
             answer = " ".join(text_parts).strip().upper()
-            return answer.startswith("YES")
+            # P2-01: exact validated decision only. "YES..." prefixes and
+            # noisy answers cannot become a pass.
+            return answer in {"YES", "YES."}
         except Exception as exc:  # rationale: boundary converts subordinate failure into observable recovery/fallback
             _logger.warning("model judgment: inference failed: %s", exc)
-            return self._trusted
+            # P2-01: trust governs admissibility of a successful judgment, not
+            # whether a failed request magically passes. Verification failure
+            # is the only fail-closed terminal outcome here.
+            return False
 
 class _ManualVerifier:
     """Manual criteria are never auto-satisfied; user must verify."""
@@ -478,8 +483,13 @@ class CompositeVerifier:
         return results
 
 def _verification_semantic_id(spec: VerificationSpec) -> str:
-    """Identify equivalent probes without depending on object identity."""
-    return verification_proof_id(spec)
+    """Identify equivalent probes without depending on object identity.
+
+    P1-02: the independence requirement is part of the proof identity.
+    Two identical commands with different assurance floors must not share
+    a cached result.
+    """
+    return f"{verification_proof_id(spec)}:{spec.required_independence.value}"
 
 def _task_verification_environment(task: TaskSpec) -> Any:
     """Rebuild a service-approved verification environment from task state."""

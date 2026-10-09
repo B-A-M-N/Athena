@@ -54,7 +54,9 @@ class DeliveryManager:
         adapters: dict[str, DeliveryAdapter] | None = None,
         max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
         base_backoff_s: float = _DEFAULT_BASE_BACKOFF_S,
+        world_state_store: Any = None,
     ) -> None:
+        self._world_state_store = world_state_store
         self._max_attempts = max(1, int(max_attempts))
         self._base_backoff_s = max(0.0, float(base_backoff_s))
         self._adapters: dict[str, DeliveryAdapter] = {}
@@ -208,6 +210,36 @@ class DeliveryManager:
         except Exception as exc:  # noqa: BLE001 - bookkeeping must not propagate
             _logger.warning(
                 "delivery receipt for task %s could not be recorded: %s",
+                result.task_id,
+                exc,
+            )
+        await self._settle_required_delivery_claim(task, result, outcome)
+
+    async def _settle_required_delivery_claim(
+        self, task: TaskSpec, result: TaskResult, outcome: DeliveryOutcome
+    ) -> None:
+        """Settle the required-delivery outcome claim from receipt evidence.
+
+        P1-03: successful delivery promotes the pending delivery claim to
+        VERIFIED. Failure keeps it pending so a retry/reconciliation can
+        still settle it without rerunning the task.
+        """
+        delivery_mode = getattr(getattr(task, "delivery", None), "mode", None)
+        if str(getattr(delivery_mode, "value", delivery_mode)) != "REQUIRED_OUTCOME":
+            return
+        store = self._world_state_store
+        if store is None:
+            return
+        claim_id = f"claim_delivery:{result.task_id}"
+        if not outcome.ok:
+            return
+        try:
+            verify = getattr(store, "verify_outcome_claim", None)
+            if callable(verify):
+                await verify(claim_id, observation={"delivery_status": outcome.status})
+        except Exception as exc:  # noqa: BLE001 - settlement is bookkeeping
+            _logger.warning(
+                "required-delivery claim for task %s could not be settled: %s",
                 result.task_id,
                 exc,
             )

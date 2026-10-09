@@ -83,31 +83,9 @@ def derive_evidence_obligation(
         if intent == "RESPONSE":
             return EvidenceObligation(completion_proof_mode=CompletionProofMode.STATE_OR_EVIDENCE)
         required_kinds = {"execution", "mutation", "artifact"}
-        criteria = acceptance_criteria or ()
-        if _has_capability_check(criteria):
-            required_kinds.add("external_action")
         return _intent_obligation(intent, frozenset(required_kinds))
-    criteria = acceptance_criteria or ()
     required_kinds = {"execution", "mutation", "artifact"}
-    if _has_capability_check(criteria):
-        required_kinds.add("external_action")
     return _intent_obligation(_intent_value(work_intent), frozenset(required_kinds))
-
-
-def _has_capability_check(criteria: Any) -> bool:
-    """Whether any required criterion is verified by a capability check.
-
-    Such a criterion proves an external action ran, so the obligation gains
-    ``external_action`` rather than relying on execution or mutation evidence.
-    """
-    for criterion in criteria or ():
-        if not getattr(criterion, "required", False):
-            continue
-        verification = getattr(criterion, "verification", None)
-        kind = getattr(verification, "type", None)
-        if kind is not None and str(getattr(kind, "value", kind)) == "capability_check":
-            return True
-    return False
 
 
 def _intent_value(work_intent: Any | None) -> str:

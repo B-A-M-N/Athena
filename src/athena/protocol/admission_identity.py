@@ -18,12 +18,12 @@ import json
 from typing import Any
 
 from athena.protocol.task_codec import encode_task_spec
-from athena.protocol.tasks import TaskSpec
+from athena.protocol.tasks import AutonomyLevel, TaskSpec
 
 __all__ = ["ADMISSION_IDENTITY_VERSION", "TaskIdentityConflict", "admission_fingerprint"]
 
 #: Bumped when the set of fields included in the identity changes.
-ADMISSION_IDENTITY_VERSION = 1
+ADMISSION_IDENTITY_VERSION = 2
 
 _ADDED_TO_IDENTITY: tuple[str, ...] = (
     "id",
@@ -58,12 +58,18 @@ def admission_fingerprint(spec: TaskSpec) -> str:
     """Return the canonical SHA-256 admission identity for a ``TaskSpec``.
 
     Mutable lifecycle bookkeeping is excluded by construction: only the
-    authority-bearing fields listed in ``_ADDED_TO_IDENTITY`` enter the
-    fingerprint. Metadata is excluded because it is used for mutable
-    intake phase markers and bookkeeping state.
+    authority-bearing fields listed in ``_ADDED_TO_IDENTITY`` and the resolved
+    autonomy projection enter the fingerprint.  Other metadata is excluded
+    because it is used for mutable intake phase markers, recovery markers,
+    and bookkeeping state.
     """
     record = encode_task_spec(spec)
     identity: dict[str, Any] = {field: record.get(field) for field in _ADDED_TO_IDENTITY}
+    raw_autonomy = spec.metadata.get("autonomy")
+    try:
+        identity["autonomy"] = AutonomyLevel(raw_autonomy) if raw_autonomy is not None else None
+    except ValueError as exc:
+        raise ValueError(f"invalid task autonomy: {raw_autonomy!r}") from exc
     identity["__admission_identity_version"] = ADMISSION_IDENTITY_VERSION
     canonical = json.dumps(identity, sort_keys=True, default=str)
     return hashlib.sha256(canonical.encode()).hexdigest()

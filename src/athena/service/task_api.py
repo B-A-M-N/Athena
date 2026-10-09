@@ -165,19 +165,11 @@ class TaskAPI:
         metadata.setdefault("_intake_phase", "task_created")
         spec = replace(spec, metadata=metadata)
         try:
-            existing = await task_manager.get(spec.id)
+            # One boundary decides admission collision equivalence.
+            existing = await task_manager.validate_admission_identity(spec)
         except KeyError:
             existing = None
         if existing is not None:
-            # Delegate collision detection to the neutral admission identity
-            # authority rather than maintaining a second partial check here.
-            from athena.protocol.admission_identity import (
-                TaskIdentityConflict,
-                admission_fingerprint,
-            )
-
-            if admission_fingerprint(existing) != admission_fingerprint(spec):
-                raise TaskIdentityConflict(spec.id)
             if (existing.metadata or {}).get("status") == TaskStatus.CREATED.value:
                 await self._repair_created_intake(
                     existing, user_request=user_request, enqueue=enqueue

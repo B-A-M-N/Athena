@@ -95,3 +95,38 @@ class TestProjectObjectiveObligations:
     def test_proof_ids_reference_the_criterion_itself(self):
         obligations, _ = project_objective_obligations(self._task(_criterion()), ())
         assert obligations[0]["proof_ids"] == ["c1"]
+
+
+def test_capability_availability_cannot_satisfy_external_action_obligation():
+    """P1-06: registration/availability is not proof of invocation or effect."""
+    from athena.kernel.verifiers import _CapabilityCheckVerifier
+    from athena.protocol.tasks import (
+        TaskSpec,
+        VerificationSpec,
+        VerificationType,
+    )
+
+    class _AvailableFabric:
+        def has(self, capability_id, **scope):
+            return True
+
+    verifier = _CapabilityCheckVerifier(_AvailableFabric())
+    task = TaskSpec(id="task-availability", objective="do external work")
+    spec = VerificationSpec(
+        type=VerificationType.CAPABILITY_CHECK,
+        capability="external.send",
+    )
+
+    # Availability check passes, but the obligation requires external proof.
+    import asyncio
+
+    available = asyncio.run(verifier.verify_one(task, spec))
+    assert available is True
+
+    from athena.protocol.evidence import EvidenceObligation
+
+    obligation = EvidenceObligation(
+        allowed_kinds=frozenset({"external_action"}),
+        external_receipt_required=True,
+    )
+    assert not obligation.satisfied_by(())

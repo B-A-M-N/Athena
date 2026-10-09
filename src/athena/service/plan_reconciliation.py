@@ -68,7 +68,7 @@ def merge_plans_monotonic(
     derived: TaskExecutionPlan,
     *,
     current_admission_version: int | None = None,
-    has_effect_receipts: bool = False,
+    has_effect_receipts: bool | None = None,
 ) -> TaskExecutionPlan:
     """Merge persisted plan and deterministic floor without downgrade.
 
@@ -76,7 +76,8 @@ def merge_plans_monotonic(
     downgrade is legal only when the persisted plan was recorded under an older
     admission semantic version, the newer parser proves the earlier
     classification false, and durable history proves no effect-bearing
-    operation has begun.
+    operation has begun. P1-05: unknown receipt state (``None``) never
+    authorizes downgrade; only an affirmative proven ``False`` does.
     """
 
     rank = {
@@ -100,7 +101,7 @@ def merge_plans_monotonic(
     )
     if (
         newer_interpretation
-        and not has_effect_receipts
+        and has_effect_receipts is False
         and persisted.work_class.value == "complex_coding"
         and derived.work_class.value == "non_coding"
     ):

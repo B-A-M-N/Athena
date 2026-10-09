@@ -134,6 +134,7 @@ def dependency_matches(ref: DependencyRef, change: DependencyChange) -> bool:
 
 
 class ClaimStatus:
+    PENDING_OBSERVATION = "PENDING_OBSERVATION"
     VERIFIED = "VERIFIED"
     STALE = "STALE"
     CONTRADICTED = "CONTRADICTED"
