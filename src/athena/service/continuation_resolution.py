@@ -111,8 +111,21 @@ async def resolve_continuation_contract(
             "safely derive intent or evidence floor"
         ) from exc
 
+    # Detect continuation intent independently of predecessor shape. A
+    # continuation with no resolvable referent must never silently become a
+    # new observation task.
+    from athena.strategy import resolve_turn_intent
+
+    is_continuation = resolve_turn_intent(prompt).kind == "continuation"
     intent = resolve_continuation_intent(prompt, prior or [])
     if intent is None:
+        if is_continuation:
+            # P1-03: a continuation prompt must not silently degrade to
+            # OBSERVATION when no action-shaped predecessor exists (e.g. a
+            # session containing only response-shaped work).
+            raise ContinuationUnavailable(
+                "continuation prompt has no resolvable action-shaped predecessor"
+            )
         return None, None
     predecessor = next(
         (t for t in reversed(prior or []) if _task_intent(t) == intent),
@@ -132,9 +145,7 @@ async def resolve_continuation_contract(
         if merged is None:
             raise ContinuationUnavailable("continuation obligation merge produced no proof contract")
         return intent, merged
-    if _is_action_intent(intent):
-        raise ContinuationUnavailable(
-            f"continuation references action intent {intent.value} "
-            "but no durable predecessor task was found in session"
-        )
-    return intent, None
+    raise ContinuationUnavailable(
+        f"continuation references action intent {intent.value} "
+        "but no durable predecessor task was found in session"
+    )

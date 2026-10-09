@@ -483,13 +483,12 @@ class CompositeVerifier:
         return results
 
 def _verification_semantic_id(spec: VerificationSpec) -> str:
-    """Identify equivalent probes without depending on object identity.
-
-    P1-02: the independence requirement is part of the proof identity.
-    Two identical commands with different assurance floors must not share
-    a cached result.
-    """
-    return f"{verification_proof_id(spec)}:{spec.required_independence.value}"
+    """Identify equivalent probes: independence and authority are proof identity."""
+    return (
+        f"{verification_proof_id(spec)}:"
+        f"{spec.required_independence.value}:"
+        f"{spec.evidence_authority.value}"
+    )
 
 def _task_verification_environment(task: TaskSpec) -> Any:
     """Rebuild a service-approved verification environment from task state."""

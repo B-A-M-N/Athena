@@ -64,26 +64,43 @@ async def test_run_tests_then_yeah_inherits_execution_receipt():
 
 
 @pytest.mark.asyncio
-async def test_ambiguous_continue_without_prior_action_cannot_complete_from_observation():
-    """A bare continuation with no prior action-shaped work fails closed."""
+async def test_ambiguous_continue_without_prior_action_fails_closed():
+    """P1-03: a bare continuation with no action predecessor is not admitted."""
+    from athena.service.continuation_resolution import ContinuationUnavailable
+
     service = AthenaService.in_memory()
     await service.start()
     session_id = "empty-lineage"
 
     request = AgentRequest(prompt="continue")
-    spec = await service._build_task_spec(request, session_id)
-    # No inherited action intent. OBSERVATION alone must not create a
-    # satisfiable response-only contract for an action request.
-    obligation = spec.execution_plan.evidence_obligation
-    assert obligation is not None
-    # OBSERVATION-derived obligation must still require evidence (not
-    # response-only satisfiable).
-    assert obligation.requires_evidence
+    with pytest.raises(ContinuationUnavailable):
+        await service._build_task_spec(request, session_id)
+
+
+@pytest.mark.asyncio
+async def test_continuation_over_response_only_session_fails_closed():
+    """P1-03: a session with only response-shaped work has no action referent."""
+    from athena.service.continuation_resolution import ContinuationUnavailable
+
+    service = AthenaService.in_memory()
+    await service.start()
+    session_id = "response-only-lineage"
+
+    # Admit a response-shaped prior task.
+    prior_request = AgentRequest(prompt="what is the capital of France")
+    prior_spec = await service._build_task_spec(prior_request, session_id)
+    await service._task_manager.create(prior_spec)
+
+    continuation_request = AgentRequest(prompt="continue")
+    with pytest.raises(ContinuationUnavailable):
+        await service._build_task_spec(continuation_request, session_id)
 
 
 @pytest.mark.asyncio
 async def test_unrelated_session_task_is_not_continuation_target():
-    """A same-session requirement prevents cross-session inheritance."""
+    """P1-03: a same-session requirement prevents cross-session inheritance."""
+    from athena.service.continuation_resolution import ContinuationUnavailable
+
     service = AthenaService.in_memory()
     await service.start()
     prior_session = "session-a"
@@ -96,7 +113,8 @@ async def test_unrelated_session_task_is_not_continuation_target():
     await service._task_manager.create(prior_spec)
 
     continuation_request = AgentRequest(prompt="go ahead")
-    continuation_spec = await service._build_task_spec(continuation_request, continuation_session)
-    # The unrelated session task must NOT be inherited.
-    assert continuation_spec.work_intent is not None
-    assert continuation_spec.work_intent.value != "mutation"
+    # The unrelated session has no same-session action-shaped predecessor.
+    # P1-03: the continuation must fail closed rather than silently derive
+    # a different intent from nothing.
+    with pytest.raises(ContinuationUnavailable):
+        await service._build_task_spec(continuation_request, continuation_session)

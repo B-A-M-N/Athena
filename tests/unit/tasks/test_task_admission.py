@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import pytest
 
-from athena.protocol.admission_identity import TaskIdentityConflict
+from athena.protocol.admission_identity import (
+    TaskIdentityConflict,
+    admission_fingerprint,
+    admission_fingerprint_v1,
+)
 from athena.protocol.errors import ModelProviderUnconfigured
 from athena.protocol.tasks import Durability, TaskSpec
 from athena.state.database import Database
@@ -221,5 +225,117 @@ async def test_legacy_row_without_fingerprint_rejects_authority_change() -> None
                     metadata={"autonomy": "autonomous", "status": "RUNNING"},
                 )
             )
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_corrupted_v2_fingerprint_is_rejected() -> None:
+    """A corrupted v2 fingerprint must not be rescued by a matching decoded spec."""
+    db = Database(":memory:")
+    await db._ensure_ready()
+    try:
+        tasks = TaskStore(db)
+        manager = TaskManager(task_store=tasks, events=EventStore(db))
+        await tasks.insert_task(
+            "corrupt-v2",
+            None,
+            None,
+            "same work",
+            admission_fingerprint="v2:" + "0" * 64,
+            autonomy="supervised",
+            metadata={"autonomy": "supervised", "status": "RUNNING"},
+        )
+        with pytest.raises(TaskIdentityConflict):
+            await manager.create(
+                TaskSpec(
+                    id="corrupt-v2",
+                    objective="same work",
+                    metadata={"autonomy": "supervised", "status": "RUNNING"},
+                )
+            )
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_valid_v2_fingerprint_retry_succeeds() -> None:
+    """A valid v2 fingerprint retry with the same spec is idempotent."""
+    db = Database(":memory:")
+    await db._ensure_ready()
+    try:
+        tasks = TaskStore(db)
+        manager = TaskManager(task_store=tasks, events=EventStore(db))
+        spec = TaskSpec(
+            id="valid-v2",
+            objective="same work",
+            metadata={"autonomy": "supervised", "status": "RUNNING"},
+        )
+        first = await manager.create(spec)
+        second = await manager.create(spec)
+        assert first.id == second.id == "valid-v2"
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_v2_fingerprint_mismatch_rejected_even_with_same_decoded_spec() -> None:
+    """A v2 fingerprint mismatch must not be rescued by legacy equivalence."""
+    db = Database(":memory:")
+    await db._ensure_ready()
+    try:
+        tasks = TaskStore(db)
+        manager = TaskManager(task_store=tasks, events=EventStore(db))
+        await tasks.insert_task(
+            "mismatch-v2",
+            None,
+            None,
+            "different work",
+            admission_fingerprint=admission_fingerprint(
+                TaskSpec(
+                    id="mismatch-v2",
+                    objective="different work",
+                    metadata={"autonomy": "supervised"},
+                )
+            ),
+            autonomy="supervised",
+            metadata={"autonomy": "supervised", "status": "RUNNING"},
+        )
+        with pytest.raises(TaskIdentityConflict):
+            await manager.create(
+                TaskSpec(
+                    id="mismatch-v2",
+                    objective="same work",
+                    metadata={"autonomy": "supervised", "status": "RUNNING"},
+                )
+            )
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_v1_fingerprint_retry_succeeds() -> None:
+    """A v1 fingerprint from the same decoded spec is accepted as legacy."""
+    db = Database(":memory:")
+    await db._ensure_ready()
+    try:
+        tasks = TaskStore(db)
+        manager = TaskManager(task_store=tasks, events=EventStore(db))
+        spec = TaskSpec(
+            id="legacy-v1",
+            objective="same work",
+            metadata={"autonomy": "supervised", "status": "RUNNING"},
+        )
+        await tasks.insert_task(
+            "legacy-v1",
+            None,
+            None,
+            "same work",
+            admission_fingerprint="v1:" + admission_fingerprint_v1(spec).removeprefix("v1:"),
+            autonomy="supervised",
+            metadata={"autonomy": "supervised", "status": "RUNNING"},
+        )
+        result = await manager.create(spec)
+        assert result.id == "legacy-v1"
     finally:
         await db.close()

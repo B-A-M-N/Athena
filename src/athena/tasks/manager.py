@@ -18,7 +18,12 @@ from athena.protocol.errors import (
 from athena.protocol.failure import FailureInfo
 from athena.protocol.messages import utcnow
 from athena.protocol.task_codec import decode_task_spec
-from athena.protocol.admission_identity import TaskIdentityConflict, admission_fingerprint
+from athena.protocol.admission_identity import (
+    TaskIdentityConflict,
+    admission_fingerprint,
+    admission_fingerprint_v1,
+    parse_stored_fingerprint,
+)
 from athena.protocol.tasks import (
     Durability,
     TaskSpec,
@@ -201,19 +206,32 @@ class TaskManager(TaskFinalizationMixin):
         if row is None:
             raise KeyError(f"Task not found: {spec.id}")
         current = _deserialize(row)
-        stored = row.get("admission_fingerprint")
+        stored_raw = str(row.get("admission_fingerprint") or "")
+        stored_version, stored_digest = parse_stored_fingerprint(stored_raw)
         incoming = admission_fingerprint(spec)
-        if stored == incoming:
-            return current
-        if not stored:
+
+        # No stored fingerprint: separate explicit legacy-compat path. The
+        # current decoded spec must derive exactly the incoming fingerprint.
+        if stored_version == 0 and not stored_digest:
             if admission_fingerprint(current) == incoming:
                 return current
-        elif (
-            admission_fingerprint(current) == incoming
-            and autonomy_value(current) == autonomy_value(spec)
-        ):
-            # Legacy v1 row: same decoded contract, so do not mint a new
-            # identity or reject a legitimate retry.
+            raise TaskIdentityConflict(spec.id)
+
+        # Corrupted or unrecognised fingerprint encoding: fail closed.
+        if stored_version == 0:
+            raise TaskIdentityConflict(spec.id)
+
+        # v2 rows: the stored v2 fingerprint must match the incoming v2
+        # fingerprint exactly. No legacy fallback can rescue a mismatch.
+        if stored_version >= 2:
+            if stored_digest == incoming.removeprefix("v2:"):
+                return current
+            raise TaskIdentityConflict(spec.id)
+
+        # v1 rows: recompute the actual v1 projection from the decoded spec
+        # and compare against the stored v1 digest. Autonomy must also agree
+        # because v1 did not include it in the fingerprint payload.
+        if stored_digest == admission_fingerprint_v1(current) and autonomy_value(current) == autonomy_value(spec):
             return current
         raise TaskIdentityConflict(spec.id)
 

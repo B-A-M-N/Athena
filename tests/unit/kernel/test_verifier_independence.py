@@ -237,3 +237,16 @@ def test_non_selfhost_task_has_no_oracle():
     )
     result = support.resolve_verification_environment(task)
     assert result is None
+
+
+def test_identical_commands_with_different_authority_have_distinct_cache_ids():
+    """P2-01: evidence authority is part of the proof-cache identity."""
+    from athena.kernel.verifiers import _verification_semantic_id
+
+    base = VerificationSpec(type=VerificationType.COMMAND, command="pytest -q")
+    trusted = VerificationSpec(
+        type=VerificationType.COMMAND,
+        command="pytest -q",
+        evidence_authority=EvidenceAuthority.TRUSTED_ACCEPTANCE,
+    )
+    assert _verification_semantic_id(base) != _verification_semantic_id(trusted)

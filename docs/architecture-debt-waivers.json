@@ -1,25 +1,3 @@
 {
-  "waivers": [
-    {
-      "family": "python",
-      "path": "evidence.py",
-      "old_budget": 158,
-      "new_budget": 163,
-      "rationale": "P0-04: explicitly present dispatch receipts now fail closed instead of downgrading to legacy proof; the boundary rule requires a short branch."
-    },
-    {
-      "family": "python",
-      "path": "worldstate/store.py",
-      "old_budget": 184,
-      "new_budget": 202,
-      "rationale": "P1-01/P0: durable promotion boundary extracted; observation validation and evidence persistence added."
-    },
-    {
-      "family": "python",
-      "path": "delivery/manager.py",
-      "old_budget": 222,
-      "new_budget": 232,
-      "rationale": "P1-03: required-delivery receipt settlement; P0: settlement survives missing event log."
-    }
-  ]
+  "waivers": []
 }

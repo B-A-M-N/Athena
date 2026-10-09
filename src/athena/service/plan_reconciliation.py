@@ -38,7 +38,6 @@ from athena.protocol.tasks import (
     WorkClass as ProtocolWorkClass,
     SpeculationDepth as ProtocolSpeculationDepth,
 )
-from athena.protocol.evidence import WorkIntent
 from athena.service.evidence_obligation import merge_evidence_obligations
 
 __all__ = ["merge_plans_monotonic"]
@@ -80,20 +79,11 @@ def merge_plans_monotonic(
     authorizes downgrade; only an affirmative proven ``False`` does.
     """
 
-    rank = {
-        None: -1,
-        WorkIntent.RESPONSE: 0,
-        WorkIntent.OBSERVATION: 1,
-        WorkIntent.ARTIFACT: 2,
-        WorkIntent.EXECUTION: 3,
-        WorkIntent.MUTATION: 4,
-        WorkIntent.EXTERNAL_ACTION: 5,
-    }
-    # F1: corrective downgrade — when a newer admission interpretation proves
-    # the old classification was a false positive AND no effect-bearing
-    # receipts exist, the persisted plan may be corrected down.  This is
-    # NOT the generic "may never downgrade" path; it is a bounded correction
-    # for intent-parser false positives detected by the newer authority.
+    # P2-02: work intents are semantic categories, not a monotonic strength
+    # hierarchy. A generic rank comparison can silently replace a specific
+    # governing intent with a higher-ranked but semantically different one.
+    # Correct behavior: preserve the original governing intent; only the
+    # bounded correction below may change it.
     persisted_version = int(getattr(persisted, "admission_intent_version", 0) or 0)
     newer_interpretation = (
         current_admission_version is not None
@@ -113,12 +103,11 @@ def merge_plans_monotonic(
     # not having one rather than acquiring a derived value it never admitted.
     if persisted.work_intent is None:
         work_intent = None
-    elif persisted.work_intent is not WorkIntent.RESPONSE:
-        work_intent = persisted.work_intent
     else:
-        work_intent = derived.work_intent
-    if work_intent is not None and rank[derived.work_intent] > rank[persisted.work_intent]:
-        work_intent = derived.work_intent
+        # P2-02: the persisted governing intent is preserved. A different
+        # derived intent is not automatically "stronger"; silently upgrading
+        # would change the admitted objective's semantics.
+        work_intent = persisted.work_intent
     return TaskExecutionPlan(
         admission_intent_version=(
             current_admission_version if current_admission_version is not None else persisted_version

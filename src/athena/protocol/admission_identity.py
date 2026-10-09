@@ -20,7 +20,13 @@ from typing import Any
 from athena.protocol.task_codec import encode_task_spec
 from athena.protocol.tasks import AutonomyLevel, TaskSpec
 
-__all__ = ["ADMISSION_IDENTITY_VERSION", "TaskIdentityConflict", "admission_fingerprint"]
+__all__ = [
+    "ADMISSION_IDENTITY_VERSION",
+    "TaskIdentityConflict",
+    "admission_fingerprint",
+    "admission_fingerprint_v1",
+    "parse_stored_fingerprint",
+]
 
 #: Bumped when the set of fields included in the identity changes.
 ADMISSION_IDENTITY_VERSION = 2
@@ -72,4 +78,39 @@ def admission_fingerprint(spec: TaskSpec) -> str:
         raise ValueError(f"invalid task autonomy: {raw_autonomy!r}") from exc
     identity["__admission_identity_version"] = ADMISSION_IDENTITY_VERSION
     canonical = json.dumps(identity, sort_keys=True, default=str)
-    return hashlib.sha256(canonical.encode()).hexdigest()
+    return f"v{ADMISSION_IDENTITY_VERSION}:{hashlib.sha256(canonical.encode()).hexdigest()}"
+
+
+def admission_fingerprint_v1(spec: TaskSpec) -> str:
+    """Return the legacy admission-identity v1 SHA-256 for ``TaskSpec``.
+
+    Preserved for restart-safe legacy-row validation. v1 did not include the
+    resolved autonomy projection in the identity payload; it relied on the
+    durable autonomy column as a separate gate.
+    """
+    record = encode_task_spec(spec)
+    identity: dict[str, Any] = {field: record.get(field) for field in _ADDED_TO_IDENTITY}
+    identity["__admission_identity_version"] = 1
+    canonical = json.dumps(identity, sort_keys=True, default=str)
+    return f"v{ADMISSION_IDENTITY_VERSION}:{hashlib.sha256(canonical.encode()).hexdigest()}"
+
+
+def parse_stored_fingerprint(stored: str) -> tuple[int, str]:
+    """Decode a persisted fingerprint into ``(version, digest)``.
+
+    Returns ``(0, "")`` for absent fingerprints. Version-prefixed forms are
+    authoritative; a bare 64-character hex digest is treated as the original
+    v1 encoding. Any other shape is corrupted and must not be trusted.
+    """
+    value = str(stored or "").strip()
+    if not value:
+        return (0, "")
+    if value.startswith("v2:"):
+        digest = value[len("v2:"):]
+        return (2, digest) if len(digest) == 64 else (0, "")
+    if value.startswith("v1:"):
+        digest = value[len("v1:"):]
+        return (1, digest) if len(digest) == 64 else (0, "")
+    if len(value) == 64 and all(ch in "0123456789abcdef" for ch in value.lower()):
+        return (1, value.lower())
+    return (0, "")

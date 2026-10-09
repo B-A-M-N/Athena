@@ -347,3 +347,36 @@ async def test_tick_run_now_and_duplicate_event_delivery_share_claim_boundary() 
         await restarted.stop()
     finally:
         await db.close()
+
+
+def test_work_intent_is_not_replaced_by_higher_rank():
+    """P2-02: a different derived intent must not silently replace the persisted one."""
+    from athena.protocol.evidence import WorkIntent
+    from athena.protocol.tasks import (
+        MutationMode,
+        SpeculationDepth,
+        TaskExecutionPlan,
+        VerificationStrength,
+        WorkClass,
+    )
+    from athena.service.plan_reconciliation import merge_plans_monotonic
+
+    persisted = TaskExecutionPlan(
+        work_class=WorkClass.NON_CODING,
+        speculation_depth=SpeculationDepth.NONE,
+        isolation_floor=MutationMode.DIRECT,
+        verification_floor=VerificationStrength.NONE,
+        work_intent=WorkIntent.ARTIFACT,
+    )
+    derived = TaskExecutionPlan(
+        work_class=WorkClass.NON_CODING,
+        speculation_depth=SpeculationDepth.NONE,
+        isolation_floor=MutationMode.DIRECT,
+        verification_floor=VerificationStrength.NONE,
+        work_intent=WorkIntent.EXTERNAL_ACTION,
+    )
+    merged = merge_plans_monotonic(persisted, derived)
+    # P2-02: the persisted governing intent is preserved. A different derived
+    # intent is not automatically "stronger"; EXTERNAL_ACTION's higher numeric
+    # rank must not silently replace ARTIFACT.
+    assert merged.work_intent is WorkIntent.ARTIFACT
