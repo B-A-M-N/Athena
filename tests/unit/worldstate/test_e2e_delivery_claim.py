@@ -1,5 +1,3 @@
-import asyncio
-import pytest
 
 from athena.state.database import Database
 from athena.worldstate import WorldStateStore
@@ -9,13 +7,16 @@ from athena.delivery.settlement import settle_required_delivery_claim
 
 
 async def _open(path):
+    import os
+    if os.path.exists(path):
+        os.remove(path)
     db = Database(path)
     await db._ensure_ready()
     return db
 
 
 async def test_end_to_end_required_delivery_claim():
-    db = await _open(str(__import__("pathlib").Path("/tmp/e2e_ws.db")))
+    db = await _open(str(__import__("pathlib").Path(__import__("tempfile").gettempdir()) / "athena_e2e_test.db"))
     store = WorldStateStore(db)
     task = type("T", (), {"delivery": DeliverySpec(channel="webhook", destination="http://x", mode=DeliveryMode.REQUIRED_OUTCOME), "session_id": None})()
     result = TaskResult(task_id="t1", status=TaskStatus.COMPLETE)
