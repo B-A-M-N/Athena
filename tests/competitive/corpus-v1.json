@@ -150,6 +150,14 @@
       "activation_preflight": true
     },
     {
+      "id": "no-adaptive-recovery",
+      "fusion": true,
+      "generated_tools": true,
+      "skill_retrieval": true,
+      "activation_preflight": true,
+      "adaptive_recovery": false
+    },
+    {
       "id": "no-fusion",
       "fusion": false,
       "generated_tools": true,

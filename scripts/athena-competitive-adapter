@@ -185,6 +185,12 @@ async def _run_fixture(case: dict, configuration: dict, workspace: Path) -> dict
                 metadata={
                     "competitive_case": case["id"],
                     "competitive_configuration": configuration.get("id", "full"),
+                    "speculation_recovery_attempts": (
+                        0 if not configuration.get("adaptive_recovery", True) else 1
+                    ),
+                    "generated_recovery_attempts": (
+                        0 if not configuration.get("adaptive_recovery", True) else 1
+                    ),
                 },
             ),
             wait=False,

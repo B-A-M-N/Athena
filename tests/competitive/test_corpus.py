@@ -52,6 +52,7 @@ def test_corpus_declares_matched_conditions_and_all_ablations():
         "no-generated-tools",
         "no-skill-retrieval",
         "no-activation-preflight",
+        "no-adaptive-recovery",
     }
     assert CORPUS["oracle_contract"]["failed_and_partial_runs_preserved"] is True
     assert set(CORPUS["metrics"]) == {
