@@ -77,3 +77,6 @@ native-desktop-acceptance.json
 
 # Local-only HarvardCodex orchestration profile
 .harvardcodex/
+
+# Host-qualification receipts are local-run evidence; committed separately by operators
+evidence/host-qualification/
