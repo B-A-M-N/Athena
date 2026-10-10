@@ -1,4 +1,8 @@
+from pathlib import Path
+
 from athena.release.gates import candidate_commands, release_commands
+
+ROOT = Path(__file__).parents[3]
 
 
 def test_candidate_gate_has_no_live_hermes_dependency():
@@ -67,3 +71,25 @@ def test_python_release_lanes_use_frozen_uv_interpreter():
 def test_uv_lock_check_uses_the_resolved_release_uv():
     lanes = dict(release_commands("/opt/athena/uv", skip_e2e=False, bootstrap=False))
     assert lanes["uv-lock-check"] == ["/opt/athena/uv", "lock", "--check", "--offline"]
+
+
+def test_missing_live_credentials_cannot_create_success_receipt():
+    """A competitive benchmark without provider credentials must report environment unavailable, not success."""
+    import importlib.machinery
+    import importlib.util
+    import sys
+
+    loader = importlib.machinery.SourceFileLoader("competitive_benchmark_gate", str(ROOT / "scripts" / "competitive-benchmark"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    loader.exec_module(module)
+
+    source = (ROOT / "scripts" / "competitive-benchmark").read_text(encoding="utf-8")
+    # A benchmark with missing credentials must produce status blocked/unavailable
+    assert '"status": "blocked"' in source or '"status": "failed"' in source
+    # release_qualified must require actual oracle evidence, not just status==complete
+    assert "release_qualified" in source
+    assert "eligible_as_complete" in source
+    assert "independent_oracle" in source

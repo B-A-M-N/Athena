@@ -53,11 +53,14 @@ def _metrics(record: dict) -> dict:
     return {key: source.get(key) for key in REQUIRED_METRICS}
 
 
-def _pristine_fixture(case: dict, run_root: Path) -> Path:
+def _pristine_fixture(case: dict, run_root: Path, run_id: str = "") -> Path:
     fixture_root = ROOT / "tests" / "competitive" / "fixtures"
     fixture = str((case.get("setup") or {}).get("fixture") or "")
     source = fixture_root / fixture
-    target = run_root / f"baseline-{case['id']}"
+    parts = [f"baseline-{case['id']}"]
+    if run_id:
+        parts.append(run_id)
+    target = run_root / "-".join(parts)
     if target.exists():
         import shutil
         shutil.rmtree(target)
@@ -205,7 +208,12 @@ async def _run(args: argparse.Namespace) -> int:
     except (OSError, subprocess.TimeoutExpired):
         hermes_version = ""
     pinned_release = args.hermes_release or str(corpus.get("hermes", {}).get("release") or "")
+    benchmark_run_id = os.environ.get(
+        "ATHENA_COMPETITIVE_RUN_ID",
+        os.environ.get("ATHENA_RELEASE_RUN_ID", f"benchmark-{int(time.time())}"),
+    )
     matched = {
+        "benchmark_run_id": benchmark_run_id,
         "hermes_release": pinned_release,
         "observed_hermes_release": hermes_version,
         "model_and_provider": os.environ.get("ATHENA_COMPETITIVE_MODEL_PROVIDER", "declared-by-adapter"),
@@ -217,7 +225,12 @@ async def _run(args: argparse.Namespace) -> int:
         "replicates": args.replicates,
         "adapter_wall_clock_budget_s": DEFAULT_ADAPTER_TIMEOUT_S,
     }
-    adapters = {"athena": _adapter(args.athena_adapter), "hermes": _adapter(args.hermes_adapter)}
+    selected_systems = [s.strip() for s in args.systems.split(",") if s.strip()]
+    adapters = {}
+    if "athena" in selected_systems:
+        adapters["athena"] = _adapter(args.athena_adapter)
+    if "hermes" in selected_systems:
+        adapters["hermes"] = _adapter(args.hermes_adapter)
     reports: list[dict] = []
     matrix_deadline = time.monotonic() + float(args.matrix_timeout)
     # A live matrix runs for hours. Persist every completed run immediately so
@@ -279,6 +292,10 @@ async def _run(args: argparse.Namespace) -> int:
                     "configuration": dict(config),
                     "matched_conditions": matched,
                 }
+                # Each run gets a unique identity so its workspace and oracle
+                # result are bound to that exact replicate, not a shared path.
+                run_identity = f"{benchmark_run_id}-{replicate}-{system}-{config['id']}-{case['id']}"
+                os.environ["ATHENA_COMPETITIVE_RUN_ID"] = run_identity
                 record = adapter(payload)
                 record["run"] = {
                     "system": system,
@@ -303,6 +320,7 @@ async def _run(args: argparse.Namespace) -> int:
             baseline_workspace = _pristine_fixture(
                 case,
                 Path(os.environ.get("ATHENA_COMPETITIVE_RUN_ROOT", "/tmp/athena-competitive-runs")),
+                run_id=record.get("run", {}).get("replicate") or "",
             )
             baseline = _independent_oracle(
                 args.oracle_command,
@@ -448,8 +466,10 @@ async def _run(args: argparse.Namespace) -> int:
             "partial": sum(r.get("status") in {"partial", "paused"} for r in reports),
             "blocked": sum(r.get("status") in {"blocked", "unavailable"} for r in reports),
         },
+        "athena_only_baseline": "hermes" not in adapters,
         "release_qualified": bool(
-            pinned_release
+            "hermes" in adapters
+            and pinned_release
             and matched["observed_hermes_release"] == pinned_release
             and matched["model_and_provider"] != "declared-by-adapter"
             and matched["permissions"] != "declared-by-adapter"
@@ -473,7 +493,12 @@ async def _run(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--athena-adapter", required=True)
-    parser.add_argument("--hermes-adapter", required=True)
+    parser.add_argument("--hermes-adapter", required=False, default="true")
+    parser.add_argument(
+        "--systems",
+        default="athena,hermes",
+        help="Comma-separated systems to run (default: athena,hermes; use 'athena' for baseline-only).",
+    )
     parser.add_argument("--corpus", type=Path, default=CORPUS_PATH)
     parser.add_argument("--output", type=Path, default=Path("competitive-benchmark.json"))
     parser.add_argument(

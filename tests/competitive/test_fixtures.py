@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -145,7 +146,6 @@ def test_materialize_excludes_generated_bytecode_from_fixtures(tmp_path):
 
 def test_each_system_gets_an_isolated_workspace(tmp_path, monkeypatch):
     """Sharing one workspace lets the first system solve the task for the second."""
-    import json as _json
     import subprocess
     import sys
 
@@ -164,7 +164,7 @@ def test_each_system_gets_an_isolated_workspace(tmp_path, monkeypatch):
                 "--configuration",
                 '{"id":"full"}',
             ],
-            input=_json.dumps(
+            input=json.dumps(
                 {"case": {"id": "unfamiliar-repository-bug-fix"}, "configuration": {"id": "full"}}
             ),
             text=True,
@@ -172,7 +172,7 @@ def test_each_system_gets_an_isolated_workspace(tmp_path, monkeypatch):
             check=True,
             timeout=60,
         )
-        return _json.loads(out.stdout)["metadata"]["workspace"]
+        return json.loads(out.stdout)["metadata"]["workspace"]
 
     athena = workspace_for(
         str(Path(__file__).parents[2] / "scripts" / "athena-competitive-adapter")
@@ -183,3 +183,41 @@ def test_each_system_gets_an_isolated_workspace(tmp_path, monkeypatch):
 
     assert athena != hermes, "systems must not share a starting repository"
     assert "athena" in athena and "hermes" in hermes
+
+
+def test_replicates_cannot_share_or_overwrite_oracle_workspaces(tmp_path, monkeypatch):
+    """Two replicates that produce different outcomes must retain distinct workspaces."""
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("ATHENA_COMPETITIVE_RUN_ROOT", str(tmp_path))
+    monkeypatch.setenv("ATHENA_COMPETITIVE_TIMEOUT", "1")
+
+    def workspace_for_run_id(run_id: str) -> str:
+        out = subprocess.run(
+            [
+                sys.executable,
+                str(Path(__file__).parent / "run_fixture.py"),
+                "--adapter",
+                str(Path(__file__).parents[2] / "scripts" / "athena-competitive-adapter"),
+                "--case",
+                "unfamiliar-repository-bug-fix",
+                "--configuration",
+                '{"id":"full"}',
+            ],
+            input=json.dumps(
+                {"case": {"id": "unfamiliar-repository-bug-fix"}, "configuration": {"id": "full"}}
+            ),
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=60,
+            env={**os.environ, "ATHENA_COMPETITIVE_RUN_ID": run_id},
+        )
+        return json.loads(out.stdout)["metadata"]["workspace"]
+
+    ws1 = workspace_for_run_id("benchmark-run-1")
+    ws2 = workspace_for_run_id("benchmark-run-2")
+    assert ws1 != ws2, "replicates must not share workspaces"
+    assert "benchmark-run-1" in ws1 and "benchmark-run-2" in ws2
+

@@ -13,27 +13,54 @@ unavailable() {
   exit 0
 }
 
-command -v xvfb-run >/dev/null || {
-  unavailable 'xvfb-run is unavailable'
-}
-command -v xdotool >/dev/null || {
-  unavailable 'xdotool is unavailable'
-}
-command -v xclip >/dev/null || {
-  unavailable 'xclip is unavailable'
-}
-command -v xdpyinfo >/dev/null || {
-  unavailable 'xdpyinfo is unavailable'
-}
-if ! xvfb-run -a -s '-screen 0 1280x800x24 -ac' xdpyinfo >/dev/null 2>&1; then
-  unavailable 'Xvfb cannot create a usable display'
+# Probe inherited display first; fall back to Xvfb only when needed.
+DISPLAY_MODE=current
+if ! cargo build --release --manifest-path native/Cargo.toml --locked --offline >/dev/null 2>&1; then
+  unavailable 'native binary build failed'
+fi
+native_bin="$repo_root/native/target/release/athena-terminal"
+if ! "$native_bin" --probe-display >/dev/null 2>&1; then
+  DISPLAY_MODE=xvfb
 fi
 
-cargo build --release --manifest-path native/Cargo.toml --locked --offline >/dev/null
-native_bin="$repo_root/native/target/release/athena-terminal"
+if [[ "$DISPLAY_MODE" == "xvfb" ]]; then
+  command -v xvfb-run >/dev/null || {
+    unavailable 'inherited display unusable and xvfb-run is unavailable'
+  }
+  command -v xdotool >/dev/null || {
+    unavailable 'xdotool is unavailable'
+  }
+  command -v xclip >/dev/null || {
+    unavailable 'xclip is unavailable'
+  }
+  command -v xdpyinfo >/dev/null || {
+    unavailable 'xdpyinfo is unavailable'
+  }
+  if ! xvfb-run -a -s '-screen 0 1280x800x24 -ac' xdpyinfo >/dev/null 2>&1; then
+    unavailable 'inherited display unusable and Xvfb cannot create a usable display'
+  fi
+fi
+
+# In inherited-display mode we still need the X11 automation tools.
+if [[ "$DISPLAY_MODE" == "current" ]]; then
+  command -v xdotool >/dev/null || {
+    unavailable 'xdotool is unavailable'
+  }
+  command -v xclip >/dev/null || {
+    unavailable 'xclip is unavailable'
+  }
+fi
+
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
-xvfb-run -a -s '-screen 0 1280x800x24 -ac' bash -c '
+run_with_display() {
+  case "$DISPLAY_MODE" in
+    current) "$@" ;;
+    xvfb) xvfb-run -a -s '-screen 0 1280x800x24 -ac' "$@" ;;
+  esac
+}
+
+run_with_display bash -c '
     set -euo pipefail
     native_bin="$1"
     capture="$2"

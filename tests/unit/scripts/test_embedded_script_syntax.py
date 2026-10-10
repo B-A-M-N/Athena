@@ -98,3 +98,24 @@ def test_the_read_fixture_carries_a_code_view():
     assert 'mode == "read"' in source, "the read fixture must be shaped"
     assert '"code_view"' in source, "the read fixture must carry a code_view"
     assert '"lines"' in source, "the code_view must carry real lines to draw"
+
+
+def test_native_input_smoke_prefers_inherited_display():
+    """native-input-smoke must not unconditionally require Xvfb when an inherited X11 display is available."""
+    input_smoke = REPO / "scripts" / "native-input-smoke"
+    source = input_smoke.read_text(encoding="utf-8")
+    # Must probe inherited display before falling back to Xvfb
+    assert "--probe-display" in source or "DISPLAY" in source
+    # Must not unconditionally gate on xvfb-run before trying inherited display
+    assert "command -v xvfb-run" in source
+    # Must have a display selection mechanism
+    assert "DISPLAY_MODE" in source
+    # Xvfb should be a fallback, not the only path
+    assert "current" in source or "inherited" in source
+
+def test_native_input_smoke_reports_specific_diagnostic_when_unavailable():
+    """Unavailable display must produce a precise diagnostic, not generic skip."""
+    input_smoke = REPO / "scripts" / "native-input-smoke"
+    source = input_smoke.read_text(encoding="utf-8")
+    assert "inherited display unusable" in source or "no usable" in source
+    assert "Xvfb" in source

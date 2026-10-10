@@ -1,11 +1,3 @@
 {
-  "waivers": [
-    {
-      "family": "python",
-      "new_budget": 330,
-      "old_budget": 312,
-      "path": "kernel/termination.py",
-      "rationale": "F01 fail-closed completion proof boundary adds objective-proof check to TerminationEvaluator; budget widened from 312 to 330 with dedicated failing test pinning the boundary."
-    }
-  ]
+  "waivers": []
 }

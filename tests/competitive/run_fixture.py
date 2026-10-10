@@ -45,10 +45,14 @@ def main() -> int:
         .replace("competitive-adapter", "")
     )
     system = system or "system"
+    run_id = os.environ.get("ATHENA_COMPETITIVE_RUN_ID") or os.environ.get("ATHENA_RELEASE_RUN_ID", "")
+    parts = [args.case, configuration.get("id", "full"), system]
+    if run_id:
+        parts.append(run_id)
     workspace = _module.materialize(
         case["setup"]["fixture"],
         Path(os.environ.get("ATHENA_COMPETITIVE_RUN_ROOT", "/tmp/athena-competitive-runs"))
-        / f"{args.case}-{configuration.get('id', 'full')}-{system}",
+        / "-".join(parts),
     )
     payload = {
         "case": {

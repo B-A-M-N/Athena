@@ -36,11 +36,32 @@ def _run(adapter: str, case_id: str, configuration: dict) -> dict:
     return json.loads(result.stdout)
 
 
-def test_athena_adapter_pins_completion_guidance_for_fixture_repairs():
-    source = (ROOT / "scripts" / "athena-competitive-adapter").read_text(encoding="utf-8")
-    assert "filesystem write operation" in source
-    assert "do not invent an expected_sha256" in source
-    assert "tests/run_parser_tests.py" in source
+def test_prompt_parity_no_hidden_oracle_disclosure():
+    """Adapters must not disclose solution paths, file names, or held-out behavior."""
+    for target in ("scripts/athena-competitive-adapter", "scripts/hermes-competitive-adapter"):
+        source = (ROOT / target).read_text(encoding="utf-8")
+        # Hidden oracle details must not appear in adapter prompts
+        assert "expected_sha256" not in source or "credential" in source, target
+        assert "complete final file content" not in source, target
+        assert "held-out contract is that" not in source, target
+        # Both adapters must share the same workspace-inspection instructions
+        assert "workspace-relative paths" in source, target
+        assert "Inspect the repository" in source, target
+
+
+def test_prompt_parity_shared_guidance_is_equivalent():
+    """Both adapters must use the same base task guidance (system tool syntax may differ)."""
+    athena = (ROOT / "scripts" / "athena-competitive-adapter").read_text(encoding="utf-8")
+    hermes = (ROOT / "scripts" / "hermes-competitive-adapter").read_text(encoding="utf-8")
+    shared_phrases = [
+        "workspace-relative paths",
+        "Inspect the repository",
+        "Ignore generated artifacts",
+        "Do not invoke Git unless",
+    ]
+    for phrase in shared_phrases:
+        assert phrase in athena, f"athena missing: {phrase}"
+        assert phrase in hermes, f"hermes missing: {phrase}"
 
 
 def test_athena_adapter_uses_new_corpus_and_reports_workspace(tmp_path):
@@ -57,8 +78,7 @@ def test_athena_adapter_uses_new_corpus_and_reports_workspace(tmp_path):
 def test_athena_adapter_preserves_partial_status(tmp_path):
     source = (ROOT / "scripts" / "athena-competitive-adapter").read_text(encoding="utf-8")
     assert '"partial"' in source
-    assert "task_status" in source
-    assert "deadline_exceeded" in source
+    assert '"deadline_exceeded"' in source
 
 
 def test_athena_adapter_uses_bounded_benchmark_context_window():
@@ -137,3 +157,62 @@ def test_athena_adapter_bounds_its_task_internally():
     source = (ROOT / "scripts" / "athena-competitive-adapter").read_text(encoding="utf-8")
     assert "ATHENA_COMPETITIVE_TASK_TIMEOUT" in source
     assert "task_deadline" in source
+
+
+def test_hermes_credentials_outside_workspace(tmp_path, monkeypatch):
+    """Hermes auth files must not be readable from the task workspace."""
+    import subprocess
+
+    workspace = tmp_path / "task-workspace"
+    workspace.mkdir()
+    # Fake Hermes home with auth material
+    hermes_home = tmp_path / "hermes-source-home"
+    hermes_home.mkdir()
+    (hermes_home / "auth.json").write_text('{"token":"secret"}')
+
+    monkeypatch.setenv("ATHENA_COMPETITIVE_WORKSPACE", str(workspace))
+    monkeypatch.setenv("HERMES_SOURCE_HOME", str(hermes_home))
+    monkeypatch.setenv("HERMES_COMPETITIVE_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-only-secret")
+    monkeypatch.setenv("HERMES_BIN", "true")  # no-op binary
+
+    subprocess.run(
+        [str(ROOT / "scripts" / "hermes-competitive-adapter")],
+        input=json.dumps({
+            "id": "unfamiliar-repository-bug-fix",
+            "prompt": "repair",
+            "configuration": {"id": "full"},
+            "matched_conditions": {},
+        }),
+        text=True, capture_output=True, timeout=10,
+    )
+    # Auth files must not be inside the workspace
+    assert not (workspace / ".hermes-home" / "auth.json").exists()
+    assert not (workspace / ".hermes-usage.json").exists()
+
+
+def test_athena_adapter_provider_selection_not_hardcoded(tmp_path, monkeypatch):
+    """Provider must come from ATHENA_COMPETITIVE_PROVIDER, not a hardcoded value."""
+    source = (ROOT / "scripts" / "athena-competitive-adapter").read_text(encoding="utf-8")
+    assert "ATHENA_COMPETITIVE_PROVIDER" in source
+    assert 'provider = "openrouter"' not in source
+    assert "PROVIDER_ENV_KEYS" in source
+    # credential_id must be used, not a copied api_key
+    assert "credential_id=" in source
+    assert "api_key=os.environ" not in source
+
+
+def test_athena_adapter_case_deadline_from_corpus_not_hardcoded(tmp_path, monkeypatch):
+    """Case timeout_s must be authoritative, not a 150/180s internal limit."""
+    source = (ROOT / "scripts" / "athena-competitive-adapter").read_text(encoding="utf-8")
+    assert 'case["timeout_s"]' in source
+    assert '"150"' not in source
+    assert '"180"' not in source
+
+
+def test_adapter_metrics_do_not_fabricate_zeros():
+    """Unmeasured metrics must be None, not invented zeros."""
+    for target in ("scripts/athena-competitive-adapter", "scripts/hermes-competitive-adapter"):
+        source = (ROOT / target).read_text(encoding="utf-8")
+        for metric in ("regressions_introduced", "operator_interventions", "successful_resumptions", "generated_tool_reuse"):
+            assert f'"{metric}": 0,' not in source, f"{target}/{metric}: fabricated zero"

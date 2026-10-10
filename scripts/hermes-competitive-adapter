@@ -59,23 +59,28 @@ def run_case(case: dict, configuration: dict) -> dict:
                 "workspace": str(workspace),
             },
         }
-    hermes_home = workspace / ".hermes-home"
+    # Runtime state and credentials must live outside the agent-accessible
+    # task workspace so fixture tools cannot read authentication material.
+    hermes_home = workspace.parent / f"{workspace.name}-hermes-home"
     hermes_home.mkdir(parents=True, exist_ok=True)
     source_home = Path(os.environ.get("HERMES_SOURCE_HOME", Path.home() / ".hermes"))
     for filename in (".env", "config.yaml", "auth.json"):
         source = source_home / filename
         if source.is_file():
             shutil.copy2(source, hermes_home / filename)
-    usage_path = workspace / ".hermes-usage.json"
+    usage_path = hermes_home / "usage.json"
     model = _competitive_model()
     command = [
         hermes_bin,
         "-z",
-        f"{case['prompt']}\n\nThe starting repository is available at {workspace}. "
+        f"{case['prompt']}\n\n"
+        "The starting repository is available at the workspace root provided to you. "
         "Inspect the repository with the available file/terminal tools before editing. "
-        "Do not ask for an attachment; the repository path above is the attachment. "
-        "Avoid speculative read batches; after inspection, make the smallest required "
-        "write or patch and run the focused tests.",
+        "Do not ask for an attachment; the workspace above is the attachment. "
+        "Use only workspace-relative paths. Do not inspect or execute outside "
+        "the supplied repository. Do not invoke Git unless the workspace contains .git. "
+        "Ignore generated artifacts such as __pycache__ and .pytest_cache. "
+        "Inspect the repository before editing and run the focused tests after editing.",
         "--model",
         model,
         "--reasoning",
@@ -134,10 +139,10 @@ def run_case(case: dict, configuration: dict) -> dict:
                     "output_tokens": int(usage.get("output_tokens") or 0),
                     "total_cost_usd": usage.get("estimated_cost_usd") if usage.get("cost_status") == "known" else None,
                     "attempts": int(usage.get("api_calls") or 0),
-                    "regressions_introduced": 0,
-                    "operator_interventions": 0,
-                    "successful_resumptions": 0,
-                    "generated_tool_reuse": 0,
+                    "regressions_introduced": None,
+                    "operator_interventions": None,
+                    "successful_resumptions": None,
+                    "generated_tool_reuse": None,
                 },
                 "metadata": {
                     "workspace": str(workspace),
@@ -194,10 +199,10 @@ def run_case(case: dict, configuration: dict) -> dict:
             "output_tokens": int(usage.get("output_tokens") or 0),
             "total_cost_usd": usage.get("estimated_cost_usd") if usage.get("cost_status") == "known" else None,
             "attempts": int(usage.get("api_calls") or 0),
-            "regressions_introduced": 0,
-            "operator_interventions": 0,
-            "successful_resumptions": 0,
-            "generated_tool_reuse": 0,
+            "regressions_introduced": None,
+            "operator_interventions": None,
+            "successful_resumptions": None,
+            "generated_tool_reuse": None,
         },
         "metadata": {
             "workspace": str(workspace),

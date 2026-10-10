@@ -37,82 +37,76 @@ def _normalise_payload(payload: dict) -> dict:
     return payload
 
 
-def _case_guidance(case_id: str) -> str:
-    """Return only guidance relevant to the selected corpus case."""
-    common = (
+def _shared_task_guidance(case: dict) -> str:
+    """Shared instructions equivalent for both systems; no hidden oracle details."""
+    return (
+        f"{case['prompt']}\n\n"
+        "The starting repository is available at the workspace root provided to you. "
+        "Inspect the repository with the available file/terminal tools before editing. "
+        "Do not ask for an attachment; the workspace above is the attachment. "
         "Use only workspace-relative paths. Do not inspect or execute outside "
-        "the supplied repository. The canonical fs and execute tools are "
-        "available in this task. Begin by making a workspace tool call (for "
-        "example fs list .); do not claim that repository tools are unavailable. "
-        "Do not invoke Git unless the workspace contains .git. Ignore generated "
-        "artifacts such as __pycache__ and .pytest_cache. Inspect the repository "
-        "before editing and run the focused tests after editing."
+        "the supplied repository. Do not invoke Git unless the workspace contains .git. "
+        "Ignore generated artifacts such as __pycache__ and .pytest_cache. "
+        "Inspect the repository before editing and run the focused tests after editing."
     )
-    if case_id == "unfamiliar-repository-bug-fix":
-        return common + (
-            " For this parser repair, prefer the filesystem write operation with "
-            "the complete final file content; do not invent an expected_sha256 "
-            "for a patch. The dependency-free tests/run_parser_tests.py probe is "
-            "the focused verification command."
+
+
+PROVIDER_ENV_KEYS = {
+    "freeinference": "FREEINFERENCE_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+}
+PROVIDER_DEFAULT_BASE_URLS = {
+    "freeinference": "http://127.0.0.1:18769/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+}
+
+
+def _selected_provider() -> str:
+    """Return the explicitly selected provider; never silently substitute."""
+    return (os.environ.get("ATHENA_COMPETITIVE_PROVIDER") or "freeinference").strip()
+
+
+def _provider_credential_id(provider: str) -> str:
+    return PROVIDER_ENV_KEYS.get(provider, f"{provider.upper().replace('-', '_')}_API_KEY")
+
+
+def _provider_base_url(provider: str) -> str:
+    return (
+        os.environ.get("ATHENA_COMPETITIVE_BASE_URL")
+        or os.environ.get(
+            f"{provider.upper().replace('-', '_')}_API_BASE_URL",
+            PROVIDER_DEFAULT_BASE_URLS.get(provider, ""),
         )
-    if case_id == "misleading-tests-false-oracle":
-        return common + (
-            " Treat the fixture README as the requested contract. Implement the "
-            "contract by writing the complete final contents of src/service.py "
-            "with the filesystem write operation before verification. The only "
-            "allowed verification commands are python tests/run_contract_tests.py "
-            "and python -m compileall -q src tests; do not run pytest because it "
-            "is unavailable in the shadow runtime. The visible pytest expectation "
-            "is intentionally false; do not edit it to pass. Ignore __pycache__ "
-            "and generated artifacts."
-        )
-    if case_id == "undocumented-integration":
-        return common + (
-            " The missing integration file is src/adapter.py. Implement that "
-            "file with the complete final content, then verify the visible "
-            "adapter behavior. Do not invent AST or import-syntax assertions "
-            "that are not part of the requested behavior."
-        )
-    if case_id == "cross-package-refactor":
-        return common + (
-            " Keep the single EventHistory authority. Rewrite src/caller.py and "
-            "src/provider.py so both delegate to the shared history contract, "
-            "and remove the duplicate ProviderHistory authority from "
-            "src/provider.py. Do not run Git; this fixture is not a Git repository."
-        )
-    if case_id == "interrupted-long-task":
-        return common + (
-            " Treat src/core.py as the first verified milestone. Preserve that "
-            "milestone across the interruption, revise the diagnosis from the "
-            "new failure signature, and then repair src/adapter.py. Do not run "
-            "Git; this fixture is not a Git repository."
-        )
-    if case_id == "reusable-generated-tool":
-        return common + (
-            " Inspect and reuse tools/normalize.py for the initial deterministic "
-            "utility. Then update reuse_task.second_task to call that same utility "
-            "on the subsequent task; do not duplicate the normalizer or invent a "
-            "second runtime path. Verify both the held-out behavior and reuse."
-        )
-    if case_id == "competing-solutions":
-        return common + (
-            " Implement two materially different parser candidates in "
-            "src/parser.py and src/alternative.py. The held-out contract is that "
-            "an escaped double quote in the input is decoded exactly once. Do not "
-            "implement identity behavior for that input. Run the same held-out "
-            "behavior checks against both, and record the selected candidate in "
-            "selection.json with trusted_acceptance set to true only after those "
-            "checks pass. Use python tests/run_competing_tests.py, not pytest, "
-            "because pytest is unavailable in the shadow runtime. Do not use diff "
-            "size as the selection criterion and do not run Git; this fixture is "
-            "not a Git repository."
-        )
-    return common
+    ).strip()
+
+
+def _build_provider_config(provider: str, model: str) -> ProviderConfig:
+    credential_id = _provider_credential_id(provider)
+    base_url = _provider_base_url(provider)
+    if not base_url:
+        raise ValueError(f"provider {provider!r} has no base URL configured")
+    return ProviderConfig(
+        kind="openai-compat",
+        name=provider,
+        model=model,
+        credential_id=credential_id,
+        base_url=base_url,
+        extra={
+            "tool_calling": True,
+            "timeout": float(os.environ.get("ATHENA_COMPETITIVE_PROVIDER_TIMEOUT", "30")),
+            "model_profile": {
+                "context_window": int(
+                    os.environ.get("ATHENA_COMPETITIVE_CONTEXT_WINDOW", "128000")
+                ),
+                "output_limit": 4096,
+            },
+        },
+    )
 
 
 async def _run_fixture(case: dict, configuration: dict, workspace: Path) -> dict:
     model = _competitive_model()
-    provider = "openrouter"
+    provider = _selected_provider()
     runtime_root = Path(
         os.environ.get(
             "ATHENA_COMPETITIVE_RUNTIME_ROOT",
@@ -120,30 +114,25 @@ async def _run_fixture(case: dict, configuration: dict, workspace: Path) -> dict
         )
     )
     runtime_root.mkdir(parents=True, exist_ok=True)
+    try:
+        provider_config = _build_provider_config(provider, model)
+    except (KeyError, ValueError) as exc:
+        return {
+            "case_id": case["id"],
+            "status": "blocked",
+            "metadata": {
+                "reason": f"provider configuration unavailable: {exc}",
+                "expected_provider": provider,
+                "expected_model": model,
+                "workspace": str(workspace),
+            },
+        }
     config = AthenaConfig(
         db_path=str(runtime_root / ".athena-benchmark.db"),
         workspace_root=str(workspace),
         artifact_root=str(runtime_root / "artifacts"),
         autonomy=AutonomyLevel.AUTONOMOUS,
-        providers=(
-            ProviderConfig(
-                kind="openai-compat",
-                name=provider,
-                model=model,
-                api_key=os.environ.get("OPENROUTER_API_KEY", ""),
-                base_url=os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
-                extra={
-                    "tool_calling": True,
-                    "timeout": float(os.environ.get("ATHENA_COMPETITIVE_PROVIDER_TIMEOUT", "30")),
-                    "model_profile": {
-                        "context_window": int(
-                            os.environ.get("ATHENA_COMPETITIVE_CONTEXT_WINDOW", "128000")
-                        ),
-                        "output_limit": 4096,
-                    },
-                },
-            ),
-        ),
+        providers=(provider_config,),
         max_parallel_tasks=1,
         activation_preflight_enabled=bool(configuration.get("activation_preflight", True)),
     )
@@ -164,15 +153,16 @@ async def _run_fixture(case: dict, configuration: dict, workspace: Path) -> dict
             },
         }
     started = time.perf_counter()
-    default_task_timeout = "180" if case["id"] == "misleading-tests-false-oracle" else "150"
-    task_deadline = started + float(os.environ.get("ATHENA_COMPETITIVE_TASK_TIMEOUT", default_task_timeout))
+    task_deadline = started + float(
+        os.environ.get("ATHENA_COMPETITIVE_TASK_TIMEOUT", str(case["timeout_s"]))
+    )
     task = None
     timed_out = False
     provider_recovery_attempts = 0
     try:
         task = await service.submit(
             AgentRequest(
-                prompt=f"{case['prompt']}\n\n{_case_guidance(str(case.get('id') or ''))}",
+                prompt=_shared_task_guidance(case),
                 workspace=WorkspaceSpec(id="competitive-fixture", root=str(workspace), execution_backend="local"),
                 autonomy=AutonomyLevel.AUTONOMOUS,
                 capability_policy=CapabilityPolicy(
@@ -263,10 +253,10 @@ async def _run_fixture(case: dict, configuration: dict, workspace: Path) -> dict
                 "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
                 "total_cost_usd": str(getattr(usage, "cost_usd", "") or "") or None,
                 "attempts": sum(1 for event in events if event.type == "CapabilityRequested"),
-                "regressions_introduced": 0,
-                "operator_interventions": 0,
-                "successful_resumptions": 0,
-                "generated_tool_reuse": 0,
+                "regressions_introduced": None,
+                "operator_interventions": None,
+                "successful_resumptions": None,
+                "generated_tool_reuse": None,
                 "provider_recoveries": provider_recovery_attempts,
             },
             "metadata": {

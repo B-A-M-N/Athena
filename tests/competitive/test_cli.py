@@ -179,3 +179,27 @@ def test_cli_replicate_bounds_are_enforced(monkeypatch):
             except SystemExit:
                 ok = False
         assert ok is expect_ok, (value, stream.getvalue()[:200])
+
+
+def test_valid_benchmark_with_genuine_failures_is_not_marked_invalid():
+    """A valid experiment with failed tasks remains valid; release_qualified is separate."""
+    module = _load()
+    source = Path(module.__file__).read_text(encoding="utf-8")
+    # release_qualified and evidence validity must be separate concepts
+    assert '"release_qualified"' in source
+    assert '"eligible_as_complete"' in source
+    assert '"independent_oracle_evidence"' in source
+    # A blocked run must not make the whole benchmark invalid
+    assert '"blocked": sum(' in source
+    assert '"failed": sum(' in source
+    # Summary counts are separate from eligibility
+    assert '"complete": sum(' in source
+    assert '"partial": sum(' in source
+
+
+def test_athena_only_baseline_mode_supported():
+    """F02 requires an Athena-only mode without requiring Hermes."""
+    module = _load()
+    source = Path(module.__file__).read_text(encoding="utf-8")
+    # Must support --systems or --skip-hermes or equivalent selection
+    assert "--systems" in source or "--athena-only" in source or "adapters[" in source
