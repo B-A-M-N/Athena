@@ -132,7 +132,7 @@ def preflight(provider: str, model: str) -> dict:
         headers = {
             "Authorization": f"Bearer {credential}",
             "Content-Type": "application/json",
-            "X-Title": "Athena preflight",
+
         }
         # A minimal chat-completions probe that actually exercises the model.
         response = httpx.post(
@@ -182,7 +182,7 @@ def main() -> int:
     model = (
         os.environ.get("ATHENA_COMPETITIVE_MODEL")
         or os.environ.get("FREEINFERENCE_MODEL")
-        or "deepseek-v4-flash"
+        or "glm-5.3-flash"
     ).strip()
     record = preflight(provider, model)
     print(json.dumps(record, indent=2, sort_keys=True))
