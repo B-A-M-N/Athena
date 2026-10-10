@@ -76,6 +76,7 @@ make lint            # correctness-focused Ruff checks
 make typecheck       # run Mypy
 make compile         # catch import and bytecode errors
 make check           # run the default correctness gate (lint, type ratchet, compile, focused tests, scenarios, architecture lint)
+make outcome-regression  # prove false completion is not counted and intent proof floors hold (deterministic)
 ```
 
 `make format-check` verifies formatting without changing files. The release
