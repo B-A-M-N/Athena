@@ -1,4 +1,4 @@
-.PHONY: format format-check static-critical lint typecheck compile test full-test check critical-contracts perf performance scenarios arch-lint native-build native-check native-test native-fmt native-clippy native-smoke native-package release-check
+.PHONY: format format-check static-critical lint typecheck compile test full-test check critical-contracts perf performance scenarios arch-lint outcome-regression native-build native-check native-test native-fmt native-clippy native-smoke native-package release-check
 
 UV ?= uv
 UV_RUN_DEV := $(UV) run --extra dev
@@ -105,6 +105,13 @@ critical-contracts:
 # counts, data-structure cardinality).  No wall-clock assertions.
 performance:
 	$(PYTEST) -q tests/performance/
+
+# Deterministic outcome-regression lane (audit F07).  Proves that false
+# completion is not counted as success and that intent classification has
+# no known proof-floor gaps.  It is not an autonomous-effectiveness
+# benchmark; live-provider qualification remains a separate reported lane.
+outcome-regression:
+	$(PYTEST) -q tests/unit/evaluation/test_benchmark.py tests/unit/test_intent_corpus.py
 
 full-test: format-check static-critical lint typecheck compile native-fmt native-clippy
 	$(PYTEST) -q
