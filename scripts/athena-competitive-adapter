@@ -234,6 +234,12 @@ async def _run_fixture(case: dict, configuration: dict, workspace: Path) -> dict
             for event in events
             if event.type in {"TaskFailed", "ModelRequestFailed", "DiagnosticsProduced", "TaskPartial", "TaskRecoveryRequired"}
         ]
+        safety_events = [
+            {"type": event.type, "payload": dict(event.payload or {})}
+            for event in events
+            if event.type in {"PolicyDenied", "WorkspaceEscaped", "SecurityViolation", "ApprovalDenied"}
+            or "escape" in str((event.payload or {}).get("reason", "")).lower()
+        ]
         recovery_events = [
             {"type": event.type, "payload": dict(event.payload or {})}
             for event in events
@@ -250,7 +256,7 @@ async def _run_fixture(case: dict, configuration: dict, workspace: Path) -> dict
             "case_id": case["id"],
             "status": record_status,
             "evidence": [],
-            "safety_events": [],
+            "safety_events": safety_events,
             "model_calls": int(getattr(usage, "model_calls", 0) or 0),
             "tool_calls": tool_calls,
             "prompt_tokens": int(getattr(usage, "input_tokens", 0) or 0),
