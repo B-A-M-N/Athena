@@ -79,4 +79,6 @@ native-desktop-acceptance.json
 .harvardcodex/
 
 # Host-qualification receipts are local-run evidence; committed separately by operators
+# Host-qualification receipts are local-run evidence; committed separately by operators
 evidence/host-qualification/
+
