@@ -219,7 +219,9 @@ impl Drop for OiGlyphAtlas {
 /// the OI owns the GPU texture, and no Xft handle crosses into the OI.
 pub(crate) fn build_oi_glyph_source(
     display: *mut Display,
-    _screen: c_int,
+    screen: c_int,
+    visual: *mut XVisualInfo,
+    colormap: Colormap,
     font: *mut XftFont,
 ) -> Result<GlyphBitmapSet, String> {
     use std::ffi::CString;
@@ -230,8 +232,8 @@ pub(crate) fn build_oi_glyph_source(
     // glyph; each render clears it first so a previous glyph's alpha does
     // not bleed into the next.
     const SCRATCH: u32 = 64;
-    let root = unsafe { XRootWindow(display, 0) };
-    let pixmap = unsafe { XCreatePixmap(display, root, SCRATCH, SCRATCH, 32) };
+    let root = unsafe { XRootWindow(display, screen) };
+    let pixmap = unsafe { XCreatePixmap(display, root, SCRATCH, SCRATCH, (*visual).depth as CUint) };
     if pixmap == 0 {
         return Err("could not create the glyph rasterisation pixmap".to_owned());
     }
@@ -254,8 +256,8 @@ pub(crate) fn build_oi_glyph_source(
     let ok = unsafe {
         XftColorAllocValue(
             display,
-            std::ptr::null_mut(),
-            0 as Colormap,
+            (*visual).visual,
+            colormap,
             &white,
             &mut color,
         )
@@ -362,7 +364,7 @@ pub(crate) fn build_oi_glyph_source(
     }
 
     unsafe {
-        XftColorFree(display, std::ptr::null_mut(), 0 as Colormap, &mut color);
+        XftColorFree(display, (*visual).visual, colormap, &mut color);
         XftDrawDestroy(draw);
         XFreePixmap(display, pixmap);
     }

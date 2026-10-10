@@ -52,7 +52,13 @@ pub(crate) fn run_window(
         // context is current (this constructor creates its texture), so the
         // OI text path can use the real font as soon as the window opens.
         let font = text.font_face(crate::render::fonts::FontRole::Body);
-        let source = crate::render::oi::glyph_atlas::build_oi_glyph_source(display, screen, font);
+        let source = crate::render::oi::glyph_atlas::build_oi_glyph_source(
+            display,
+            screen,
+            visual,
+            colormap,
+            font,
+        );
         source
             .map(|source| crate::render::oi::glyph_atlas::OiGlyphAtlas::new(&source))
             .map_err(|error| format!("could not build the OI glyph atlas: {error}"))
