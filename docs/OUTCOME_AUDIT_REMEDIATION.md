@@ -14,7 +14,7 @@ each item below links to the evidence required to close it.
 | F04 | Adaptive recovery not outcome-validated | Open | Matched recovery-vs-control experiments with independent oracles. Requires live runs. |
 | F05 | Intent classification proof-floor risk | **Closed** (`9825c52`, `a9be332`, `7c347fe`, `714cf33`) | Frozen 10-case adversarial/paraphrase corpus measured 5/10 mismatches at freeze; all fixed. Strict-xfail ratchet (`MEASURED_INTENT_MISMATCHES = set()`) ensures no regression. Corpus: `tests/corpora/intent_classification_v1.json`; gate: `tests/unit/test_intent_corpus.py`. |
 | F06 | Operational effectiveness unestablished | Open | Sustained Linux X11 workload with provider failures, restarts, concurrency, bounded long-running work. |
-| F07 | Development loop implementation-centered | **Partially closed** (`29602bd` roadmap; regression lane pending commit) | Deterministic false-completion regression now pinned in `tests/unit/evaluation/test_benchmark.py::test_false_complete_is_ineligible_even_when_status_is_complete`. Remaining: `make check` README description corrected; deterministic `make outcome-regression` lane added (false-completion ineligibility + intent-classification ratchet). Full lane separation awaits F02 live-provider infrastructure. |
+| F07 | Development loop implementation-centered | **Offline portion closed** (`17429d2`, `079d8c7`, `a3fa795`, `e739c7e`) | `make check` README description corrected; deterministic `make outcome-regression` lane added and documented (false-completion ineligibility + intent-classification ratchet). Full lane separation awaits F02 live-provider infrastructure. |
 
 ## Constraints carried from the audit
 
