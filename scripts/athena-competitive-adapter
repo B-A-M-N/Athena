@@ -236,6 +236,11 @@ async def _run_fixture(case: dict, configuration: dict, workspace: Path) -> dict
                     provider_recovery_attempts += 1
                     authorized = True
                     break
+                if not authorized:
+                    # Terminal-result held by resource-cleanup quiescence barrier.
+                    await service.retry_resource_cleanup(task.id)
+                    provider_recovery_attempts += 1
+                    authorized = True
                 if authorized:
                     await asyncio.sleep(0.2)
                     continue
