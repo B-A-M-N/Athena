@@ -212,3 +212,14 @@ def test_provider_preflight_reports_environment_unavailable():
     assert "ATHENA_COMPETITIVE_PREFLIGHT" in source
     assert "ENVIRONMENT_UNAVAILABLE" in source
     assert "provider preflight failed" in source
+
+
+def test_environment_unavailable_returns_exit_2_not_success():
+    """A provider-preflight failure must exit nonzero so automation cannot mistake no-run for success."""
+    module = _load()
+    source = Path(module.__file__).read_text(encoding="utf-8")
+    # ENVIRONMENT_UNAVAILABLE path returns 2, not 0
+    assert "return 2" in source
+    # Not-configured preflight also records explicit not-verified state
+    assert "not_configured" in source
+    assert "provider readiness was not verified" in source
