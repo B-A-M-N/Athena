@@ -14,7 +14,7 @@ each item below links to the evidence required to close it.
 | F04 | Adaptive recovery not outcome-validated | Open — blocked by F02 baseline | Matched recovery-vs-control via existing `RecoveryDispatchMechanism` and independent oracles. Harness repairs in `573f0cc` make this trustworthy when provider is reachable. |
 | F05 | Intent classification proof-floor risk | **Closed** (`9825c52`, `a9be332`, `7c347fe`, `714cf33`) | Frozen 10-case adversarial/paraphrase corpus measured 5/10 mismatches at freeze; all fixed. Strict-xfail ratchet (`MEASURED_INTENT_MISMATCHES = set()`) ensures no regression. Corpus: `tests/corpora/intent_classification_v1.json`; gate: `tests/unit/test_intent_corpus.py`. |
 | F06 | Operational effectiveness unestablished | **Infrastructure repaired** (`573f0cc`); live display measurement outstanding | `native-input-smoke` now probes inherited X11 display before falling back to Xvfb (matching `native-visual-smoke`). `scripts/endurance-runner` exists. Actual sustained X11 trial on the certified Linux envelope is still required. |
-| F07 | Development loop implementation-centered | **Closed** (`17429d2`, `079d8c7`, `a3fa795`, `e739c7e`, `573f0cc`) | `make check` corrected; deterministic `make outcome-regression` lane; separate `make live-outcome` opt-in lane added. Missing credentials report ENVIRONMENT_UNAVAILABLE, not success. Live evidence recorded separately from release certification. |
+| F07 | Development loop implementation-centered | **Closed** (`17429d2`, `079d8c7`, `a3fa795`, `e739c7e`, `573f0cc`, `570134d`) | `make check` corrected; deterministic `make outcome-regression` lane; separate `make live-outcome` opt-in lane added. Missing credentials report ENVIRONMENT_UNAVAILABLE, not success. Live evidence recorded separately from release certification. Harness provenance now includes source revision, workspace fingerprint, run identity, and matched conditions. |
 
 ## Constraints carried from the audit
 
@@ -26,7 +26,7 @@ each item below links to the evidence required to close it.
 
 1. **F01/F03 (closed `62b489d`)** — demonstrable completion-proof gap closed with focused tests and a fail-closed termination check; obligation-coverage behavior pinned.
 2. **F05 (closed `9825c52`–`714cf33`)** — adversarial/paraphrase corpus measured all known gaps; classifier corrected from 5/10 to 10/10 with a strict-xfail ratchet.
-3. **F02/F04/F06** — measurement infrastructure repaired in `573f0cc`; live provider/display preflights and actual baseline measurements remain outstanding.
+3. **F02/F04/F06** — measurement infrastructure repaired in `573f0cc`–`107f63b` (8 commits); provider preflight, recovery control configuration, oracle provenance, recovery event capture, source revision, and safety-event capture are wired. Live provider/display preflights and actual baseline measurements remain outstanding.
 4. **F07** — closed: `make outcome-regression` (deterministic) and `make live-outcome` (opt-in, credentials-required) are distinct lanes.
 
 ## Explicit non-goals this turn
