@@ -85,6 +85,7 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+xfail_strict = true
 testpaths = ["tests"]
 # Parallel test lane (gate perf): pytest-xdist is a dev extra. The suite is
 # audited for worker-serial xdist safety — no fixed socket binds (endpoint URLs
