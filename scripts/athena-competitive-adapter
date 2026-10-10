@@ -234,6 +234,11 @@ async def _run_fixture(case: dict, configuration: dict, workspace: Path) -> dict
             for event in events
             if event.type in {"TaskFailed", "ModelRequestFailed", "DiagnosticsProduced", "TaskPartial", "TaskRecoveryRequired"}
         ]
+        recovery_events = [
+            {"type": event.type, "payload": dict(event.payload or {})}
+            for event in events
+            if event.type in {"SpeculativeFailureObserved", "GeneratedRecoveryRequested", "GeneratedRecoveryValidated", "GeneratedRecoveryRejected"}
+        ]
         tool_calls = sum(1 for event in events if event.type == "CapabilityCompleted")
         record_status = (
             "blocked" if timed_out or status == "CANCELLED"
@@ -276,6 +281,7 @@ async def _run_fixture(case: dict, configuration: dict, workspace: Path) -> dict
                 "provider_recoveries": provider_recovery_attempts,
                 "configuration": configuration,
                 "event_types": [event.type for event in events],
+                "recovery_events": recovery_events[-16:],
                 "failure_events": failure_events[-16:],
                 "summary": str(getattr(result, "summary", "") or "")[-4000:],
             },
