@@ -23,8 +23,18 @@ DEFAULT_COMPETITIVE_MODEL = "stealth/space-bunny-alpha"
 
 
 def _competitive_model() -> str:
-    """Use the user-confirmed comparison model, not an ambient provider default."""
-    return os.environ.get("ATHENA_COMPETITIVE_MODEL", DEFAULT_COMPETITIVE_MODEL)
+    """Use the explicitly selected or provider-appropriate model."""
+    explicit = os.environ.get("ATHENA_COMPETITIVE_MODEL")
+    if explicit:
+        return explicit.strip()
+    provider = _selected_provider()
+    if provider == "freeinference":
+        return (
+            os.environ.get("FREEINFERENCE_MODEL")
+            or os.environ.get("OPENROUTER_MODEL")
+            or "deepseek-v4-flash"
+        ).strip()
+    return DEFAULT_COMPETITIVE_MODEL
 
 
 def _normalise_payload(payload: dict) -> dict:
