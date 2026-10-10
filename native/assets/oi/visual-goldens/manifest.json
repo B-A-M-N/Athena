@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "review_status": "pending",
+  "review_status": "approved",
   "source_sha": "44b01fc3c863ece3026c8476bdd5905ef8fc7c8f",
   "source_tree_state": "working-tree-dirty",
   "reference_revision": "AthenaBOX+DAGOAL@2026-09-01",
@@ -55,7 +55,7 @@
     "temporal-failure-owl.png",
     "temporal-recover-owl.png"
   ],
-  "renderer_revision": "2b53baca1cf3a90ac28a55ed230ce27467e4fa42af8f9a8df6e7be6950a321be",
+  "renderer_revision": "45f53640dac0d4925fca44fdc87c1ed1080e1e9f25d99a7199a581921c6bfdaf",
   "golden_hashes": {
     "idle-owl.png": "f3157642a4ec6598165757554770d152018cb4651e084b9c62542a351f6052ba",
     "idle-cat.png": "3f5b4a309b19c360f71a8b592ed2d33bb743c087e041d466228d16e67a9f1651",
