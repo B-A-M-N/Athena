@@ -53,6 +53,18 @@ def _metrics(record: dict) -> dict:
     return {key: source.get(key) for key in REQUIRED_METRICS}
 
 
+def _workspace_fingerprint(workspace: Path) -> str:
+    """Deterministic fingerprint of workspace file contents for oracle provenance."""
+    import hashlib as _hashlib
+    digest = _hashlib.sha256()
+    if workspace.is_dir():
+        for path in sorted(workspace.rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                digest.update(str(path.relative_to(workspace)).encode())
+                digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def _pristine_fixture(case: dict, run_root: Path, run_id: str = "") -> Path:
     fixture_root = ROOT / "tests" / "competitive" / "fixtures"
     fixture = str((case.get("setup") or {}).get("fixture") or "")
@@ -379,6 +391,9 @@ async def _run(args: argparse.Namespace) -> int:
                 },
             )
             record["oracle"] = oracle
+            workspace = record.get("workspace") or (record.get("metadata") or {}).get("workspace")
+            if workspace:
+                record["source_fingerprint"] = _workspace_fingerprint(Path(workspace))
             oracle_evidence = {
                 str(item) for item in oracle.get("evidence", ())
             }
