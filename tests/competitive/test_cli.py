@@ -203,3 +203,12 @@ def test_athena_only_baseline_mode_supported():
     source = Path(module.__file__).read_text(encoding="utf-8")
     # Must support --systems or --skip-hermes or equivalent selection
     assert "--systems" in source or "--athena-only" in source or "adapters[" in source
+
+
+def test_provider_preflight_reports_environment_unavailable():
+    """A dead provider must produce ENVIRONMENT_UNAVAILABLE, not per-case timeouts."""
+    module = _load()
+    source = Path(module.__file__).read_text(encoding="utf-8")
+    assert "ATHENA_COMPETITIVE_PREFLIGHT" in source
+    assert "ENVIRONMENT_UNAVAILABLE" in source
+    assert "provider preflight failed" in source

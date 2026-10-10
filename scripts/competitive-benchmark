@@ -231,6 +231,49 @@ async def _run(args: argparse.Namespace) -> int:
         adapters["athena"] = _adapter(args.athena_adapter)
     if "hermes" in selected_systems:
         adapters["hermes"] = _adapter(args.hermes_adapter)
+    # Provider preflight: if the selected runtime cannot complete one minimal
+    # request, record ENVIRONMENT_UNAVAILABLE instead of burning per-case
+    # timeouts on a dead provider.
+    preflight_command = os.environ.get("ATHENA_COMPETITIVE_PREFLIGHT")
+    preflight_record = {"status": "skipped"}
+    if preflight_command:
+        try:
+            probe = subprocess.run(
+                shlex.split(preflight_command),
+                input="health\n",
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            preflight_record = {
+                "status": "ok" if probe.returncode == 0 else "unavailable",
+                "returncode": probe.returncode,
+                "stderr": probe.stderr[-500:] if probe.stderr else "",
+            }
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            preflight_record = {"status": "unavailable", "error": str(exc)}
+        if preflight_record["status"] != "ok":
+            artifact = {
+                "schema": "athena.competitive-benchmark.v2",
+                "status": "ENVIRONMENT_UNAVAILABLE",
+                "corpus_version": corpus.get("corpus_version"),
+                "corpus_sha256": hashlib.sha256(
+                    json.dumps(corpus, sort_keys=True, separators=(",", ":")).encode()
+                ).hexdigest(),
+                "matched_conditions": matched,
+                "runs": [],
+                "summary": {"run_count": 0, "complete": 0, "failed": 0, "partial": 0, "blocked": 0},
+                "release_qualified": False,
+                "limitations": [
+                    f"provider preflight failed: {json.dumps(preflight_record)}",
+                    "A live result requires a reachable, authenticated provider endpoint.",
+                ],
+            }
+            args.output.write_text(json.dumps(artifact, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            print(json.dumps(artifact, sort_keys=True))
+            return 0
+
     reports: list[dict] = []
     matrix_deadline = time.monotonic() + float(args.matrix_timeout)
     # A live matrix runs for hours. Persist every completed run immediately so
