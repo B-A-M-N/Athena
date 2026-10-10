@@ -309,3 +309,15 @@ async def test_verified_criteria_count_works_and_proves_twice():
     # PARTIAL: action-shaped objective requires causal work evidence
     assert decision2.terminal is True
     assert decision2.status is TaskStatus.PARTIAL
+
+
+@pytest.mark.athena_claim("F01")
+@pytest.mark.athena_evidence("test", "invariant")
+async def test_mutation_objective_without_criteria_or_evidence_is_partial(evaluator):
+    """F01: a mutation-shaped objective may never report COMPLETE merely because
+    the model stopped and no acceptance criteria were supplied."""
+    task = TaskSpec(id="f01-mutation", objective="fix the failing import in src/athena/store.py")
+    block = TextBlock(type="text", text="done")
+    decision = await evaluator.evaluate(task, _response([block]), iterations=1)
+    assert decision.status is TaskStatus.PARTIAL
+    assert decision.unresolved == ("objective_proof",)

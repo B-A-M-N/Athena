@@ -118,3 +118,59 @@ async def test_generic_project_command_does_not_claim_untrusted_objective_behavi
         item["id"] == "objective_obligation:requested_behavior" and not item["passed"]
         for item in results
     )
+
+
+async def test_coding_candidate_with_unproven_explicit_criterion_fails():
+    """F03: a coding candidate that passes generic project tests but whose only
+    objective criterion has no independent proof must not reach COMPLETE."""
+
+    class _PassingVerifier:
+        async def verify_against(self, _task, criteria, _workspace):
+            return [{"id": criterion.id, "passed": True} for criterion in criteria]
+
+    from athena.protocol.tasks import (
+        Criterion,
+        TaskSpec,
+        VerificationSpec,
+        VerificationType,
+        WorkspaceSpec,
+    )
+    from athena.reality.candidate_verification import CandidateVerificationService
+
+    objective = Criterion(
+        id="requested_behavior",
+        description="the repaired parser preserves a documented edge case",
+        verification=VerificationSpec(type=VerificationType.MANUAL),
+        required=True,
+    )
+    task = TaskSpec(
+        id="objective-proof",
+        objective="repair parser",
+        acceptance_criteria=(objective,),
+        metadata={"_athena_work_class": "complex_coding"},
+    )
+    svc = CandidateVerificationService(
+        candidate_verifier=_PassingVerifier(),
+        verification_planner=None,
+    )
+    svc._plans[task.id] = {
+        "required_strength": "strong",
+        "criterion_categories": {"project_default:1": "test"},
+        "objective_obligations": [
+            {
+                "obligation_id": objective.id,
+                "required": True,
+                "proof_ids": [objective.id],
+                "independence": "unproven",
+            }
+        ],
+    }
+    results = await svc.verify_or_fail(
+        task,
+        (objective,),
+        WorkspaceSpec(id="repo", root="/tmp"),
+    )
+    assert any(
+        item["id"] == "objective_obligation:requested_behavior" and not item["passed"]
+        for item in results
+    )

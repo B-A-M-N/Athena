@@ -23,6 +23,9 @@ from athena.protocol.tasks import MutationMode
 from athena.protocol.termination import TerminationDecision
 from athena.kernel.response_summary import response_summary
 from athena.strategy import (
+    EXECUTION,
+    EXTERNAL_ACTION,
+    MUTATION,
     OBSERVABLE_WORK_REQUIRED,
     OBSERVATION,
     RESPONSE,
@@ -43,8 +46,6 @@ __all__ = [
     "result_qualifies_as_work_evidence",
     "work_evidence_satisfies",
 ]
-
-
 
 
 class AcceptanceVerifier(Protocol):
@@ -188,6 +189,23 @@ class TerminationEvaluator:
         #     that prove Athena performed the requested action.
         required_criteria = [c for c in task.acceptance_criteria if c.required]
         unresolved = await self._unresolved_criteria(task)
+        # F01: an action-shaped objective must not reach COMPLETE merely because
+        # no acceptance criteria were supplied. Intent is authoritative even in
+        # the absence of a plan: a mutation/execution/external-action turn needs
+        # observed evidence or a verified criterion as proof of the work.
+        expected_intent = resolve_turn_intent(task.objective).kind
+        if (
+            not required_criteria
+            and expected_intent in {MUTATION, EXECUTION, EXTERNAL_ACTION}
+            and not work_evidence
+        ):
+            return TerminationDecision(
+                terminal=True,
+                reason="action objective lacks required outcome proof",
+                status=TaskStatus.PARTIAL,
+                unresolved=("objective_proof",),
+                summary=response_summary(response),
+            )
         evidence_criteria = [
             criterion for criterion in required_criteria if criterion.evidence_required
         ]

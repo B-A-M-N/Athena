@@ -73,3 +73,9 @@ Run kernel unit tests, inference/routing tests, and `./scripts/architecture-lint
   stay out of the transcript, and the reference lets a provider hydrate a
   model-visible image next turn. Only image results with a usable URI are expanded;
   an unresolvable reference is worse than none.
+
+- `termination.py` is the only completion authority. It fails closed when an
+  action-shaped objective (`MUTATION`, `EXECUTION`, `EXTERNAL_ACTION`) has no
+  acceptance criteria and no work evidence (F01), returning `PARTIAL` with
+  `unresolved=("objective_proof",)`. This boundary does not weaken response-only
+  or criteria-verified fast paths.

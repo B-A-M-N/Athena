@@ -47,3 +47,8 @@ Run reality, dispatcher, shadow, and completion tests.
   resources is refused.
 - `verification_events.py` emits verification progress. Events are observable
   progress, not evidence; the durable record is what was actually proven.
+
+- `candidate_verification.py` refuses promotion when any required objective
+  obligation carries `independence == "unproven"` (F03), even when generic
+  project probes pass. This boundary is pinned by
+  `tests/unit/reality/test_candidate_proof_plan.py::test_coding_candidate_with_unproven_explicit_criterion_fails`.

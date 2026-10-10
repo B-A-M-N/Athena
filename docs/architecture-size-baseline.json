@@ -179,7 +179,7 @@
     "kernel/messages.py": 81,
     "kernel/policy_context.py": 62,
     "kernel/run_finalizer.py": 262,
-    "kernel/termination.py": 312,
+    "kernel/termination.py": 330,
     "kernel/tokens.py": 173,
     "kernel/verifiers.py": 611,
     "knowledge/pipeline.py": 755,
