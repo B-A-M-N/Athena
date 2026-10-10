@@ -71,7 +71,7 @@ def _pristine_fixture(case: dict, run_root: Path, run_id: str = "") -> Path:
     source = fixture_root / fixture
     parts = [f"baseline-{case['id']}"]
     if run_id:
-        parts.append(run_id)
+        parts.append(str(run_id))
     target = run_root / "-".join(parts)
     if target.exists():
         import shutil
