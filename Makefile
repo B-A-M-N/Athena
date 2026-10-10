@@ -126,6 +126,7 @@ outcome-regression:
 # and an independent oracle. Missing credentials report ENVIRONMENT_UNAVAILABLE,
 # not success and not product failure.
 live-outcome:
+	$(PYTHON) scripts/qualification-preflight
 	$(PYTHON) scripts/competitive-benchmark \
 		--athena-adapter scripts/athena-competitive-adapter \
 		--hermes-adapter scripts/hermes-competitive-adapter \
