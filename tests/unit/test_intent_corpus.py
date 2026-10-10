@@ -25,7 +25,6 @@ CORPUS = json.loads(
 # mismatches. Each measured gap is xfail (strict) until the classifier changes;
 # a fix must remove the marker, and a passing marked case then fails the suite.
 MEASURED_INTENT_MISMATCHES = {
-    "paraphrase-fix-1",
     "negation-read-only",
     "quoted-mutation",
     "observation-file",

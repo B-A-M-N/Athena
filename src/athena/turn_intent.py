@@ -139,7 +139,7 @@ _IMPERATIVE_OVERRIDE = re.compile(
 
 _PERSISTENT_TARGET = re.compile(
     r"(?:\b(?:save|persist|overwrite|delete|remove|edit|patch|update|fix|"
-    r"write|create|make|change|modify|open|inspect|read|show|list|run|test|"
+    r"repair|write|create|make|change|modify|open|inspect|read|show|list|run|test|"
     r"execute|research|schedule|send|deploy)\b[^\n]{0,180}"
     r"(?:[A-Za-z0-9_.-]+\.(?:py|js|ts|tsx|jsx|rs|go|md|txt|json|yaml|yml|toml|csv|sh)|"
     r"\b(?:file|files|folder|directory|repo|repository|workspace|branch|diff|"
