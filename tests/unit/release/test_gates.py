@@ -93,3 +93,12 @@ def test_missing_live_credentials_cannot_create_success_receipt():
     assert "release_qualified" in source
     assert "eligible_as_complete" in source
     assert "independent_oracle" in source
+
+
+def test_makefile_has_separate_live_outcome_lane():
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "live-outcome:" in makefile
+    assert "competitive-benchmark" in makefile
+    # Must not be part of make check
+    check_block = makefile.split("check:", 1)[1].split("\n\n", 1)[0]
+    assert "live-outcome" not in check_block and "competitive" not in check_block

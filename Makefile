@@ -1,4 +1,4 @@
-.PHONY: format format-check static-critical lint typecheck compile test full-test check critical-contracts perf performance scenarios arch-lint outcome-regression native-build native-check native-test native-fmt native-clippy native-smoke native-package release-check
+.PHONY: format format-check static-critical lint typecheck compile test full-test check critical-contracts perf performance scenarios arch-lint outcome-regression live-outcome native-build native-check native-test native-fmt native-clippy native-smoke native-package release-check
 
 UV ?= uv
 UV_RUN_DEV := $(UV) run --extra dev
@@ -6,6 +6,10 @@ RUFF := $(UV_RUN_DEV) ruff
 MYPY := $(UV_RUN_DEV) mypy
 PYTHON := $(UV_RUN_DEV) python
 PYTEST := $(UV) run --extra dev --extra anthropic pytest
+ORACLE_COMMAND ?= python tests/competitive/oracle.py
+LIVE_OUTCOME_OUTPUT ?= evidence/live-outcome-baseline.json
+BENCHMARK_SYSTEMS ?= athena
+BENCHMARK_REPLICATES ?= 1
 
 format:
 	$(RUFF) format src tests
@@ -112,6 +116,18 @@ performance:
 # benchmark; live-provider qualification remains a separate reported lane.
 outcome-regression:
 	$(PYTEST) -q tests/unit/evaluation/test_benchmark.py tests/unit/test_intent_corpus.py
+
+# Live outcome benchmark (F02/F07). Requires explicit provider credentials
+# and an independent oracle. Missing credentials report ENVIRONMENT_UNAVAILABLE,
+# not success and not product failure.
+live-outcome:
+	$(PYTHON) scripts/competitive-benchmark \
+		--athena-adapter scripts/athena-competitive-adapter \
+		--hermes-adapter scripts/hermes-competitive-adapter \
+		--oracle-command "$(ORACLE_COMMAND)" \
+		--output "$(LIVE_OUTCOME_OUTPUT)" \
+		--systems "$(BENCHMARK_SYSTEMS)" \
+		--replicates "$(BENCHMARK_REPLICATES)"
 
 full-test: format-check static-critical lint typecheck compile native-fmt native-clippy
 	$(PYTEST) -q
