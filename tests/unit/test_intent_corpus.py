@@ -28,7 +28,6 @@ MEASURED_INTENT_MISMATCHES = {
     "paraphrase-fix-1",
     "negation-read-only",
     "quoted-mutation",
-    "broad-refactor",
     "observation-file",
 }
 

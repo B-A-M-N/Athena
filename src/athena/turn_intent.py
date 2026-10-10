@@ -126,7 +126,8 @@ _COMPARE_RESPONSE = re.compile(r"^\s*compare\b.+\band\b", re.IGNORECASE)
 _IMPERATIVE_FRAME = re.compile(
     r"^\s*(?:do|perform|build|fix|inspect|read|open|show|list|run|execute|"
     r"test|check|research|search|create|write|generate|delete|edit|patch|"
-    r"change|update|apply|move|save|set|compose|schedule|send|commit)\b",
+    r"change|update|apply|move|save|set|compose|schedule|send|commit|"
+    r"refactor|repair)\b",
     re.IGNORECASE,
 )
 
