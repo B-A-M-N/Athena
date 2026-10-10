@@ -29,11 +29,7 @@ def _competitive_model() -> str:
         return explicit.strip()
     provider = _selected_provider()
     if provider == "freeinference":
-        return (
-            os.environ.get("FREEINFERENCE_MODEL")
-            or os.environ.get("OPENROUTER_MODEL")
-            or "deepseek-v4-flash"
-        ).strip()
+        return (os.environ.get("FREEINFERENCE_MODEL") or "deepseek-v4-flash").strip()
     return DEFAULT_COMPETITIVE_MODEL
 
 
