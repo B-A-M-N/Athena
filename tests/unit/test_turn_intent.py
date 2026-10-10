@@ -16,6 +16,7 @@ from athena.strategy_constants import (
     EXECUTION,
     MAY_REQUIRE_OBSERVATION_OR_ACTION,
     MUTATION,
+    OBSERVATION,
     RESPONSE,
 )
 from athena.turn_intent import is_explicit_response_turn, resolve_turn_intent
@@ -60,10 +61,11 @@ class TestKindAndEvidence:
         assert intent.requires_observable_work is True
 
     def test_observability_reference_requires_evidence(self):
-        """A turn naming observable state is evidence-bearing even with no
-        action frame: 'look at the logs and tell me why it crashed'."""
+        """A turn naming observable state is evidence-bearing. The F05 corpus
+        ratchet requires OBSERVATION when admission proved an explicit
+        observation frame with no mutation authorization."""
         intent = resolve_turn_intent("look at the logs and tell me why it crashed")
-        assert intent.kind == RESPONSE
+        assert intent.kind == OBSERVATION
         assert intent.requires_observable_work is True
 
     def test_explicit_execution_frame(self):

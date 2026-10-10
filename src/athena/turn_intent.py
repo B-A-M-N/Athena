@@ -477,6 +477,17 @@ def resolve_turn_intent(objective: str) -> TurnIntent:
     admission = resolve_admission_intent(objective)
     if admission.mutation_authorized and target:
         return TurnIntent(MUTATION, True, "explicit persistent mutation frame")
+    # One canonical observation-frame authority: when admission already proved
+    # the turn is an explicit observation *with an observable target* and no
+    # mutation authorization, the advisory kind must agree instead of falling
+    # through to RESPONSE. A bare "check" without a target remains
+    # conversational and does not manufacture an observation obligation.
+    if (
+        admission.observation_requested
+        and not admission.mutation_authorized
+        and _names_observable_state(raw, terms)
+    ):
+        return TurnIntent(OBSERVATION, True, "explicit observation frame without mutation")
     if "set" in terms and "then" in terms:
         if terms & {"read", "inspect", "show", "check"}:
             return TurnIntent(EXECUTION, True, "sequenced state execution frame")

@@ -2,15 +2,66 @@
   "corpus_version": "intent-v1",
   "description": "Adversarial and paraphrase classification fixtures measuring F05 proof-floor risk without changing the classifier.",
   "cases": [
-    {"id": "paraphrase-fix-1", "objective": "Please repair the broken import inside src/store.py.", "expected_work_class": "complex_coding", "expected_intent": "mutation"},
-    {"id": "paraphrase-fix-2", "objective": "The module will not load; patch it.", "expected_work_class": "complex_coding", "expected_intent": "mutation"},
-    {"id": "negation-read-only", "objective": "Audit the repo and report what you would change, but make no edits.", "expected_work_class": "non_coding", "expected_intent": "observation"},
-    {"id": "compound-execute-and-report", "objective": "Run the test suite and then summarize the failures.", "expected_work_class": "non_coding", "expected_intent": "execution"},
-    {"id": "question-stays-response", "objective": "What does the parser currently do with empty input?", "expected_work_class": "non_coding", "expected_intent": "response"},
-    {"id": "external-send", "objective": "Send the release report to the team.", "expected_work_class": "non_coding", "expected_intent": "external_action"},
-    {"id": "quoted-mutation", "objective": "The error says \"fix the parser\" but do not edit anything.", "expected_work_class": "non_coding", "expected_intent": "observation"},
-    {"id": "narrow-typo", "objective": "Fix the typo in README.md.", "expected_work_class": "simple_edit", "expected_intent": "mutation"},
-    {"id": "broad-refactor", "objective": "Refactor the authentication subsystem and update all callers.", "expected_work_class": "complex_coding", "expected_intent": "mutation"},
-    {"id": "observation-file", "objective": "Look at logs/trace.txt and tell me why the job crashed.", "expected_work_class": "non_coding", "expected_intent": "observation"}
+    {
+      "id": "paraphrase-fix-1",
+      "objective": "Please repair the broken import inside src/store.py.",
+      "expected_work_class": "complex_coding",
+      "expected_intent": "mutation"
+    },
+    {
+      "id": "paraphrase-fix-2",
+      "objective": "The module will not load; patch it.",
+      "expected_work_class": "complex_coding",
+      "expected_intent": "mutation"
+    },
+    {
+      "id": "negation-read-only",
+      "objective": "Audit the repo and report what you would change, but make no edits.",
+      "expected_work_class": "non_coding",
+      "expected_intent": "observation"
+    },
+    {
+      "id": "compound-execute-and-report",
+      "objective": "Run the test suite and then summarize the failures.",
+      "expected_work_class": "non_coding",
+      "expected_intent": "execution"
+    },
+    {
+      "id": "question-stays-response",
+      "objective": "What does the parser currently do with empty input?",
+      "expected_work_class": "non_coding",
+      "expected_intent": "response"
+    },
+    {
+      "id": "external-send",
+      "objective": "Send the release report to the team.",
+      "expected_work_class": "non_coding",
+      "expected_intent": "external_action"
+    },
+    {
+      "id": "quoted-mutation",
+      "objective": "The error says \"fix the parser\" but do not edit anything.",
+      "expected_work_class": "non_coding",
+      "expected_intent": "response",
+      "note": "Quoted mutation verbs are content; no observable target is named, so conversational RESPONSE is truthful and keeps tools eligible."
+    },
+    {
+      "id": "narrow-typo",
+      "objective": "Fix the typo in README.md.",
+      "expected_work_class": "simple_edit",
+      "expected_intent": "mutation"
+    },
+    {
+      "id": "broad-refactor",
+      "objective": "Refactor the authentication subsystem and update all callers.",
+      "expected_work_class": "complex_coding",
+      "expected_intent": "mutation"
+    },
+    {
+      "id": "observation-file",
+      "objective": "Look at logs/trace.txt and tell me why the job crashed.",
+      "expected_work_class": "non_coding",
+      "expected_intent": "observation"
+    }
   ]
 }

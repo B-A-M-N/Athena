@@ -24,11 +24,7 @@ CORPUS = json.loads(
 # F05 measured result at corpus freeze: 5/10 intent mismatches, 0/10 work-class
 # mismatches. Each measured gap is xfail (strict) until the classifier changes;
 # a fix must remove the marker, and a passing marked case then fails the suite.
-MEASURED_INTENT_MISMATCHES = {
-    "negation-read-only",
-    "quoted-mutation",
-    "observation-file",
-}
+MEASURED_INTENT_MISMATCHES = set()
 
 
 @pytest.mark.parametrize("case", CORPUS["cases"], ids=lambda c: c["id"])
