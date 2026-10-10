@@ -41,8 +41,9 @@ scripts/qualification-host provider-preflight
 # 2. Athena-only outcome baseline (F02)
 scripts/qualification-host outcome-baseline
 
-# 3. Recovery comparison (F04) — requires full + no-adaptive-recovery configurations
-scripts/qualification-host recovery-comparison
+# 3. Recovery comparison (F04) — full vs no-adaptive-recovery
+# Use --replicates 3 or higher for a defensible recovery delta.
+scripts/qualification-host recovery-comparison --replicates 3
 
 # 4. Native visual and desktop qualification (F06)
 #    Must run inside the actual graphical desktop session.

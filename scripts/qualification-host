@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# F02: single-replicate Athena-only pilot baseline.
 ALLOWED_ACTIONS = {
     "provider-preflight": {
         "command": ["python3", "scripts/qualification-preflight"],
@@ -25,7 +26,8 @@ ALLOWED_ACTIONS = {
         "description": "Athena-only competitive benchmark pilot (F02)",
     },
     "recovery-comparison": {
-        "command": ["make", "live-outcome", "BENCHMARK_SYSTEMS=athena", "BENCHMARK_REPLICATES=1"],
+        "command": ["make", "live-outcome", "BENCHMARK_SYSTEMS=athena",
+                    "BENCHMARK_CONFIGURATIONS=full,no-adaptive-recovery"],
         "description": "Matched recovery-vs-control using full and no-adaptive-recovery configurations (F04)",
     },
     "native-visual": {
@@ -46,6 +48,8 @@ ALLOWED_ACTIONS = {
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=sorted(ALLOWED_ACTIONS))
+    parser.add_argument("--replicates", type=int, default=1,
+                        help="Replicate count for F04 recovery-comparison (1-10).")
     parser.add_argument("--evidence-dir", type=Path, default=ROOT / "evidence" / "host-qualification")
     parser.add_argument("--json", action="store_true", help="emit machine-readable result")
     args = parser.parse_args()
@@ -64,6 +68,8 @@ def main() -> int:
     receipt_path = receipt_dir / f"{args.action}.json"
 
     command = list(spec["command"])
+    if args.action in ("outcome-baseline", "recovery-comparison"):
+        command.append(f"BENCHMARK_REPLICATES={args.replicates}")
     result = subprocess.run(command, cwd=str(ROOT), capture_output=True, text=True, check=False)
     record = {
         "action": args.action,

@@ -10,6 +10,7 @@ ORACLE_COMMAND ?= python tests/competitive/oracle.py
 LIVE_OUTCOME_OUTPUT ?= evidence/live-outcome-baseline.json
 BENCHMARK_SYSTEMS ?= athena
 BENCHMARK_REPLICATES ?= 1
+BENCHMARK_CONFIGURATIONS ?= all
 
 format:
 	$(RUFF) format src tests
@@ -133,7 +134,8 @@ live-outcome:
 		--oracle-command "$(ORACLE_COMMAND)" \
 		--output "$(LIVE_OUTCOME_OUTPUT)" \
 		--systems "$(BENCHMARK_SYSTEMS)" \
-		--replicates "$(BENCHMARK_REPLICATES)"
+		--replicates "$(BENCHMARK_REPLICATES)" \
+		--configurations "$(BENCHMARK_CONFIGURATIONS)"
 
 full-test: format-check static-critical lint typecheck compile native-fmt native-clippy
 	$(PYTEST) -q
