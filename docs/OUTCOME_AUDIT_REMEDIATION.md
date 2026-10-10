@@ -29,6 +29,24 @@ each item below links to the evidence required to close it.
 3. **F02/F04/F06** — measurement infrastructure fully repaired (`573f0cc`–`7ba4431`, 14 commits); structured provider preflight with failure classification, `scripts/qualification-host` allowlisted handoff launcher, `docs/HOST_QUALIFICATION.md` host commands, and `src/athena/evaluation/qualification_import.py` evidence-import boundary are wired. Live provider/display execution on the actual host remains the outstanding prerequisite.
 4. **F07** — closed: `make outcome-regression` (deterministic) and `make live-outcome` (opt-in, credentials-required) are distinct lanes.
 
+## Execution-boundary handling
+
+The following operational instructions govern how to handle state transitions when live
+qualifications cannot execute inside the current sandbox:
+
+| State | Required behavior |
+|-------|-------------------|
+| Source defect identified | Implement correction and verify regression. |
+| Missing benchmark mechanism | Implement smallest necessary measurement mechanism. |
+| Host resource exists but is sandbox-inaccessible | Prepare an authorized host-execution handoff. |
+| Host qualification executing | Consume progress/receipts through the approved interface. |
+| Host resource genuinely unavailable | Record precise blocker once, preserve ready-to-run instructions. |
+| Evidence returned | Validate and resume finding closure. |
+
+A repeated blocked condition must not trigger new speculative code changes, fabricated results,
+or requests to weaken execution security. The absence of host execution privileges is not something
+Athena's reasoning loop should try to solve by itself.
+
 ## Explicit non-goals this turn
 
 - No new orchestration layer, benchmark runner, or agent hierarchy.
