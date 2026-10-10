@@ -59,6 +59,11 @@ PROVIDER_DEFAULT_BASE_URLS = {
     "freeinference": "http://127.0.0.1:18769/v1",
     "openrouter": "https://openrouter.ai/api/v1",
 }
+# Hosted FreeInference endpoint (from the FreeInference skill/config docs).
+# When running inside a sandboxed namespace, 127.0.0.1 refers to the sandbox's
+# own loopback, not the host's. Operators should set ATHENA_COMPETITIVE_BASE_URL
+# or FREEINFERENCE_API_BASE_URL to reach the correct endpoint for their topology.
+FREEINFERENCE_HOSTED_URL = "https://freeinference.org/v1"
 
 
 def _selected_provider() -> str:
@@ -71,6 +76,14 @@ def _provider_credential_id(provider: str) -> str:
 
 
 def _provider_base_url(provider: str) -> str:
+    if provider == "freeinference":
+        return (
+            os.environ.get("ATHENA_COMPETITIVE_BASE_URL")
+            or os.environ.get("FREEINFERENCE_API_BASE_URL")
+            or os.environ.get("FREEINFERENCE_API_ENDPOINT")
+            or os.environ.get("FREEINFERENCE_BASE_URL")
+            or PROVIDER_DEFAULT_BASE_URLS.get(provider, FREEINFERENCE_HOSTED_URL)
+        ).strip()
     return (
         os.environ.get("ATHENA_COMPETITIVE_BASE_URL")
         or os.environ.get(
