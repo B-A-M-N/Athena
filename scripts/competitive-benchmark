@@ -224,8 +224,16 @@ async def _run(args: argparse.Namespace) -> int:
         "ATHENA_COMPETITIVE_RUN_ID",
         os.environ.get("ATHENA_RELEASE_RUN_ID", f"benchmark-{int(time.time())}"),
     )
+    try:
+        source_revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            text=True, capture_output=True, timeout=5, check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+        source_revision = os.environ.get("ATHENA_COMPETITIVE_SOURCE_REVISION", "unknown")
     matched = {
         "benchmark_run_id": benchmark_run_id,
+        "source_revision": source_revision,
         "hermes_release": pinned_release,
         "observed_hermes_release": hermes_version,
         "model_and_provider": os.environ.get("ATHENA_COMPETITIVE_MODEL_PROVIDER", "declared-by-adapter"),
