@@ -231,27 +231,6 @@ async def _run(args: argparse.Namespace) -> int:
         ).stdout.strip()
     except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
         source_revision = os.environ.get("ATHENA_COMPETITIVE_SOURCE_REVISION", "unknown")
-    matched = {
-        "benchmark_run_id": benchmark_run_id,
-        "source_revision": source_revision,
-        "provider_preflight": preflight_record,
-        "hermes_release": pinned_release,
-        "observed_hermes_release": hermes_version,
-        "model_and_provider": os.environ.get("ATHENA_COMPETITIVE_MODEL_PROVIDER", "declared-by-adapter"),
-        "starting_repository": os.environ.get("ATHENA_COMPETITIVE_REPOSITORY", "corpus-fixture"),
-        "permissions": os.environ.get("ATHENA_COMPETITIVE_PERMISSIONS", "declared-by-adapter"),
-        "hardware_facts": os.environ.get("ATHENA_COMPETITIVE_HARDWARE", "declared-by-adapter"),
-        "total_spend_limit_usd": os.environ.get("ATHENA_COMPETITIVE_SPEND_USD"),
-        "matrix_wall_clock_budget_s": args.matrix_timeout,
-        "replicates": args.replicates,
-        "adapter_wall_clock_budget_s": DEFAULT_ADAPTER_TIMEOUT_S,
-    }
-    selected_systems = [s.strip() for s in args.systems.split(",") if s.strip()]
-    adapters = {}
-    if "athena" in selected_systems:
-        adapters["athena"] = _adapter(args.athena_adapter)
-    if "hermes" in selected_systems:
-        adapters["hermes"] = _adapter(args.hermes_adapter)
     # Provider preflight: if the selected runtime cannot complete one minimal
     # request, record ENVIRONMENT_UNAVAILABLE instead of burning per-case
     # timeouts on a dead provider.
@@ -275,6 +254,21 @@ async def _run(args: argparse.Namespace) -> int:
         except (OSError, subprocess.TimeoutExpired) as exc:
             preflight_record = {"status": "unavailable", "error": str(exc)}
         if preflight_record["status"] != "ok":
+            matched = {
+                "benchmark_run_id": benchmark_run_id,
+                "source_revision": source_revision,
+                "provider_preflight": preflight_record,
+                "hermes_release": pinned_release,
+                "observed_hermes_release": hermes_version,
+                "model_and_provider": os.environ.get("ATHENA_COMPETITIVE_MODEL_PROVIDER", "declared-by-adapter"),
+                "starting_repository": os.environ.get("ATHENA_COMPETITIVE_REPOSITORY", "corpus-fixture"),
+                "permissions": os.environ.get("ATHENA_COMPETITIVE_PERMISSIONS", "declared-by-adapter"),
+                "hardware_facts": os.environ.get("ATHENA_COMPETITIVE_HARDWARE", "declared-by-adapter"),
+                "total_spend_limit_usd": os.environ.get("ATHENA_COMPETITIVE_SPEND_USD"),
+                "matrix_wall_clock_budget_s": args.matrix_timeout,
+                "replicates": args.replicates,
+                "adapter_wall_clock_budget_s": DEFAULT_ADAPTER_TIMEOUT_S,
+            }
             artifact = {
                 "schema": "athena.competitive-benchmark.v2",
                 "status": "ENVIRONMENT_UNAVAILABLE",
@@ -296,6 +290,28 @@ async def _run(args: argparse.Namespace) -> int:
             # ENVIRONMENT_UNAVAILABLE is a prerequisite failure, not success.
             # Exit 0 would let automation treat no-run as a completed benchmark.
             return 2
+
+    matched = {
+        "benchmark_run_id": benchmark_run_id,
+        "source_revision": source_revision,
+        "provider_preflight": preflight_record,
+        "hermes_release": pinned_release,
+        "observed_hermes_release": hermes_version,
+        "model_and_provider": os.environ.get("ATHENA_COMPETITIVE_MODEL_PROVIDER", "declared-by-adapter"),
+        "starting_repository": os.environ.get("ATHENA_COMPETITIVE_REPOSITORY", "corpus-fixture"),
+        "permissions": os.environ.get("ATHENA_COMPETITIVE_PERMISSIONS", "declared-by-adapter"),
+        "hardware_facts": os.environ.get("ATHENA_COMPETITIVE_HARDWARE", "declared-by-adapter"),
+        "total_spend_limit_usd": os.environ.get("ATHENA_COMPETITIVE_SPEND_USD"),
+        "matrix_wall_clock_budget_s": args.matrix_timeout,
+        "replicates": args.replicates,
+        "adapter_wall_clock_budget_s": DEFAULT_ADAPTER_TIMEOUT_S,
+    }
+    selected_systems = [s.strip() for s in args.systems.split(",") if s.strip()]
+    adapters = {}
+    if "athena" in selected_systems:
+        adapters["athena"] = _adapter(args.athena_adapter)
+    if "hermes" in selected_systems:
+        adapters["hermes"] = _adapter(args.hermes_adapter)
 
     reports: list[dict] = []
     matrix_deadline = time.monotonic() + float(args.matrix_timeout)
