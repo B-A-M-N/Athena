@@ -26,7 +26,7 @@ each item below links to the evidence required to close it.
 
 1. **F01/F03 (closed `62b489d`)** — demonstrable completion-proof gap closed with focused tests and a fail-closed termination check; obligation-coverage behavior pinned.
 2. **F05 (closed `9825c52`–`714cf33`)** — adversarial/paraphrase corpus measured all known gaps; classifier corrected from 5/10 to 10/10 with a strict-xfail ratchet.
-3. **F02/F04/F06** — measurement infrastructure repaired in `573f0cc`–`107f63b` (8 commits); provider preflight, recovery control configuration, oracle provenance, recovery event capture, source revision, and safety-event capture are wired. Live provider/display preflights and actual baseline measurements remain outstanding.
+3. **F02/F04/F06** — measurement infrastructure fully repaired (`573f0cc`–`7ba4431`, 14 commits); structured provider preflight with failure classification, `scripts/qualification-host` allowlisted handoff launcher, `docs/HOST_QUALIFICATION.md` host commands, and `src/athena/evaluation/qualification_import.py` evidence-import boundary are wired. Live provider/display execution on the actual host remains the outstanding prerequisite.
 4. **F07** — closed: `make outcome-regression` (deterministic) and `make live-outcome` (opt-in, credentials-required) are distinct lanes.
 
 ## Explicit non-goals this turn
