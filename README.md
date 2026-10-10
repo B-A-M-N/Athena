@@ -75,7 +75,7 @@ make format          # apply Ruff formatting
 make lint            # correctness-focused Ruff checks
 make typecheck       # run Mypy
 make compile         # catch import and bytecode errors
-make check           # run the full local verification gate
+make check           # run the default correctness gate (lint, type ratchet, compile, focused tests, scenarios, architecture lint)
 ```
 
 `make format-check` verifies formatting without changing files. The release
@@ -548,7 +548,9 @@ The repository exposes the same discipline as repeatable developer gates:
 `make format` applies Ruff formatting, `make lint` checks correctness-focused
 Ruff rules, `make typecheck` runs Mypy, `make compile` catches import/bytecode
 syntax failures, and `make check` runs those static gates plus the highest-risk
-generated-machinery and model/tool contract tests. The broader formatter check
+generated-machinery and model/tool contract tests, scenario manifest, and
+architecture lint. It is a correctness gate; it does not measure
+autonomous task effectiveness. The broader formatter check
 is available as `make format-check` and is part of the complete release gate.
 
 ## Demo (work in progress)
