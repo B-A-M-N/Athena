@@ -41,6 +41,21 @@ def validate_qualification_receipt(path: Path) -> dict[str, Any]:
     if record.get("returncode") == 0 and status == "ENVIRONMENT_UNAVAILABLE":
         errors.append("ENVIRONMENT_UNAVAILABLE must not have returncode 0")
 
+    # F05: status and process exit code must be mutually consistent. A
+    # contradictory receipt is structurally invalid, not merely suspicious.
+    returncode = record.get("returncode")
+    if status == "PASS" and returncode != 0:
+        errors.append("PASS receipt must have returncode 0")
+    if status == "FAIL" and returncode == 0:
+        errors.append("FAIL receipt must not have returncode 0")
+    if isinstance(returncode, int) and not isinstance(returncode, bool) and returncode < 0:
+        warnings.append("negative returncode may indicate signal termination")
+
+    # F04/F05: a non-certifying or dirty-tree receipt must not be importable
+    # as qualifying evidence. Certifying flag is authoritative when present.
+    if record.get("certifying") is False:
+        errors.append("non-certifying receipt (dirty or unidentified source tree)")
+
     # Check for credential values in the receipt
     credential_env_keys = [
         "FREEINFERENCE_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY",

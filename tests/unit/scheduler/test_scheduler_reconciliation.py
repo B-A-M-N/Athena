@@ -380,3 +380,40 @@ def test_work_intent_is_not_replaced_by_higher_rank():
     # intent is not automatically "stronger"; EXTERNAL_ACTION's higher numeric
     # rank must not silently replace ARTIFACT.
     assert merged.work_intent is WorkIntent.ARTIFACT
+
+
+@pytest.mark.asyncio
+async def test_deferred_event_failure_does_not_strand_later_events() -> None:
+    """F02: a poisoned event must not prevent later valid events from
+    being processed. The failed event is reported; the queue keeps draining."""
+    scheduler = Scheduler(SimpleNamespace(), task_manager=SimpleNamespace())
+    seen: list[str] = []
+    fail_ids = {"event-poison"}
+
+    async def observe(event) -> int:
+        if event.id in fail_ids:
+            raise RuntimeError(f"store failure for {event.id}")
+        seen.append(event.id)
+        return 1
+
+    scheduler._notify_event = observe
+    events = [
+        SimpleNamespace(id="event-poison"),
+        SimpleNamespace(id="event-valid-b"),
+        SimpleNamespace(id="event-valid-c"),
+    ]
+
+    async with scheduler._claim_boundary():
+        for event in events:
+            assert await scheduler.notify_event(event) == 0
+
+    for _ in range(20):
+        await asyncio.sleep(0)
+        if len(seen) >= 2:
+            break
+
+    assert seen == ["event-valid-b", "event-valid-c"]
+    health = scheduler._health
+    assert health["last_error"] is not None
+    assert "event-poison" in str(health["last_error"])
+    await scheduler.stop()

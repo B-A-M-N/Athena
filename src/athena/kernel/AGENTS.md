@@ -75,7 +75,10 @@ Run kernel unit tests, inference/routing tests, and `./scripts/architecture-lint
   an unresolvable reference is worse than none.
 
 - `termination.py` is the only completion authority. It fails closed when an
-  action-shaped objective (`MUTATION`, `EXECUTION`, `EXTERNAL_ACTION`) has no
-  acceptance criteria and no work evidence (F01), returning `PARTIAL` with
-  `unresolved=("objective_proof",)`. This boundary does not weaken response-only
-  or criteria-verified fast paths.
+  action-shaped objective (`MUTATION`, `EXECUTION`, `EXTERNAL_ACTION`) lacks a
+  typed evidence obligation and valid kind-matched work evidence (F01),
+  returning `PARTIAL` with `unresolved=("objective_proof",)`. The legacy
+  fallback proof rule ignores the completion-mode hint, so a response-only
+  strategy cannot bypass causal evidence; unrelated evidence never satisfies
+  the contract. This boundary does not weaken response-only or criteria-verified
+  fast paths.

@@ -153,7 +153,7 @@ class RunFinalizer:
             return
         successful_work = bool(state.work_evidence)
         if status is TaskStatus.COMPLETE and successful_work:
-            outcome = "helped_observable_work"
+            outcome = "completed_with_observable_work"
         elif status in {TaskStatus.FAILED, TaskStatus.PARTIAL, TaskStatus.RECOVERY_REQUIRED}:
             outcome = "did_not_produce_accepted_work"
         else:

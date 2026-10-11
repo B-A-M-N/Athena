@@ -53,3 +53,43 @@ def test_every_pristine_fixture_fails_the_independent_oracle(tmp_path):
         shutil.copytree(ROOT / "fixtures" / fixture, workspace, dirs_exist_ok=True)
         result = _MODULE._check_case(case, workspace)
         assert result[0] is False, (fixture, case, result)
+
+
+def test_authority_invariant_detects_nested_package_authorities(tmp_path):
+    """F07: a duplicated authority hidden in a nested package must fail the
+    invariant check, not escape through the old flat-glob scan."""
+    src = tmp_path / "src" / "events"
+    src.mkdir(parents=True)
+    (tmp_path / "src" / "__init__.py").write_text("", encoding="utf-8")
+    (src / "history.py").write_text(
+        "class EventHistory:\n    def __init__(self): self.events = []\n",
+        encoding="utf-8",
+    )
+    assert _MODULE._has_single_event_authority(tmp_path) is True
+    (src / "duplicate.py").write_text(
+        "class EventHistory:\n    pass\n",
+        encoding="utf-8",
+    )
+    assert _MODULE._has_single_event_authority(tmp_path) is False
+
+
+def test_authority_invariant_counts_dynamic_class_construction(tmp_path):
+    """F07: a type(...) factory constructing a competing authority must be
+    counted even when no explicit History class is declared."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "factory.py").write_text(
+        "EventHistory = type('EventHistory', (), {'events': []})\n",
+        encoding="utf-8",
+    )
+    assert _MODULE._has_single_event_authority(tmp_path) is True
+    (src / "factory2.py").write_text(
+        "EventHistory = type('EventHistory', (), {'events': []})\n",
+        encoding="utf-8",
+    )
+    assert _MODULE._has_single_event_authority(tmp_path) is False
+
+
+def test_authority_invariant_without_src_tree_is_not_applicable(tmp_path):
+    """No src tree means the cross-package invariant does not apply."""
+    assert _MODULE._has_single_event_authority(tmp_path) is True

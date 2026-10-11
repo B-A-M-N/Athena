@@ -12,39 +12,24 @@ from __future__ import annotations
 
 from typing import Any, Callable, Protocol, Sequence
 
-from athena.protocol.messages import (
-    CapabilityCallBlock,
-    ContentBlock,
-)
+from athena.protocol.messages import CapabilityCallBlock, ContentBlock
 from athena.evidence import WorkEvidence, result_qualifies_as_work_evidence
 from athena.protocol.models import ModelResponse
-from athena.protocol.tasks import Criterion, TaskSpec, TaskStatus
-from athena.protocol.tasks import MutationMode
+from athena.protocol.tasks import Criterion, MutationMode, TaskSpec, TaskStatus
 from athena.protocol.termination import TerminationDecision
 from athena.kernel.response_summary import response_summary
 from athena.strategy import (
-    EXECUTION,
-    EXTERNAL_ACTION,
-    MUTATION,
-    OBSERVABLE_WORK_REQUIRED,
-    OBSERVATION,
-    RESPONSE,
-    RESPONSE_ONLY,
-    resolve_turn_intent,
+    EXECUTION, EXTERNAL_ACTION, MUTATION, OBSERVABLE_WORK_REQUIRED, OBSERVATION,
+    RESPONSE, RESPONSE_ONLY, resolve_turn_intent,
 )
 from athena.kernel.evidence_satisfaction import (  # noqa: F401 (re-exported)
-    criterion_research_evidence_satisfied,
-    work_evidence_satisfies,
+    criterion_research_evidence_satisfied, work_evidence_satisfies,
 )
 
 
 __all__ = [
-    "TerminationDecision",
-    "TerminationEvaluator",
-    "AcceptanceVerifier",
-    "WorkEvidence",
-    "result_qualifies_as_work_evidence",
-    "work_evidence_satisfies",
+    "AcceptanceVerifier", "TerminationDecision", "TerminationEvaluator", "WorkEvidence",
+    "result_qualifies_as_work_evidence", "work_evidence_satisfies",
 ]
 
 
@@ -106,17 +91,13 @@ class TerminationEvaluator:
         # Cancellation is terminal at turn boundary if signalled.
         if cancelled:
             return TerminationDecision(
-                terminal=True,
-                reason="task cancelled",
-                status=TaskStatus.CANCELLED,
+                terminal=True, reason="task cancelled", status=TaskStatus.CANCELLED
             )
 
         # Budget exhaustion always stops the loop (partial, not failed).
         if budget_exhausted:
             return TerminationDecision(
-                terminal=True,
-                reason="resource budget exhausted",
-                status=TaskStatus.PARTIAL,
+                terminal=True, reason="resource budget exhausted", status=TaskStatus.PARTIAL
             )
 
         if _any_cap(response.blocks):
@@ -126,17 +107,12 @@ class TerminationEvaluator:
         cap = max_iterations if max_iterations is not None else self._default_max_iterations
         if iterations >= cap:
             return TerminationDecision(
-                terminal=True,
-                reason=f"max_agent_iterations reached ({cap})",
-                status=TaskStatus.PARTIAL,
+                terminal=True, reason=f"max_agent_iterations reached ({cap})", status=TaskStatus.PARTIAL
             )
 
         if not _claims_complete(response):
             # Model stopped without asserting completion; continue looping.
-            return TerminationDecision(
-                terminal=False,
-                reason="model did not signal completion",
-            )
+            return TerminationDecision(terminal=False, reason="model did not signal completion")
 
         if recovery_pending:
             return TerminationDecision(
@@ -189,23 +165,11 @@ class TerminationEvaluator:
         #     that prove Athena performed the requested action.
         required_criteria = [c for c in task.acceptance_criteria if c.required]
         unresolved = await self._unresolved_criteria(task)
-        # F01: an action-shaped objective must not reach COMPLETE merely because
-        # no acceptance criteria were supplied. Intent is authoritative even in
-        # the absence of a plan: a mutation/execution/external-action turn needs
-        # observed evidence or a verified criterion as proof of the work.
-        expected_intent = resolve_turn_intent(task.objective).kind
-        if (
-            not required_criteria
-            and expected_intent in {MUTATION, EXECUTION, EXTERNAL_ACTION}
-            and not work_evidence
-        ):
-            return TerminationDecision(
-                terminal=True,
-                reason="action objective lacks required outcome proof",
-                status=TaskStatus.PARTIAL,
-                unresolved=("objective_proof",),
-                summary=response_summary(response),
-            )
+        f01_decision = _legacy_action_proof_decision(
+            task, required_criteria, work_evidence, response_summary(response),
+        )
+        if f01_decision is not None:
+            return f01_decision
         evidence_criteria = [
             criterion for criterion in required_criteria if criterion.evidence_required
         ]
@@ -226,9 +190,6 @@ class TerminationEvaluator:
                 summary=response_summary(response),
             )
 
-        # The execution plan's obligation is the canonical source for whether
-        # verified criteria alone suffice; objective-verb classification is
-        # a legacy fallback only when no plan/obligation exists.
         plan = getattr(task, "execution_plan", None)
         obligation = getattr(plan, "evidence_obligation", None) if plan is not None else None
         if obligation is not None and obligation.requires_evidence:
@@ -304,6 +265,44 @@ class TerminationEvaluator:
             if type(outcome) is not bool or not outcome
         ]
         return tuple(unresolved)
+
+
+def _legacy_action_proof_decision(
+    task: TaskSpec,
+    required_criteria: list,
+    work_evidence: Sequence[WorkEvidence],
+    summary: str,
+) -> TerminationDecision | None:
+    """F01: an action-shaped objective must not reach COMPLETE without proof.
+
+    A typed evidence obligation is the authoritative proof contract; only
+    when no such contract exists does objective classification provide the
+    fallback proof rule. The proof predicate is evaluated with the strict
+    observable-work mode so a response-only hint cannot bypass kind-matched
+    causal evidence on the legacy path.
+    """
+    plan = getattr(task, "execution_plan", None)
+    obligation = getattr(plan, "evidence_obligation", None) if plan is not None else None
+    if obligation is not None and obligation.requires_evidence:
+        return None
+    expected_intent = resolve_turn_intent(task.objective).kind
+    if expected_intent not in {MUTATION, EXECUTION, EXTERNAL_ACTION}:
+        return None
+    if required_criteria:
+        return None
+    if work_evidence_satisfies(
+        work_evidence,
+        task=task,
+        completion_mode=OBSERVABLE_WORK_REQUIRED,
+    ):
+        return None
+    return TerminationDecision(
+        terminal=True,
+        reason="action objective lacks required outcome proof",
+        status=TaskStatus.PARTIAL,
+        unresolved=("objective_proof",),
+        summary=summary,
+    )
 
 
 def _claims_complete(response: ModelResponse) -> bool:

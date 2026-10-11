@@ -27,12 +27,18 @@ def merge_evidence_obligations(
     """
 
     def _empty(obligation: EvidenceObligation | None) -> bool:
-        return obligation is None or (
+        if obligation is None:
+            return True
+        # F03: completion_proof_mode is semantically significant. An obligation
+        # whose only explicit content is a non-default proof mode (e.g.
+        # STATE_OR_EVIDENCE) must not be discarded during merge.
+        return (
             not obligation.allowed_kinds
             and not obligation.required_resource_ids
             and not obligation.causal_proof_required
             and not obligation.external_receipt_required
             and not obligation.unsatisfiable
+            and obligation.completion_proof_mode == CompletionProofMode.EVIDENCE_REQUIRED
         )
 
     if _empty(persisted):

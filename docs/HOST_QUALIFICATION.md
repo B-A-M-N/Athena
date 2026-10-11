@@ -56,7 +56,7 @@ scripts/qualification-host endurance
 
 ## Evidence import
 
-Returned receipts are validated by `src/athena/evaluation/qualification_import.py` (pending).
+Returned receipts are validated by `src/athena/evaluation/qualification_import.py`.
 Importing a receipt does not automatically make its reported outcomes trustworthy;
 the independent oracle and its evidence still determine task success.
 

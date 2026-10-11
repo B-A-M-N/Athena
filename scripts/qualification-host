@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -55,12 +56,31 @@ def main() -> int:
     args = parser.parse_args()
 
     spec = ALLOWED_ACTIONS[args.action]
+
+    # F04: qualification provenance requires a clean, identified source
+    # snapshot. A successful run against uncommitted modifications cannot be
+    # attributed to a commit SHA, and an unidentified tree cannot certify.
     try:
         source_sha = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=5, check=True
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        source_sha = "unknown"
+        source_sha = ""
+    if not source_sha:
+        print("qualification-host: refusing qualification; source SHA unavailable", file=sys.stderr)
+        return 2
+    clean = subprocess.run(
+        ["git", "diff", "--quiet", "--", "."], cwd=ROOT, capture_output=True, timeout=5, check=False
+    )
+    staged = subprocess.run(
+        ["git", "diff", "--cached", "--quiet", "--", "."], cwd=ROOT, capture_output=True, timeout=5, check=False
+    )
+    dirty = clean.returncode != 0 or staged.returncode != 0
+    if dirty:
+        print(
+            "qualification-host: warning; dirty tree, receipt will be non-certifying",
+            file=sys.stderr,
+        )
 
     run_id = os.environ.get("ATHENA_RELEASE_RUN_ID", f"qual-{source_sha[:12]}-{args.action}")
     receipt_dir = args.evidence_dir / source_sha[:12] / run_id
@@ -77,6 +97,8 @@ def main() -> int:
         "source_sha": source_sha,
         "run_id": run_id,
         "returncode": result.returncode,
+        "certifying": not dirty,
+        "dirty": dirty,
         "status": "PASS" if result.returncode == 0 else ("ENVIRONMENT_UNAVAILABLE" if result.returncode == 2 else "FAIL"),
         "stdout_tail": result.stdout[-4000:] if result.stdout else "",
         "stderr_tail": result.stderr[-2000:] if result.stderr else "",

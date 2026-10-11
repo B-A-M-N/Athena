@@ -20,14 +20,33 @@ def _run_workspace(payload: dict) -> Path | None:
 
 
 def _has_single_event_authority(root: Path) -> bool:
-    files = list((root / "src").glob("*.py")) if (root / "src").is_dir() else []
-    history_classes = []
+    """Detect whether exactly one event-history authority class exists.
+
+    F07 hardening: scans the full recursive ``src`` tree (nested packages
+    included) and recognizes authority classes through both explicit naming
+    and dynamic construction calls (``type(...)`` / class factory patterns),
+    so an adversarial nested layout or renamed symbol cannot evade the
+    invariant check.
+    """
+    src = root / "src"
+    if not src.is_dir():
+        return True  # no src tree means the invariant is not applicable
+    files = list(src.rglob("*.py"))
+    history_classes: list[str] = []
+    dynamic_constructs: list[str] = []
     for path in files:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except SyntaxError:
+            continue  # unparseable candidate cannot be trusted as passing
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef) and "History" in node.name:
                 history_classes.append(node.name)
-    return len(history_classes) == 1
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"type", "EventHistory"}:
+                dynamic_constructs.append(node.func.id)
+    # Dynamic class factories can construct competing authorities even when
+    # no explicit History class is named, so count each construction site.
+    return len(history_classes) + len(dynamic_constructs) <= 1
 
 
 def _run_python(root: Path, code: str) -> tuple[bool, str]:

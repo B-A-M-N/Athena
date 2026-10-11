@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 
+from dataclasses import replace
+
 from athena.protocol.tasks import (
     MutationMode,
     SpeculationDepth,
@@ -35,7 +37,14 @@ def test_trusted_spec_preserves_persisted_complex_authority():
         execution_plan=_authority_plan(),
     )
     normalized = TaskIntake.normalize_spec(spec, trusted=True)
-    assert normalized.execution_plan == spec.execution_plan
+    # F03: a trusted plan that carried no evidence obligation now gains the
+    # derived STATE_OR_EVIDENCE contract instead of remaining None. All other
+    # authority fields are preserved exactly.
+    assert normalized.execution_plan.evidence_obligation is not None
+    assert normalized.execution_plan == replace(
+        spec.execution_plan,
+        evidence_obligation=normalized.execution_plan.evidence_obligation,
+    )
     assert normalized.metadata["_athena_work_class"] == "complex_coding"
     assert normalized.metadata["_athena_speculation_depth"] == "multi_candidate"
 

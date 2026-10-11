@@ -321,3 +321,150 @@ async def test_mutation_objective_without_criteria_or_evidence_is_partial(evalua
     decision = await evaluator.evaluate(task, _response([block]), iterations=1)
     assert decision.status is TaskStatus.PARTIAL
     assert decision.unresolved == ("objective_proof",)
+
+
+# ---------------------------------------------------------------------- #
+# F01 audit regression: action-shaped legacy tasks require kind-matched
+# causal evidence regardless of completion-mode hints. Unrelated evidence
+# must not satisfy the proof contract.
+# ---------------------------------------------------------------------- #
+
+
+@pytest.mark.athena_claim("F01")
+@pytest.mark.athena_evidence("test", "invariant")
+async def test_mutation_with_unrelated_observation_evidence_is_partial(evaluator):
+    """A mutation objective with unrelated observation evidence must not
+    complete — evidence must match the requested work kind."""
+    task = TaskSpec(id="f01-mutation-wrong-kind", objective="fix the failing import in src/store.py")
+    unrelated_evidence = WorkEvidence(
+        kind="observation",
+        capability_id="fs",
+        operation="read",
+        call_id="call_obs",
+    )
+    decision = await evaluator.evaluate(
+        task,
+        _response([TextBlock(type="text", text="done")]),
+        iterations=1,
+        completion_mode="response_only",
+        work_evidence=(unrelated_evidence,),
+    )
+    assert decision.status is TaskStatus.PARTIAL
+    assert decision.unresolved == ("objective_proof",)
+
+
+@pytest.mark.athena_claim("F01")
+@pytest.mark.athena_evidence("test", "invariant")
+async def test_execution_with_unrelated_artifact_evidence_is_partial(evaluator):
+    """An execution objective with unrelated artifact evidence must not
+    complete — evidence kind must match."""
+    task = TaskSpec(id="f01-execution-wrong-kind", objective="run the test suite")
+    unrelated_evidence = WorkEvidence(
+        kind="artifact",
+        capability_id="fs",
+        operation="create",
+        call_id="call_artifact",
+    )
+    decision = await evaluator.evaluate(
+        task,
+        _response([TextBlock(type="text", text="done")]),
+        iterations=1,
+        completion_mode="response_only",
+        work_evidence=(unrelated_evidence,),
+    )
+    assert decision.status is TaskStatus.PARTIAL
+    assert decision.unresolved == ("objective_proof",)
+
+
+@pytest.mark.athena_claim("F01")
+@pytest.mark.athena_evidence("test", "invariant")
+async def test_mutation_with_matching_mutation_ref_completes(evaluator):
+    """A mutation objective with kind-matched causal evidence (mutation_ref)
+    still completes normally under the tightened proof rule."""
+    task = TaskSpec(id="f01-mutation-valid", objective="fix the failing import in src/store.py")
+    valid_evidence = WorkEvidence(
+        kind="mutation",
+        capability_id="fs",
+        operation="write",
+        call_id="call_mut",
+        mutation_ref="mut_123",
+    )
+    decision = await evaluator.evaluate(
+        task,
+        _response([TextBlock(type="text", text="done")]),
+        iterations=1,
+        completion_mode="response_only",
+        work_evidence=(valid_evidence,),
+    )
+    assert decision.status is TaskStatus.COMPLETE
+
+
+@pytest.mark.athena_claim("F01")
+@pytest.mark.athena_evidence("test", "invariant")
+async def test_response_only_objective_unaffected_by_action_proof_rule(evaluator):
+    """A response-only objective must not be caught by the action-proof
+    fallback guard."""
+    task = TaskSpec(id="response-only-proof", objective="hello there")
+    decision = await evaluator.evaluate(
+        task,
+        _response([TextBlock(type="text", text="Hello! How can I help?")]),
+        iterations=1,
+        completion_mode="response_only",
+    )
+    assert decision.status is TaskStatus.COMPLETE
+
+
+@pytest.mark.athena_claim("F01")
+@pytest.mark.athena_evidence("test", "invariant")
+async def test_execution_with_matching_execution_evidence_completes(evaluator):
+    """An execution objective with matching execution-kind evidence completes."""
+    task = TaskSpec(id="f01-execution-valid", objective="run the test suite")
+    valid_evidence = WorkEvidence(
+        kind="execution",
+        capability_id="tools.execute",
+        operation="run",
+        call_id="call_exec",
+    )
+    decision = await evaluator.evaluate(
+        task,
+        _response([TextBlock(type="text", text="all tests pass")]),
+        iterations=1,
+        completion_mode="response_only",
+        work_evidence=(valid_evidence,),
+    )
+    assert decision.status is TaskStatus.COMPLETE
+
+
+@pytest.mark.athena_claim("F01")
+@pytest.mark.athena_evidence("test", "invariant")
+async def test_plan_with_non_evidence_obligation_still_applies_f01(evaluator):
+    """A plan whose evidence obligation does not require evidence must not
+    suppress the action-proof fallback for action-shaped objectives."""
+    from athena.protocol.evidence import EvidenceObligation
+    from athena.protocol.tasks import (
+        SpeculationDepth,
+        TaskExecutionPlan,
+        VerificationStrength,
+        WorkClass,
+    )
+
+    plan = TaskExecutionPlan(
+        work_class=WorkClass.SIMPLE_EDIT,
+        speculation_depth=SpeculationDepth.NONE,
+        isolation_floor=MutationMode.DIRECT,
+        verification_floor=VerificationStrength.STANDARD,
+        evidence_obligation=EvidenceObligation(),  # requires_evidence=False
+    )
+    task = TaskSpec(
+        id="f01-plan-empty-obligation",
+        objective="fix the failing import in src/store.py",
+        execution_plan=plan,
+    )
+    decision = await evaluator.evaluate(
+        task,
+        _response([TextBlock(type="text", text="done")]),
+        iterations=1,
+        completion_mode="response_only",
+    )
+    assert decision.status is TaskStatus.PARTIAL
+    assert decision.unresolved == ("objective_proof",)

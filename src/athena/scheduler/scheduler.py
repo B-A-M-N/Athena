@@ -158,19 +158,24 @@ class Scheduler:
             self._event_drain_task = asyncio.create_task(self._drain_deferred_events())
 
     async def _drain_deferred_events(self) -> None:
-        try:
-            while self._deferred_events:
-                event = self._deferred_events.popleft()
+        # Per-event exception isolation (F02): a failure processing one event
+        # must not strand later valid events. The failed event is already
+        # popped, so it is reported and dropped; the loop continues so the
+        # queue cannot remain blocked behind a poisoned item.
+        while self._deferred_events:
+            event = self._deferred_events.popleft()
+            try:
                 async with self._claim_boundary():
                     await self._notify_event(event)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # rationale: deferred event drain must not die
-            self._record_error(exc)
-            _logger.warning("deferred scheduler event failed: %s", exc)
-        finally:
-            if self._deferred_events and not self._stop.is_set():
-                self._ensure_event_drain()
+            except asyncio.CancelledError:
+                # Preserve the event for restart or another drain trigger;
+                # cancellation is a lifecycle transition, not a poison item.
+                self._deferred_events.appendleft(event)
+                raise
+            except Exception as exc:  # rationale: deferred event drain must not die
+                self._record_error(exc)
+                _logger.warning("deferred scheduler event failed: %s", exc)
+                continue
 
     async def _notify_event(self, event: Any) -> int:
         """Fire matching EVENT jobs using the same durable claim path.

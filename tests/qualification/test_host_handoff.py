@@ -116,3 +116,72 @@ def test_qualification_import_detects_credential_leak(tmp_path, monkeypatch):
     result = validate_qualification_receipt(receipt)
     assert result["valid"] is False
     assert any("FREEINFERENCE_API_KEY" in e for e in result["errors"])
+
+
+def test_qualification_import_rejects_pass_with_nonzero_returncode(tmp_path, monkeypatch):
+    """F05: a receipt declaring PASS with returncode != 0 must be invalid."""
+    from athena.evaluation.qualification_import import validate_qualification_receipt
+
+    receipt = tmp_path / "contradictory-pass.json"
+    receipt.write_text(json.dumps({
+        "action": "provider-preflight",
+        "source_sha": "abc123",
+        "run_id": "test-run",
+        "returncode": 1,
+        "status": "PASS",
+    }))
+    result = validate_qualification_receipt(receipt)
+    assert result["valid"] is False
+    assert any("returncode 0" in e for e in result["errors"])
+
+
+def test_qualification_import_rejects_fail_with_zero_returncode(tmp_path, monkeypatch):
+    """F05: a receipt declaring FAIL with returncode 0 must be invalid."""
+    from athena.evaluation.qualification_import import validate_qualification_receipt
+
+    receipt = tmp_path / "contradictory-fail.json"
+    receipt.write_text(json.dumps({
+        "action": "provider-preflight",
+        "source_sha": "abc123",
+        "run_id": "test-run",
+        "returncode": 0,
+        "status": "FAIL",
+    }))
+    result = validate_qualification_receipt(receipt)
+    assert result["valid"] is False
+    assert any("must not have returncode 0" in e for e in result["errors"])
+
+
+def test_qualification_import_rejects_non_certifying_receipt(tmp_path, monkeypatch):
+    """F04: a receipt from a dirty tree must not import as qualifying evidence."""
+    from athena.evaluation.qualification_import import validate_qualification_receipt
+
+    receipt = tmp_path / "non-certifying.json"
+    receipt.write_text(json.dumps({
+        "action": "provider-preflight",
+        "source_sha": "abc123",
+        "run_id": "test-run",
+        "returncode": 0,
+        "status": "PASS",
+        "certifying": False,
+    }))
+    result = validate_qualification_receipt(receipt)
+    assert result["valid"] is False
+    assert any("non-certifying" in e for e in result["errors"])
+
+
+def test_qualification_import_pass_with_zero_returncode_and_certifying(tmp_path, monkeypatch):
+    """A PASS receipt with returncode 0 and certifying=True remains valid."""
+    from athena.evaluation.qualification_import import validate_qualification_receipt
+
+    receipt = tmp_path / "valid-pass.json"
+    receipt.write_text(json.dumps({
+        "action": "provider-preflight",
+        "source_sha": "abc123",
+        "run_id": "test-run",
+        "returncode": 0,
+        "status": "PASS",
+        "certifying": True,
+    }))
+    result = validate_qualification_receipt(receipt)
+    assert result["valid"] is True
