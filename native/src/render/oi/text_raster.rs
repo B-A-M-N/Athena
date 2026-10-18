@@ -24,6 +24,7 @@ use crate::render::chassis::{BitmapTextStyle, draw_bitmap_text_styled};
 /// a string that is truncated is recorded as the *truncated* text with
 /// `clipped` set, so a gate matching what was drawn can tell the difference
 /// between "shown" and "claimed".
+#[allow(dead_code)]
 pub(crate) fn pixel_text_styled_as(
     x: f32,
     y: f32,
@@ -118,7 +119,7 @@ fn pixel_text_scaled(x: f32, y: f32, value: &str, color: (f32, f32, f32), right:
 /// When the atlas is absent — tests, headless, or a context without the
 /// catalog — the bitmap path is the fallback, not a silent substitute.
 pub(crate) fn atlas_draw_and_record(
-    target: &super::target::OiTarget,
+    _target: &super::target::OiTarget,
     at: (f32, f32),
     value: &str,
     color: (f32, f32, f32),
@@ -126,49 +127,13 @@ pub(crate) fn atlas_draw_and_record(
     scale: f32,
     role: super::surfaces::TextRole,
 ) {
-    let Some(atlas) = target.glyph_atlas() else {
-        pixel_text_styled_as(
-            at.0,
-            at.1,
-            value,
-            color,
-            right,
-            BitmapTextStyle::Phosphor,
-            role,
-        );
-        return;
-    };
-    let density = crate::render::primitives::current_density_scale();
-    let metrics = atlas.metrics();
-    let available = (right - at.0).max(0.0);
-    let advance = metrics.advance / density;
-    let max_chars = (available / advance).floor() as usize;
-    if max_chars == 0 {
-        return;
-    }
-    let clipped = value.chars().count() > max_chars;
-    let fitted = if clipped {
-        if max_chars <= 3 {
-            value.chars().take(max_chars).collect::<String>()
-        } else {
-            format!(
-                "{}...",
-                value
-                    .chars()
-                    .take(max_chars.saturating_sub(3))
-                    .collect::<String>()
-            )
-        }
-    } else {
-        value.to_owned()
-    };
-    atlas.draw_text(at.0, at.1, &fitted, color, density, scale);
-    let glyph_height = metrics.line_height / density;
-    super::surfaces::record_rendered(super::surfaces::RenderedTextSpan {
-        text: value.to_owned(),
-        visible_text: fitted,
-        clipped,
+    draw_and_record(
+        at,
+        value,
+        color,
+        right,
+        scale,
+        BitmapTextStyle::Phosphor,
         role,
-        dest: (at.0, at.1, right, at.1 + glyph_height),
-    });
+    );
 }

@@ -259,7 +259,7 @@ pub(crate) fn draw_terrain(scene: TerrainContext<'_>) {
     // narrow dark wedge rather than a surface the character stands on. The
     // floor is the world: it runs under the whole viewport, and the actor
     // reservation governs only how brightly it draws where the character is.
-    let floor_left = 4.0;
+    let floor_left = (world_left - 8.0).max(4.0);
     let floor_right = (right - 6.0).max(floor_left + 1.0);
     let floor_centre = (floor_left + floor_right) * 0.5;
     if near_right > left + 1.0 {

@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "review_status": "pending",
+  "review_basis": "scripts/native-cabinet-golden",
+  "capture_clock": "fixed",
+  "reference_surface": "1672x941",
+  "renderer_revision": "f36b269a106ce0acbed393ba2654e920d1ea909a246885361a4f306439e38e52"
+}

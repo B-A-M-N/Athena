@@ -29,6 +29,12 @@ mod platform;
 #[cfg(unix)]
 mod projection_schema;
 pub(crate) use projection_schema::*;
+#[cfg(unix)]
+#[path = "projection_schema/initial.rs"]
+mod initial;
+#[cfg(unix)]
+use initial::default_initial_projection;
+
 mod render;
 use crate::x11::display_probe::parse_layout_size;
 #[cfg(unix)]
@@ -290,17 +296,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let core = NativeTerminalCore::new(args.columns, args.rows);
-    let projection = Projection {
-        title: "ATHENA // NATIVE TERMINAL".to_owned(),
-        status: "WAITING FOR PROJECTION".to_owned(),
-        oi: vec![
-            "ATHENA OI // GLASS COMPUTE".to_owned(),
-            "no projection frame received".to_owned(),
-        ],
-        entities: Vec::new(),
-        alerts: Vec::new(),
-        ..Projection::default()
-    };
+    let projection = default_initial_projection(args.mascot.clone());
 
     let result = if args.headless {
         run_headless(core, pty, output_rx, bridge_rx, projection)

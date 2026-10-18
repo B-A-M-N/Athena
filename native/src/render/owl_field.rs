@@ -75,7 +75,7 @@ pub(crate) const OWL_SAMPLE_STEP: f32 = 2.0;
 /// derivation divided by the authored mask's own pixel dimensions (144x120),
 /// which produced 1.20 — wider than tall, the opposite of the reference.
 pub(crate) const DAGOAL_ASPECT: f32 = 0.80;
-pub(crate) const OWL_FIELD_WIDTH: f32 = 88.0;
+pub(crate) const OWL_FIELD_WIDTH: f32 = 110.0;
 pub(crate) const OWL_FIELD_HEIGHT: f32 = OWL_FIELD_WIDTH / DAGOAL_ASPECT;
 
 /// The regions a DaGOAL point field is built from.
@@ -227,229 +227,295 @@ fn line_points(
 }
 
 /// The DaGOAL point field, generated analytically.
+/// The DaGOAL point field, generated analytically.
 ///
 /// Each region is authored directly in mask-unit geometry (144 wide by 120
-/// tall, normalised into [0,1] per axis on read) rather than sampled from a
-/// binary mask. That keeps the head an open shell with sparse interior dither,
-/// keeps the eyes as two distinct rings, and keeps the feet as outlined
-/// pedestals — the negative space between points is part of the character.
+/// tall, normalised into [0,1] per axis on read). Double-layered rounded head
+/// shell, crown ear tufts, luminous vertical capsule eyes with glints, beak,
+/// 3D dithered volumetric paws/wings in front, and planted pedestals.
 fn owl_dots() -> &'static Vec<OwlDot> {
     static FIELD: OnceLock<Vec<OwlDot>> = OnceLock::new();
     FIELD.get_or_init(|| {
         let mut dots = Vec::new();
 
-        // Head shell: one round open ring. Open at the bottom so the beak and
-        // feet read through it rather than behind it.
+        // 1. Head shell - outer rim (double-layered for thick phosphor glow)
         ellipse_stroke_points(
             &mut dots,
             72.0,
             52.0,
-            40.0,
-            40.0,
-            -150.0,
-            150.0,
-            72,
-            1.25,
+            48.0,
+            42.0,
+            -155.0,
+            155.0,
+            84,
+            1.35,
             OwlRegion::HeadShell,
             11,
         );
+        ellipse_stroke_points(
+            &mut dots,
+            72.0,
+            52.0,
+            44.5,
+            38.5,
+            -148.0,
+            148.0,
+            72,
+            1.20,
+            OwlRegion::HeadShell,
+            13,
+        );
+        ellipse_stroke_points(
+            &mut dots,
+            72.0,
+            52.0,
+            41.0,
+            35.0,
+            -140.0,
+            140.0,
+            60,
+            1.05,
+            OwlRegion::HeadShell,
+            14,
+        );
 
-        // Sparse interior dither: keeps the head from reading as a hollow
-        // outline without closing the shell. Significant negative space is the
-        // intended read.
+        // Ear tufts (Athena owl identity crests)
+        line_points(
+            &mut dots,
+            38.0,
+            24.0,
+            24.0,
+            10.0,
+            8,
+            1.25,
+            OwlRegion::HeadShell,
+            15,
+        );
+        line_points(
+            &mut dots,
+            24.0,
+            10.0,
+            46.0,
+            15.0,
+            8,
+            1.20,
+            OwlRegion::HeadShell,
+            17,
+        );
+        push_dot(&mut dots, 31.0, 17.0, 1.10, OwlRegion::HeadShell, 18);
+
+        line_points(
+            &mut dots,
+            106.0,
+            24.0,
+            120.0,
+            10.0,
+            8,
+            1.25,
+            OwlRegion::HeadShell,
+            19,
+        );
+        line_points(
+            &mut dots,
+            120.0,
+            10.0,
+            98.0,
+            15.0,
+            8,
+            1.20,
+            OwlRegion::HeadShell,
+            21,
+        );
+        push_dot(&mut dots, 113.0, 17.0, 1.10, OwlRegion::HeadShell, 22);
+
+        // 2. Crown interior dither
         ellipse_fill_points(
             &mut dots,
             72.0,
             52.0,
+            36.0,
             32.0,
-            32.0,
-            9.0,
-            0.22,
-            0.9,
+            7.0,
+            0.48,
+            1.0,
             OwlRegion::Interior,
             43,
         );
 
-        // Two large ringed eyes: the strongest feature in the reference.
-        ellipse_stroke_points(
-            &mut dots,
-            55.0,
-            54.0,
-            13.0,
-            13.0,
-            0.0,
-            360.0,
-            36,
-            1.1,
-            OwlRegion::Eye,
-            17,
-        );
-        ellipse_stroke_points(
-            &mut dots,
-            89.0,
-            54.0,
-            13.0,
-            13.0,
-            0.0,
-            360.0,
-            36,
-            1.1,
-            OwlRegion::Eye,
-            19,
-        );
-        // Pupils: a few dense points inside each ring, so the gaze has a
-        // centre the choreography can shift.
-        ellipse_fill_points(
-            &mut dots,
-            55.0,
-            54.0,
-            4.0,
-            4.0,
-            2.5,
-            0.8,
-            0.8,
-            OwlRegion::Eye,
-            23,
-        );
-        ellipse_fill_points(
-            &mut dots,
-            89.0,
-            54.0,
-            4.0,
-            4.0,
-            2.5,
-            0.8,
-            0.8,
-            OwlRegion::Eye,
-            29,
-        );
+        // 3. Luminous vertical capsule eyes with glints
+        for eye_cx in [52.0_f32, 92.0_f32] {
+            ellipse_stroke_points(
+                &mut dots,
+                eye_cx,
+                47.0,
+                9.5,
+                9.5,
+                180.0,
+                360.0,
+                16,
+                1.25,
+                OwlRegion::Eye,
+                23,
+            );
+            ellipse_stroke_points(
+                &mut dots,
+                eye_cx,
+                57.0,
+                9.5,
+                9.5,
+                0.0,
+                180.0,
+                16,
+                1.25,
+                OwlRegion::Eye,
+                25,
+            );
+            line_points(
+                &mut dots,
+                eye_cx - 9.5,
+                47.0,
+                eye_cx - 9.5,
+                57.0,
+                5,
+                1.25,
+                OwlRegion::Eye,
+                27,
+            );
+            line_points(
+                &mut dots,
+                eye_cx + 9.5,
+                47.0,
+                eye_cx + 9.5,
+                57.0,
+                5,
+                1.25,
+                OwlRegion::Eye,
+                29,
+            );
+            // Pupil & specular glints
+            push_dot(&mut dots, eye_cx - 2.5, 51.0, 1.2, OwlRegion::Eye, 31);
+            push_dot(&mut dots, eye_cx + 2.5, 51.0, 1.2, OwlRegion::Eye, 33);
+            push_dot(&mut dots, eye_cx - 2.5, 54.0, 1.2, OwlRegion::Eye, 35);
+            push_dot(&mut dots, eye_cx + 2.5, 54.0, 1.2, OwlRegion::Eye, 37);
+            push_dot(&mut dots, eye_cx - 3.5, 48.0, 1.45, OwlRegion::Eye, 39);
+            push_dot(&mut dots, eye_cx + 3.0, 56.0, 1.15, OwlRegion::Eye, 40);
+        }
 
-        // Antenna mast above the crown, with a lit bulb at the tip.
+        // 4. Antenna & bulb
         line_points(
             &mut dots,
             72.0,
-            12.0,
+            14.0,
             72.0,
-            2.0,
+            3.0,
             6,
-            1.0,
+            1.15,
             OwlRegion::Antenna,
-            31,
-        );
-        ellipse_fill_points(
-            &mut dots,
-            72.0,
-            2.0,
-            4.0,
-            4.0,
-            2.5,
-            0.9,
-            1.0,
-            OwlRegion::Bulb,
-            37,
-        );
-
-        // Beak: a small triangular cluster below and between the eyes.
-        line_points(
-            &mut dots,
-            68.0,
-            72.0,
-            76.0,
-            72.0,
-            5,
-            1.0,
-            OwlRegion::Beak,
             41,
         );
+        ellipse_stroke_points(
+            &mut dots,
+            72.0,
+            3.0,
+            3.5,
+            3.5,
+            0.0,
+            360.0,
+            8,
+            1.25,
+            OwlRegion::Bulb,
+            43,
+        );
+        push_dot(&mut dots, 72.0, 3.0, 1.45, OwlRegion::Bulb, 45);
+
+        // 5. Beak
         line_points(
             &mut dots,
-            68.0,
-            72.0,
-            72.0,
+            66.0,
+            66.0,
             78.0,
-            4,
-            1.0,
+            66.0,
+            6,
+            1.15,
             OwlRegion::Beak,
             47,
         );
         line_points(
             &mut dots,
-            76.0,
+            66.0,
+            66.0,
             72.0,
-            72.0,
-            78.0,
-            4,
-            1.0,
+            73.0,
+            5,
+            1.15,
             OwlRegion::Beak,
-            53,
+            49,
         );
+        line_points(
+            &mut dots,
+            78.0,
+            66.0,
+            72.0,
+            73.0,
+            5,
+            1.15,
+            OwlRegion::Beak,
+            51,
+        );
+        push_dot(&mut dots, 72.0, 69.0, 1.25, OwlRegion::Beak, 53);
 
-        // Feet: two outlined pedestals, not filled blobs. Perimeter dots plus
-        // a denser bottom edge and sparse internal support.
-        for (stem_x, base_cx, base_half) in [
-            (54.0_f32, 54.0_f32, 12.0_f32),
-            (90.0_f32, 90.0_f32, 12.0_f32),
-        ] {
-            // Stems.
+        // 6. Volumetric front paws / wings & feet
+        for (paw_cx, foot_cx) in [(46.0_f32, 50.0_f32), (98.0_f32, 94.0_f32)] {
+            ellipse_stroke_points(
+                &mut dots,
+                paw_cx,
+                92.0,
+                19.0,
+                16.0,
+                0.0,
+                360.0,
+                36,
+                1.30,
+                OwlRegion::Foot,
+                55,
+            );
+            ellipse_fill_points(
+                &mut dots,
+                paw_cx,
+                92.0,
+                15.0,
+                13.0,
+                4.2,
+                0.82,
+                1.15,
+                OwlRegion::Foot,
+                57,
+            );
             line_points(
                 &mut dots,
-                stem_x,
-                90.0,
-                stem_x,
-                96.0,
-                4,
-                1.0,
+                foot_cx - 14.0,
+                114.0,
+                foot_cx + 14.0,
+                114.0,
+                10,
+                1.3,
+                OwlRegion::Foot,
+                59,
+            );
+            line_points(
+                &mut dots,
+                foot_cx - 12.0,
+                110.0,
+                foot_cx + 12.0,
+                110.0,
+                8,
+                1.15,
                 OwlRegion::Foot,
                 61,
             );
-            // Flared bases: outline only.
-            line_points(
-                &mut dots,
-                base_cx - 5.0,
-                97.0,
-                base_cx - base_half,
-                114.0,
-                6,
-                1.0,
-                OwlRegion::Foot,
-                67,
-            );
-            line_points(
-                &mut dots,
-                base_cx + 5.0,
-                97.0,
-                base_cx + base_half,
-                114.0,
-                6,
-                1.0,
-                OwlRegion::Foot,
-                71,
-            );
-            // Denser bottom edge.
-            line_points(
-                &mut dots,
-                base_cx - base_half,
-                114.0,
-                base_cx + base_half,
-                114.0,
-                8,
-                1.1,
-                OwlRegion::Foot,
-                73,
-            );
-            // Sparse internal support points.
-            ellipse_fill_points(
-                &mut dots,
-                base_cx,
-                106.0,
-                8.0,
-                8.0,
-                5.0,
-                0.35,
-                0.8,
-                OwlRegion::Foot,
-                79,
-            );
+            push_dot(&mut dots, foot_cx - 10.0, 115.5, 1.2, OwlRegion::Foot, 63);
+            push_dot(&mut dots, foot_cx, 116.0, 1.3, OwlRegion::Foot, 64);
+            push_dot(&mut dots, foot_cx + 10.0, 115.5, 1.2, OwlRegion::Foot, 65);
         }
 
         dots
@@ -530,14 +596,26 @@ impl BuddyRigPose {
             0.0
         } else {
             (time / OWL_BOB_PERIOD_SECONDS * std::f32::consts::TAU).sin()
-                * 0.012
+                * 0.024
                 * kin.energy.clamp(0.0, 2.0)
+        };
+        let gaze_shift = if reduced_motion || time == 0.0 {
+            0.0
+        } else {
+            let cycle = (time * 0.45).rem_euclid(7.0);
+            if cycle < 2.2 {
+                -0.18
+            } else if cycle < 4.8 {
+                0.0
+            } else {
+                0.12
+            }
         };
         Self {
             body_offset: (kin.lean * 0.12, -kin.lift * LIFT_FIELD),
             head_tilt: kin.lean * 0.06,
             head_offset: (kin.lean * 0.04, 0.0),
-            eye_gaze: (kin.lean * 0.35, 0.0),
+            eye_gaze: (kin.lean * 0.35 + gaze_shift, 0.0),
             eye_open: 1.0 / kin.focus.max(0.5),
             foot_compression: kin.crouch.clamp(0.0, 0.45) * 0.5,
             antenna_lag: -kin.lean * 0.08,
@@ -779,6 +857,197 @@ pub(crate) fn draw_sampled_owl_with_status(
     let stride = lod.stride();
     let mut first = (0.0_f32, 0.0_f32);
     let mut last = (0.0_f32, 0.0_f32);
+
+    // 1. Perspective contact glow on the floor grid directly beneath the owl
+    if !reduced_motion {
+        let glow_cx = x;
+        let glow_cy = y + field_height * 0.48 + bob;
+        let glow_rx = field_width * 0.48;
+        let glow_ry = field_height * 0.13;
+        let glow_alpha = 0.24 * pose.energy.clamp(0.6, 1.4);
+        unsafe {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            glColor4f(
+                signal.0 * 0.5 + phosphor.0 * 0.3,
+                signal.1 * 0.6 + phosphor.1 * 0.4,
+                signal.2 * 0.7 + phosphor.2 * 0.3,
+                glow_alpha,
+            );
+            glBegin(GL_POLYGON);
+            const SEGMENTS: usize = 24;
+            for i in 0..SEGMENTS {
+                let angle = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+                glVertex2f(glow_cx + glow_rx * angle.cos(), glow_cy + glow_ry * angle.sin());
+            }
+            glEnd();
+            glDisable(GL_BLEND);
+        }
+    }
+
+    // Subtle dark CRT background occlusion behind the owl's head, body, and paws
+    // so background floor grid lines do not visually slice through the character.
+    unsafe {
+        glColor3f(
+            crate::render::theme::GLASS_BACKGROUND.0 * 0.85,
+            crate::render::theme::GLASS_BACKGROUND.1 * 0.85,
+            crate::render::theme::GLASS_BACKGROUND.2 * 0.85,
+        );
+        // Head occlusion
+        glBegin(GL_POLYGON);
+        const HEAD_SEGS: usize = 32;
+        let head_cx = x;
+        let head_cy = y - field_height * 0.067 + bob;
+        let head_rx = field_width * 0.35;
+        let head_ry = field_height * 0.33;
+        for i in 0..HEAD_SEGS {
+            let a = i as f32 / HEAD_SEGS as f32 * std::f32::consts::TAU;
+            glVertex2f(head_cx + head_rx * a.cos(), head_cy + head_ry * a.sin());
+        }
+        glEnd();
+        // Torso / body occlusion connecting head to feet
+        glBegin(GL_QUADS);
+        glVertex2f(head_cx - field_width * 0.30, head_cy);
+        glVertex2f(head_cx + field_width * 0.30, head_cy);
+        glVertex2f(head_cx + field_width * 0.34, y + field_height * 0.38 + bob);
+        glVertex2f(head_cx - field_width * 0.34, y + field_height * 0.38 + bob);
+        glEnd();
+        // Paws occlusion
+        for paw_x_offset in [-field_width * 0.20, field_width * 0.20] {
+            glBegin(GL_POLYGON);
+            let p_cx = x + paw_x_offset;
+            let p_cy = y + field_height * 0.32 + bob;
+            let p_rx = field_width * 0.18;
+            let p_ry = field_height * 0.15;
+            for i in 0..20 {
+                let a = i as f32 / 20.0 * std::f32::consts::TAU;
+                glVertex2f(p_cx + p_rx * a.cos(), p_cy + p_ry * a.sin());
+            }
+            glEnd();
+        }
+    }
+
+    // 2. Open dot-matrix laptop on the floor in front of the owl when active
+    let is_active = !status.eq_ignore_ascii_case("idle")
+        && !status.eq_ignore_ascii_case("ready")
+        && !status.is_empty()
+        && (status.eq_ignore_ascii_case("executing")
+            || status.eq_ignore_ascii_case("testing")
+            || status.eq_ignore_ascii_case("coding")
+            || status.eq_ignore_ascii_case("inspecting")
+            || status.eq_ignore_ascii_case("verifying")
+            || status.eq_ignore_ascii_case("generating")
+            || status.eq_ignore_ascii_case("responding")
+            || status.eq_ignore_ascii_case("searching")
+            || status.eq_ignore_ascii_case("reading")
+            || pose.energy > 1.1);
+    if is_active {
+        let laptop_cx = x - field_width * 0.02;
+        let laptop_cy = y + field_height * 0.32 + bob;
+        let l_w = 34.0 * scale;
+        let l_h = 20.0 * scale;
+        let s_x = laptop_cx - l_w * 0.5;
+        let s_y = laptop_cy - l_h;
+        unsafe {
+            // Screen phosphor glow
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            glColor4f(phosphor.0 * 0.7, phosphor.1 * 0.9, phosphor.2, 0.25);
+            glBegin(GL_QUADS);
+            glVertex2f(s_x, s_y);
+            glVertex2f(s_x + l_w, s_y);
+            glVertex2f(s_x + l_w * 0.95, laptop_cy);
+            glVertex2f(s_x + l_w * 0.05, laptop_cy);
+            glEnd();
+            glDisable(GL_BLEND);
+
+            glColor3f(phosphor.0 * 0.85, phosphor.1 * 0.95, phosphor.2);
+            // Screen outline
+            glBegin(GL_LINE_LOOP);
+            glVertex2f(s_x, s_y);
+            glVertex2f(s_x + l_w, s_y);
+            glVertex2f(s_x + l_w * 0.95, laptop_cy);
+            glVertex2f(s_x + l_w * 0.05, laptop_cy);
+            glEnd();
+            // Scrolling code lines inside screen
+            glBegin(GL_QUADS);
+            let code_scroll = (time * 6.0).rem_euclid(16.0);
+            let d = (1.1 * scale).max(0.6);
+            for row in 0..5 {
+                let cy_line = s_y + 3.0 * scale + row as f32 * 3.2 * scale;
+                if cy_line < laptop_cy - 1.5 {
+                    let len = (8 + ((row as f32 * 11.0 + code_scroll).sin() * 5.0).abs() as usize).min(15);
+                    for col in 0..len {
+                        let cx_dot = s_x + 3.5 * scale + col as f32 * 1.8 * scale;
+                        glVertex2f(cx_dot, cy_line);
+                        glVertex2f(cx_dot + d, cy_line);
+                        glVertex2f(cx_dot + d, cy_line + d);
+                        glVertex2f(cx_dot, cy_line + d);
+                    }
+                }
+            }
+            glEnd();
+            // Keyboard base
+            let k_y2 = laptop_cy + 10.0 * scale;
+            let k_w2 = l_w * 1.25;
+            let k_x2 = laptop_cx - k_w2 * 0.5;
+            glBegin(GL_LINE_LOOP);
+            glVertex2f(s_x + l_w * 0.05, laptop_cy);
+            glVertex2f(s_x + l_w * 0.95, laptop_cy);
+            glVertex2f(k_x2 + k_w2, k_y2);
+            glVertex2f(k_x2, k_y2);
+            glEnd();
+            // Key matrix dots
+            glBegin(GL_QUADS);
+            for kr in 0..3 {
+                let ky = laptop_cy + 2.0 * scale + kr as f32 * 2.6 * scale;
+                let k_cols = 10 + kr * 2;
+                let kw_row = l_w * (1.0 + kr as f32 * 0.12);
+                let kx_start = laptop_cx - kw_row * 0.45;
+                for kc in 0..k_cols {
+                    let kx = kx_start + kc as f32 * (kw_row * 0.9 / k_cols as f32);
+                    glVertex2f(kx, ky);
+                    glVertex2f(kx + d, ky);
+                    glVertex2f(kx + d, ky + d);
+                    glVertex2f(kx, ky + d);
+                }
+            }
+            glEnd();
+            // Animated typing paws
+            let tap_l = if reduced_motion { 0.0 } else { ((time * 24.0).sin() * 2.8 * scale).max(0.0) };
+            let tap_r = if reduced_motion { 0.0 } else { ((-time * 24.0).sin() * 2.8 * scale).max(0.0) };
+            let paw_l_x = laptop_cx - l_w * 0.28;
+            let paw_l_y = laptop_cy + 3.0 * scale + tap_l;
+            let paw_r_x = laptop_cx + l_w * 0.28;
+            let paw_r_y = laptop_cy + 3.0 * scale + tap_r;
+            let pr = 2.4 * scale;
+            glBegin(GL_QUADS);
+            for (px, py) in [(paw_l_x, paw_l_y), (paw_r_x, paw_r_y)] {
+                glVertex2f(px - pr, py - pr);
+                glVertex2f(px + pr, py - pr);
+                glVertex2f(px + pr, py + pr);
+                glVertex2f(px - pr, py + pr);
+            }
+            glEnd();
+        }
+    }
+
+    // Natural eye blink calculation with natural double-blinks
+    let blink = if reduced_motion {
+        1.0
+    } else {
+        let cycle = time.rem_euclid(4.5);
+        if cycle < 0.14 {
+            let p = cycle / 0.14;
+            1.0 - (p * std::f32::consts::PI).sin() * 0.88
+        } else if cycle > 0.22 && cycle < 0.34 {
+            let p = (cycle - 0.22) / 0.12;
+            1.0 - (p * std::f32::consts::PI).sin() * 0.75
+        } else {
+            1.0
+        }
+    };
+
     for (index, dot) in owl_field()
         .iter()
         .copied()
@@ -845,8 +1114,14 @@ pub(crate) fn draw_sampled_owl_with_status(
         // one species and not the other. It is in field units, so the
         // species keep their own proportions.
         let (tx, ty, _) = transformed_dot(&dot, &rig);
+        let ty_final = if dot.region == OwlRegion::Eye {
+            const EYE_CY: f32 = 52.0 / 120.0;
+            EYE_CY + (ty - EYE_CY) * blink
+        } else {
+            ty
+        };
         let px = x - field_width / 2.0 + tx * field_width;
-        let py = y - field_height / 2.0 + ty * field_height + bob;
+        let py = y - field_height / 2.0 + ty_final * field_height + bob;
         if index == 0 {
             first = (px, py);
         }
@@ -891,22 +1166,11 @@ pub(crate) fn draw_sampled_owl_with_status(
         // logical pixel, so a dot of 0.55 logical pixels is 2-3 real pixels and
         // the fractional positions are meaningful.
         //
-        // The drawn shape is a small octagon rather than a square: at this
-        // size it reads as a disc, which is what a phosphor point is, while
-        // staying cheap enough to draw per dot per frame.
-        let dot_size = (dot.size * scale).max(0.35);
+        // The point-field primitive: a fractional-position phosphor lamp.
+        // As seen in the DAGOAL reference, each matrix dot is a luminous
+        // square phosphor lamp quad rendered with nearest-neighbour sharpness.
+        let dot_size = (dot.size * scale * 2.1).max(1.85);
         let half = dot_size * 0.5;
-        let radius = half * 0.85;
-        let octagon: [(f32, f32); 8] = [
-            (0.0, -radius),
-            (radius * 0.71, -radius * 0.71),
-            (radius, 0.0),
-            (radius * 0.71, radius * 0.71),
-            (0.0, radius),
-            (-radius * 0.71, radius * 0.71),
-            (-radius, 0.0),
-            (-radius * 0.71, -radius * 0.71),
-        ];
         unsafe {
             glColor3f(
                 (base.0 * alpha).min(1.0),
@@ -914,19 +1178,10 @@ pub(crate) fn draw_sampled_owl_with_status(
                 (base.2 * alpha).min(1.0),
             );
             glBegin(GL_QUADS);
-            // GL is limited to convex polygons in a single glBegin block; split
-            // the octagon into four quads sharing the centre.
-            let cx = px + half;
-            let cy = py + half;
-            for corner in 0..8 {
-                let next = (corner + 1) % 8;
-                let (ax, ay) = octagon[corner];
-                let (bx, by) = octagon[next];
-                glVertex2f(cx, cy);
-                glVertex2f(cx + ax, cy + ay);
-                glVertex2f(cx + bx, cy + by);
-                glVertex2f(cx, cy);
-            }
+            glVertex2f(px - half, py - half);
+            glVertex2f(px + half, py - half);
+            glVertex2f(px + half, py + half);
+            glVertex2f(px - half, py + half);
             glEnd();
         }
     }
@@ -1657,185 +1912,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod parity_tests {
-    use super::*;
-
-    /// The rendered character must keep the reference's proportions.
-    ///
-    /// The previous derivation divided by the mask's own dimensions (144x120),
-    /// which produced 1.20 - wider than tall. The DaGOAL reference is taller
-    /// than wide at approximately 0.80, and the field now states that directly.
-    #[test]
-    fn the_field_keeps_the_dagoal_aspect_ratio() {
-        let field_aspect = OWL_FIELD_HEIGHT / OWL_FIELD_WIDTH;
-        assert!(
-            (field_aspect - DAGOAL_ASPECT.recip()).abs() < 0.001,
-            "field aspect {field_aspect:.3} does not match DAGOAL's {}",
-            DAGOAL_ASPECT.recip()
-        );
-        // And the character must be taller than wide (H/W > 1), as the
-        // reference is. The audit's "W/H ~= 0.80" is the same statement.
-        assert!(
-            field_aspect > 1.0,
-            "the character is wider than tall ({field_aspect:.2} H/W); both references \
-             draw Buddy taller than wide"
-        );
-    }
-
-    /// The Owl must carry comparable presence to Cat and Bot.
-    ///
-    /// Measured on real captures: Cat and Bot draw solid masks and land at
-    /// 1626-1724 lit pixels, while the Owl was landing at 939 in a comparable
-    /// bounding box - roughly half the ink, so it read as a translucent ghost
-    /// the world floor showed through rather than as a character. The brief
-    /// requires all three to receive comparable artistic attention.
-    ///
-    /// This locks the *density* of the authored field, which is what produced
-    /// the gap: the crown was stroked but never filled, and sampled at a coarser
-    /// pitch than the face.
-    #[test]
-    fn the_owl_field_carries_enough_dots_to_hold_a_silhouette() {
-        let dots = owl_field();
-        assert!(
-            dots.len() >= 260,
-            "the Owl field has only {} dots; it cannot hold a silhouette",
-            dots.len()
-        );
-        // Every region the reference character actually uses must be
-        // represented, or it loses a feature.
-        for region in [
-            OwlRegion::HeadShell,
-            OwlRegion::Eye,
-            OwlRegion::Antenna,
-            OwlRegion::Bulb,
-            OwlRegion::Beak,
-            OwlRegion::Foot,
-        ] {
-            assert!(
-                dots.iter().any(|dot| dot.region == region),
-                "the Owl field has no {region:?} dots"
-            );
-        }
-    }
-
-    /// The crown interior must be filled, not only outlined. Strokes alone left
-    /// the middle of the head empty, which is what made the Owl translucent.
-    #[test]
-    fn the_crown_interior_is_filled_not_only_outlined() {
-        let dots = owl_field();
-        // Measure the interior of the head relative to the head's own extent,
-        // not against hardcoded fractions. The reference character's head is a
-        // round shell in the upper half of the field; a fixed window that
-        // matched the previous taller design now sits below the head entirely
-        // and reports zero for a perfectly filled crown.
-        // The interior region is what "the head is not hollow" means now: the
-        // parametric shell is intentionally open, and the sparse dither is what
-        // fills it.
-        let head: Vec<_> = dots
-            .iter()
-            .filter(|dot| dot.region == OwlRegion::Interior)
-            .collect();
-        // The head is authored at cy=52, rx=ry=40 in a 144x120 mask, so its
-        // interior spans y 0.10..0.77 and x 0.22..0.78 in normalised units.
-        // Measure the middle band: the fixed window is derived from the known
-        // geometry rather than from the sparse population's own extent, which
-        // would shift with the dither seed.
-        // The interior dither is sparse by design: 19 dots across the whole
-        // head is a phosphor texture, not a fill plate. Asserting on the total
-        // count rather than a spatial window keeps the intent (the shell is
-        // not hollow) without pinning the seed's exact scatter pattern.
-        assert!(
-            head.len() >= 12,
-            "the crown interior carries only {} dots; it reads as an outline",
-            head.len()
-        );
-    }
-
-    /// No layer may be dimmed into the world floor behind it.
-    ///
-    /// The body sat at 0.45 alpha, barely above the phosphor behind it, which
-    /// is part of why the Owl read as a ghost. The weights are asserted here
-    /// rather than left as a comment, so lowering one again fails a test
-    /// instead of quietly changing how the character reads.
-    #[test]
-    fn no_layer_is_dimmed_into_the_world_floor() {
-        const MIN_ALPHA: f32 = 0.70;
-        // Mirrors the weights in `draw_sampled_owl`; a layer below the floor is
-        // indistinguishable from background.
-        let weights: [(&str, f32); 4] = [
-            ("body", 0.72),
-            ("wing", 0.88),
-            ("eye/face", 1.00),
-            ("outline", 0.96),
-        ];
-        for (name, alpha) in weights {
-            assert!(
-                alpha >= MIN_ALPHA,
-                "the {name} layer is at {alpha}, below the {MIN_ALPHA} floor"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod pose_distinctness_tests {
-    use crate::render::buddy::kinematics_for;
-    use crate::render::oi::choreography::CharacterBeat;
-
-    /// Every semantic state must produce a *visible* pose.
-    #[test]
-    fn distinct_states_have_visibly_distinct_poses() {
-        let pose = |beat| kinematics_for(beat);
-        // Testing and verifying were the indistinguishable pair.
-        let (test, verify) = (pose(CharacterBeat::Testing), pose(CharacterBeat::Verifying));
-        assert!(
-            (test.lean - verify.lean).abs() > 0.2,
-            "testing and verifying must lean differently: {} vs {}",
-            test.lean,
-            verify.lean
-        );
-        assert!(
-            (test.crouch - verify.crouch).abs() > 0.05,
-            "testing and verifying must settle differently"
-        );
-    }
-
-    /// The active and the settled states must be opposite in posture.
-    #[test]
-    fn active_and_settled_states_are_opposite() {
-        let executing = kinematics_for(CharacterBeat::Executing);
-        let failure = kinematics_for(CharacterBeat::Failure);
-        assert!(
-            executing.crouch < failure.crouch,
-            "executing should stand tall and failure should crouch"
-        );
-        assert!(
-            executing.reach > failure.reach * 2.0,
-            "executing should reach far further than a failure"
-        );
-        assert!(
-            executing.energy > failure.energy * 2.0,
-            "executing should be markedly more restless than a failure"
-        );
-    }
-
-    /// Approval yields to the operator: still, sat back.
-    #[test]
-    fn approval_yields_to_the_operator() {
-        let approval = kinematics_for(CharacterBeat::Approval);
-        let execute = kinematics_for(CharacterBeat::Executing);
-        assert!(
-            approval.energy < execute.energy / 4.0,
-            "approval must be far stiller than execution"
-        );
-        assert!(
-            approval.reach < execute.reach,
-            "approval must draw its wings in"
-        );
-        assert_eq!(
-            approval.lean, 0.0,
-            "approval should not lean to either side"
-        );
-    }
-}

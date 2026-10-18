@@ -403,8 +403,9 @@ impl OiGlyphAtlas {
             return;
         }
         let metrics = self.metrics();
-        let mut pen_x = x * density;
-        let baseline = y * density;
+        let inv_density = if density > 0.0 { 1.0 / density } else { 1.0 };
+        let mut pen_x = x;
+        let baseline = y + metrics.ascent * inv_density * scale;
         let (r, g, b) = color;
         unsafe {
             glEnable(GL_TEXTURE_2D);
@@ -416,11 +417,11 @@ impl OiGlyphAtlas {
                 let Some(glyph) = self.glyph(ch) else {
                     continue;
                 };
-                let left = pen_x + glyph.bearing_x * scale;
-                let top = baseline - glyph.bearing_y * scale;
+                let left = pen_x + glyph.bearing_x * inv_density * scale;
+                let top = baseline - glyph.bearing_y * inv_density * scale;
                 let (u0, v0, du, dv) = glyph.uv;
-                let quad_w = glyph.width * scale;
-                let quad_h = glyph.height * scale;
+                let quad_w = glyph.width * inv_density * scale;
+                let quad_h = glyph.height * inv_density * scale;
                 glColor4f(r, g, b, 1.0);
                 glTexCoord2f(u0, v0);
                 glVertex2f(left, top);
@@ -430,7 +431,7 @@ impl OiGlyphAtlas {
                 glVertex2f(left + quad_w, top + quad_h);
                 glTexCoord2f(u0, v0 + dv);
                 glVertex2f(left, top + quad_h);
-                pen_x += glyph.advance * scale;
+                pen_x += glyph.advance * inv_density * scale;
             }
             glEnd();
             glDisable(GL_BLEND);

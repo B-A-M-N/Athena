@@ -11,6 +11,8 @@ pub(crate) mod material;
 #[path = "oi/mod.rs"]
 pub(crate) mod oi;
 pub(crate) mod owl_field;
+#[cfg(test)]
+mod owl_parity_tests;
 pub(crate) mod owl_lod;
 pub(crate) mod presentation;
 pub(crate) mod primitives;

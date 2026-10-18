@@ -299,21 +299,10 @@ pub(crate) fn draw_oi_scene(context: OiSceneContext<'_>) {
             // before restoring the clip for composition.
             glDisable(GL_STENCIL_TEST);
             glDisable(GL_SCISSOR_TEST);
-            let info_width = (RENDER_WIDTH * INFO_DENSITY_RATIO) as i32;
-            let info_height = (RENDER_HEIGHT * INFO_DENSITY_RATIO) as i32;
             glBindFramebuffer(GL_FRAMEBUFFER, target.info_framebuffer);
-            set_projection(info_width, info_height);
+            set_oi_target_projection();
             glClearColor(0.0, 0.0, 0.0, 0.0);
             glClear(GL_COLOR_BUFFER_BIT);
-        }
-        // Offset by the overscan margin so the visible scene sits at the
-        // centre of the larger buffer, with real pixels around it for the
-        // barrel to sample. Everything downstream still speaks in logical
-        // scene coordinates; only this translation knows the buffer is
-        // bigger and denser.
-        unsafe {
-            glPushMatrix();
-            glTranslatef(OVERSCAN, OVERSCAN, 0.0);
         }
         draw_scene_contents(ResolvedScene {
             projection,
@@ -327,9 +316,6 @@ pub(crate) fn draw_oi_scene(context: OiSceneContext<'_>) {
             safe_area,
             render_target: target,
         });
-        unsafe {
-            glPopMatrix();
-        }
         // Sample the high-resolution composite at presentation time. The CRT
         // warp reads the same texture every pass wrote into: every phosphor
         // dot and glyph pixel survives into the final barrel transform.
@@ -595,6 +581,27 @@ fn draw_glass_surface(x: f32, y: f32, width: f32, height: f32, brightness: f32, 
     unsafe { glDisable(GL_BLEND) };
 }
 
+fn set_oi_target_projection() {
+    unsafe {
+        let info_width = (RENDER_WIDTH * INFO_DENSITY_RATIO) as i32;
+        let info_height = (RENDER_HEIGHT * INFO_DENSITY_RATIO) as i32;
+        glViewport(0, 0, info_width, info_height);
+        glMatrixMode(GL_PROJECTION);
+        glLoadIdentity();
+        glOrtho(
+            0.0,
+            RENDER_WIDTH as f64,
+            RENDER_HEIGHT as f64,
+            0.0,
+            -1.0,
+            1.0,
+        );
+        glMatrixMode(GL_MODELVIEW);
+        glLoadIdentity();
+        glTranslatef(OVERSCAN, OVERSCAN, 0.0);
+    }
+}
+
 fn set_projection(width: i32, height: i32) {
     unsafe {
         glViewport(0, 0, width, height);
@@ -784,11 +791,9 @@ fn draw_scene_contents(scene: ResolvedScene<'_>) {
     // makes the logical-coordinate rasteriser land on the framebuffer's
     // physical pixels.
     crate::render::primitives::set_density_scale(INFO_DENSITY_RATIO);
-    let info_width = (RENDER_WIDTH * INFO_DENSITY_RATIO) as i32;
-    let info_height = (RENDER_HEIGHT * INFO_DENSITY_RATIO) as i32;
     unsafe {
         glBindFramebuffer(GL_FRAMEBUFFER, target.info_framebuffer);
-        set_projection(info_width, info_height);
+        set_oi_target_projection();
     }
     draw_rect(
         0.0,

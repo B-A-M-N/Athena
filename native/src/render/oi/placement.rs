@@ -205,13 +205,16 @@ pub(crate) fn buddy_placement(
         }
         // The resting lane is always a candidate, at whatever scale is in play.
         let lane_y = preferred_y.clamp(top, bottom);
+        let center_x = ((telemetry_edge + right_edge) * 0.5).round();
+        candidates.push((center_x, lane_y.round()));
         candidates.push((right_edge, lane_y.round()));
-        // Ordered by distance from the resting corner, so a crowded corner walks
-        // the character inward rather than off-screen, and stably by y.
+        // Ordered by distance from the open viewport center, so Buddy sits
+        // prominently in the middle of the available stage lane rather than
+        // being shoved against the far bezel.
         candidates.sort_by(|a, b| {
-            (a.0 - right_edge)
+            (a.0 - center_x)
                 .abs()
-                .partial_cmp(&(b.0 - right_edge).abs())
+                .partial_cmp(&(b.0 - center_x).abs())
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| {
                     (a.1 - lane_y)

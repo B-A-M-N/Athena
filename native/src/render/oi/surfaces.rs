@@ -678,6 +678,7 @@ pub(crate) const CODE_GLYPH_WIDTH: f32 = 6.0;
 /// The OI has one font size. A per-call scale could only ever be this number
 /// spelled differently, and where it was spelled differently the fit and the
 /// draw disagreed.
+#[allow(dead_code)]
 pub(crate) const CODE_GLYPH_SCALE: f32 = 1.0;
 
 /// Keep the identifying end of a path.

@@ -272,8 +272,8 @@ pub(crate) fn owl_extent() -> BuddyExtent {
         // quantised cycle here would have measured a stepped character and
         // reserved exactly its stepped extremes, which is how a stepped
         // reservation came to certify a stepped animation.
-        let rig = crate::render::owl_field::BuddyRigPose::from_kinematics(&pose, 0.0, true);
         for sample in OWL_MOTION_SAMPLES {
+            let rig = crate::render::owl_field::BuddyRigPose::from_kinematics(&pose, sample, false);
             let bob = crate::render::owl_field::owl_bob_offset(sample, pose.energy);
             for dot in dots.iter() {
                 // The same rig transform the draw path applies, so the
