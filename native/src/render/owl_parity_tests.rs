@@ -8,56 +8,60 @@ use crate::render::oi::choreography::CharacterBeat;
 mod parity_tests {
     use super::*;
 
-    /// The rendered character must keep the reference's proportions.
+    /// The rendered character must keep the perched reference's proportions.
     ///
-    /// The previous derivation divided by the mask's own dimensions (144x120),
-    /// which produced 1.20 - wider than tall. The DaGOAL reference is taller
-    /// than wide at approximately 0.80, and the field now states that directly.
+    /// The figure (owl plus branch) is slightly wider than tall; the owl's
+    /// body alone is taller than wide. Both statements are pinned here, and
+    /// the field's height is derived from the mask aspect so the two cannot
+    /// drift apart.
     #[test]
-    fn the_field_keeps_the_dagoal_aspect_ratio() {
+    fn the_field_keeps_the_reference_aspect_ratio() {
         let field_aspect = OWL_FIELD_HEIGHT / OWL_FIELD_WIDTH;
+        let mask_aspect = MASK_HEIGHT as f32 / MASK_WIDTH as f32;
         assert!(
-            (field_aspect - DAGOAL_ASPECT.recip()).abs() < 0.001,
-            "field aspect {field_aspect:.3} does not match DAGOAL's {}",
-            DAGOAL_ASPECT.recip()
+            (field_aspect - mask_aspect).abs() < 0.001,
+            "field aspect {field_aspect:.3} does not match the mask's {mask_aspect:.3}"
         );
-        // And the character must be taller than wide (H/W > 1), as the
-        // reference is. The audit's "W/H ~= 0.80" is the same statement.
+        // The perched figure is slightly wider than tall.
         assert!(
-            field_aspect > 1.0,
-            "the character is wider than tall ({field_aspect:.2} H/W); both references \
-             draw Buddy taller than wide"
+            field_aspect < 1.0 && field_aspect > 0.75,
+            "the perched figure's aspect is {field_aspect:.2} H/W; the reference \
+             perches slightly wider than tall"
         );
     }
 
-    /// The Owl must carry comparable presence to Cat and Bot.
+    /// The Owl must carry the reference's density of fine detail.
     ///
-    /// Measured on real captures: Cat and Bot draw solid masks and land at
-    /// 1626-1724 lit pixels, while the Owl was landing at 939 in a comparable
-    /// bounding box - roughly half the ink, so it read as a translucent ghost
-    /// the world floor showed through rather than as a character. The brief
-    /// requires all three to receive comparable artistic attention.
-    ///
-    /// This locks the *density* of the authored field, which is what produced
-    /// the gap: the crown was stroked but never filled, and sampled at a coarser
-    /// pitch than the face.
+    /// The reference's feather texture, facial disks, concentric eyes and
+    /// wood grain are built from thousands of discrete points; a few hundred
+    /// cannot hold that silhouette. This locks the *density* of the authored
+    /// field.
     #[test]
     fn the_owl_field_carries_enough_dots_to_hold_a_silhouette() {
         let dots = owl_field();
         assert!(
-            dots.len() >= 260,
-            "the Owl field has only {} dots; it cannot hold a silhouette",
+            dots.len() >= 1800,
+            "the Owl field has only {} dots; it cannot hold the reference's \
+             feather detail",
             dots.len()
         );
         // Every region the reference character actually uses must be
         // represented, or it loses a feature.
         for region in [
             OwlRegion::HeadShell,
+            OwlRegion::EarTuft,
+            OwlRegion::Brow,
+            OwlRegion::FacialDisk,
             OwlRegion::Eye,
-            OwlRegion::Antenna,
-            OwlRegion::Bulb,
+            OwlRegion::Pupil,
             OwlRegion::Beak,
+            OwlRegion::Chest,
+            OwlRegion::WingLeft,
+            OwlRegion::WingRight,
+            OwlRegion::Tail,
             OwlRegion::Foot,
+            OwlRegion::Talon,
+            OwlRegion::Branch,
         ] {
             assert!(
                 dots.iter().any(|dot| dot.region == region),
@@ -66,60 +70,52 @@ mod parity_tests {
         }
     }
 
-    /// The crown interior must be filled, not only outlined. Strokes alone left
-    /// the middle of the head empty, which is what made the Owl translucent.
+    /// The chest's feather texture must be a texture, not an outline: the
+    /// scalloped rows and their fill are the field's densest structure.
     #[test]
-    fn the_crown_interior_is_filled_not_only_outlined() {
+    fn the_chest_is_feathered_mass_not_an_outline() {
         let dots = owl_field();
-        // Measure the interior of the head relative to the head's own extent,
-        // not against hardcoded fractions. The reference character's head is a
-        // round shell in the upper half of the field; a fixed window that
-        // matched the previous taller design now sits below the head entirely
-        // and reports zero for a perfectly filled crown.
-        // The interior region is what "the head is not hollow" means now: the
-        // parametric shell is intentionally open, and the sparse dither is what
-        // fills it.
-        let head: Vec<_> = dots
+        let chest = dots
             .iter()
-            .filter(|dot| dot.region == OwlRegion::Interior)
-            .collect();
-        // The head is authored at cy=52, rx=ry=40 in a 144x120 mask, so its
-        // interior spans y 0.10..0.77 and x 0.22..0.78 in normalised units.
-        // Measure the middle band: the fixed window is derived from the known
-        // geometry rather than from the sparse population's own extent, which
-        // would shift with the dither seed.
-        // The interior dither is sparse by design: 19 dots across the whole
-        // head is a phosphor texture, not a fill plate. Asserting on the total
-        // count rather than a spatial window keeps the intent (the shell is
-        // not hollow) without pinning the seed's exact scatter pattern.
+            .filter(|dot| dot.region == OwlRegion::Chest)
+            .count();
         assert!(
-            head.len() >= 12,
-            "the crown interior carries only {} dots; it reads as an outline",
-            head.len()
+            chest >= 500,
+            "the chest carries only {chest} dots; it reads as an outline"
+        );
+        let disks = dots
+            .iter()
+            .filter(|dot| dot.region == OwlRegion::FacialDisk)
+            .count();
+        assert!(
+            disks >= 150,
+            "the facial disks carry only {disks} dots; the face loses its rings"
         );
     }
 
     /// No layer may be dimmed into the world floor behind it.
     ///
-    /// The body sat at 0.45 alpha, barely above the phosphor behind it, which
-    /// is part of why the Owl read as a ghost. The weights are asserted here
-    /// rather than left as a comment, so lowering one again fails a test
-    /// instead of quietly changing how the character reads.
+    /// The weights are asserted here rather than left as a comment, so
+    /// lowering one again fails a test instead of quietly changing how the
+    /// character reads. The branch is deliberately dimmer than the owl - it
+    /// is the perch, not the subject - but stays above the world floor.
     #[test]
     fn no_layer_is_dimmed_into_the_world_floor() {
-        const MIN_ALPHA: f32 = 0.70;
-        // Mirrors the weights in `draw_sampled_owl`; a layer below the floor is
-        // indistinguishable from background.
-        let weights: [(&str, f32); 4] = [
-            ("body", 0.72),
+        // Mirrors the region weights in `draw_sampled_owl_with_status`.
+        let weights: [(&str, f32); 7] = [
+            ("chest", 0.90),
             ("wing", 0.88),
             ("eye/face", 1.00),
-            ("outline", 0.96),
+            ("head outline", 0.96),
+            ("facial disk", 0.85),
+            ("tail", 0.85),
+            ("branch", 0.60),
         ];
         for (name, alpha) in weights {
+            let floor = if name == "branch" { 0.55 } else { 0.80 };
             assert!(
-                alpha >= MIN_ALPHA,
-                "the {name} layer is at {alpha}, below the {MIN_ALPHA} floor"
+                alpha >= floor,
+                "the {name} layer is at {alpha}, below the {floor} floor"
             );
         }
     }

@@ -15,7 +15,6 @@ _loader = importlib.machinery.SourceFileLoader("gate", "scripts/check-native-bud
 _spec = importlib.util.spec_from_loader("gate", _loader)
 gate = importlib.util.module_from_spec(_spec); _loader.exec_module(gate)
 BIN = gate.BIN
-CARD, TELEMETRY, FULL = gate.CARD, gate.TELEMETRY, gate.FULL
 
 
 def frame(mode, ents, attention, mascot="owl", diagnostics=(), conversation=()):
@@ -78,16 +77,27 @@ def run(frames, extra_args=(), out=None, seconds=2.0, series=True):
 
 
 def violations(name, rows):
+    """Same contract as the trajectory gate, from the same published fields.
+
+    The box is the renderer's own measured half-extent at the scale it drew,
+    and the telemetry and card rects come from the frame's own layout - the
+    hardcoded constants this used to import went stale and were dropped from
+    the trajectory module, which left this gate crashing on import.
+    """
     if not rows:
         return [f"{name}: no frames recorded"]
     bad = []
     for r in rows:
-        scale = r.get("scale", 1.0)
-        w, h = FULL[0] * scale, FULL[1] * scale
-        box = gate.box(r["x"], r["y"], w, h)
-        if gate.overlaps(box, TELEMETRY):
+        hw = r.get("half_width")
+        hh = r.get("half_height")
+        if hw is None or hh is None:
+            continue
+        box = gate.box(r["x"], r["y"], hw * 2.0, hh * 2.0)
+        tr = r.get("telemetry_right")
+        if tr is not None and gate.overlaps(box, (10.0, 34.0, tr, 242.0)):
             bad.append(f"{name}: seq {r['sequence']} entered telemetry")
-        if r.get("rail") and gate.overlaps(box, CARD):
+        rail_rect = r.get("rail_rect")
+        if r.get("rail") and rail_rect and gate.overlaps(box, tuple(rail_rect)):
             bad.append(f"{name}: seq {r['sequence']} entered the card")
     return bad
 

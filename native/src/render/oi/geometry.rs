@@ -267,7 +267,21 @@ pub(crate) fn owl_extent() -> BuddyExtent {
          the poses the renderer can draw"
     );
     let dots = owl_field();
-    for pose in poses {
+    for pose in poses.iter().copied() {
+        // The reduced-motion silhouette is a real drawn state, and its pose
+        // can exceed the animated one - the ambient terms pull dots inward as
+        // often as outward (the nod only ever moves the head *down*), so the
+        // box must cover the still character exactly, not just the moving one.
+        let still = crate::render::owl_field::BuddyRigPose::from_kinematics(&pose, 0.0, true);
+        for dot in dots.iter() {
+            let (tx, ty, size) = crate::render::owl_field::transformed_dot(dot, &still);
+            let px = -OWL_FIELD_WIDTH / 2.0 + tx * OWL_FIELD_WIDTH;
+            let py = -OWL_FIELD_HEIGHT / 2.0 + ty * OWL_FIELD_HEIGHT;
+            min_x = min_x.min(px);
+            max_x = max_x.max(px + size);
+            min_y = min_y.min(py);
+            max_y = max_y.max(py + size);
+        }
         // Walk the real continuous clock rather than a step table. Sampling a
         // quantised cycle here would have measured a stepped character and
         // reserved exactly its stepped extremes, which is how a stepped
@@ -277,10 +291,17 @@ pub(crate) fn owl_extent() -> BuddyExtent {
             let bob = crate::render::owl_field::owl_bob_offset(sample, pose.energy);
             for dot in dots.iter() {
                 // The same rig transform the draw path applies, so the
-                // reservation and the pixels cannot disagree.
+                // reservation and the pixels cannot disagree. Anchored dots
+                // (feet, talons, branch) do not ride the bob, exactly as
+                // drawn.
                 let (tx, ty, size) = crate::render::owl_field::transformed_dot(dot, &rig);
+                let dot_bob = if crate::render::owl_field::is_anchored(dot.region) {
+                    0.0
+                } else {
+                    bob
+                };
                 let px = -OWL_FIELD_WIDTH / 2.0 + tx * OWL_FIELD_WIDTH;
-                let py = -OWL_FIELD_HEIGHT / 2.0 + ty * OWL_FIELD_HEIGHT + bob;
+                let py = -OWL_FIELD_HEIGHT / 2.0 + ty * OWL_FIELD_HEIGHT + dot_bob;
                 min_x = min_x.min(px);
                 max_x = max_x.max(px + size);
                 min_y = min_y.min(py);
@@ -291,10 +312,23 @@ pub(crate) fn owl_extent() -> BuddyExtent {
     // The Owl's field is centred on the draw position, so the span is measured
     // about that centre rather than about its own top-left.
     BuddyExtent {
-        half_width: max_x.abs().max(min_x.abs()),
-        half_height: max_y.abs().max(min_y.abs()),
+        half_width: max_x.abs().max(min_x.abs()) + OWL_AMBIENT_SLACK,
+        half_height: max_y.abs().max(min_y.abs()) + OWL_AMBIENT_SLACK,
     }
 }
+
+/// The reservation slack covering the long-period ambient terms the sample
+/// walk cannot see.
+///
+/// The sample walk covers the bob (2.4s) and the breathing (same period)
+/// exactly, but the nod (48s), ear-tuft flick (~37s), wing flutter (13s) and
+/// tail sway (27s) have periods far longer than the walk. Their analytic
+/// maxima are small and one-sided: the nod moves the head down at most 2.0px
+/// (never past the bob's downward extreme), the wing flutter extends a wing
+/// tip at most 1.2px outward, the tuft flick lifts a tuft tip at most 0.6px,
+/// the tail sway reaches at most 0.5px sideways. 1.5px covers every one of
+/// them with margin, in both directions.
+pub(crate) const OWL_AMBIENT_SLACK: f32 = 1.5;
 
 /// Sample points across the Owl's continuous bob, in seconds.
 ///
@@ -445,8 +479,14 @@ mod measurement_tests {
                 let rig = crate::render::owl_field::BuddyRigPose::from_kinematics(&pose, 0.0, true);
                 for dot in owl_field().iter() {
                     let (tx, ty, _) = crate::render::owl_field::transformed_dot(dot, &rig);
+                    // Anchored dots do not ride the bob, exactly as drawn.
+                    let dot_bob = if crate::render::owl_field::is_anchored(dot.region) {
+                        0.0
+                    } else {
+                        bob
+                    };
                     let px = -OWL_FIELD_WIDTH / 2.0 + tx * OWL_FIELD_WIDTH;
-                    let py = -OWL_FIELD_HEIGHT / 2.0 + ty * OWL_FIELD_HEIGHT + bob;
+                    let py = -OWL_FIELD_HEIGHT / 2.0 + ty * OWL_FIELD_HEIGHT + dot_bob;
                     worst_x = worst_x.max(px.abs());
                     worst_y = worst_y.max(py.abs());
                 }

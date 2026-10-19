@@ -10,6 +10,7 @@ pub(crate) mod glyphs;
 pub(crate) mod material;
 #[path = "oi/mod.rs"]
 pub(crate) mod oi;
+pub(crate) mod owl_anatomy;
 pub(crate) mod owl_field;
 #[cfg(test)]
 mod owl_parity_tests;
