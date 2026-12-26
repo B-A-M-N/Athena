@@ -63,5 +63,11 @@
   "063_schedule_event_subscriptions.sql": "ffab26d1f4ad1156b720f3461688b6f93d00de0549ccd19068c10d7abe658569",
   "064_task_authority.sql": "ef55de1a83be3ff6dc60c6754b7c704a05cbf6d37836d8e4f9cf61051d4b8a0f",
   "065_task_claim_generation.sql": "1971bed16fbc10682e4b2b86612fcba4968d02b0007c30c956709e4be44c56a2",
-  "066_task_admission_identity.sql": "7f01739f17c791e124c70d3ac9a2bccd25b87287c1d2751323d6e14a71b21d04"
+  "066_task_admission_identity.sql": "7f01739f17c791e124c70d3ac9a2bccd25b87287c1d2751323d6e14a71b21d04",
+  "067_execution_outcomes.sql": "b842a23d2b85a644ab8dd650f402c95d48ad704d65a97e3d1374463427ab4a7c",
+  "068_task_submission_bindings.sql": "fcbb9d16cb8ec636254129dd39ec01004def01f70f4b2dd7f1ebcafd0104c7e4",
+  "069_outcome_event_publication.sql": "3b3f508016ddc70086d3040c146a0bf3e8f7705f82d0556056dbb21a0ac8a330",
+  "070_execution_proposals.sql": "8081ea72d6b60156c618597d5cb5814ec9dfdc19c1d463ae952d2c9e5e28096d",
+  "071_execution_outcome_transitions.sql": "2934476c34811de7ea1a4bf24da2f48ea3ecf0f20ed145e3825280aa60f26d70",
+  "072_task_submission_claim_state.sql": "fe494dae1d25c853073309b17576430c82fb22ec85660ef5ec593453efa7cab8"
 }

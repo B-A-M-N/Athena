@@ -18,10 +18,17 @@ import enum
 import inspect
 import json
 import logging
+import os
 from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
+
+from athena.state.task_submission_bindings import SubmissionIdentityConflict
+from athena.state.execution_outcomes import (
+    ExecutionProposalConflict,
+    ExecutionTransitionConflict,
+)
 
 from athena.api.decoders import (
     DecodeError,
@@ -33,6 +40,7 @@ from athena.api.decoders import (
     decode_workspace,
 )
 from athena.protocol.tasks import AgentRequest, AutonomyLevel
+from athena.state.execution_outcomes import ExecutionOutcomeConflict, ExecutionProposalUnknown
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids forced runtime dep
     from athena.service.service import AthenaService  # noqa: F401
@@ -305,20 +313,116 @@ def _task_not_found(task_id: str) -> HTTPError:
 # ------------------------------------------------------------------------- #
 # Handlers
 # ------------------------------------------------------------------------- #
+def _canonical_request_digest(agent_request: AgentRequest) -> str:
+    """AVI-R89-005: the COMPLETE canonical request identity.
+
+    Serializes EVERY decoded request field capable of affecting model
+    selection, workspace scope, capability policy, resource limits,
+    mutation authority and execution behavior — derived from the decoded
+    :class:`AgentRequest` itself, never a second hand-selected projection.
+    Identical work must reproduce it exactly to adopt a submission.
+    """
+    from athena.state.task_submission_bindings import request_digest
+
+    def plain(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {str(k): plain(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+        if isinstance(value, (list, tuple, frozenset, set)):
+            return [plain(item) for item in value]
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            return value
+        if isinstance(value, datetime):
+            return value.isoformat()
+        # Typed policy objects and dataclasses: their full field maps.
+        return {
+            field: plain(getattr(value, field))
+            for field in sorted(getattr(type(value), "__dataclass_fields__", {}))
+        } or str(value)
+
+    return request_digest(plain(agent_request))
+
+
+def _get_task_id(task: Any) -> str:
+    return getattr(task, "id", None) or (task.get("id") if isinstance(task, dict) else None) or ""
+
+
+def _trusted_principal(request: Any) -> str:
+    """AVI-R89-005: the actual integration principal for a submission.
+
+    Deployments that front Athena with an authenticating proxy pass the
+    trusted principal through the ``X-Athena-Principal`` header; the
+    loopback operator surface (the only deployment this app serves
+    directly) is the ``local`` principal. The header is trusted ONLY when
+    the request carries the deployment's shared operator token, so a
+    loopback page cannot forge another caller's identity.
+    """
+    header_principal = request.headers.get("x-athena-principal") if hasattr(request, "headers") else None
+    if not header_principal or not str(header_principal).strip():
+        return "local"
+    token = getattr(request, "headers", {}).get("x-athena-token") if hasattr(request, "headers") else None
+    expected = os.environ.get("ATHENA_OPERATOR_TOKEN", "").strip()
+    if expected and token and str(token).strip() == expected:
+        return str(header_principal).strip()
+    return "local"
+
+
 def _submit_handler(service: Any) -> Any:
     async def handler(request: Any) -> Any:
         body = await request.json()
+        submission_id = body.get("submission_id") if isinstance(body, Mapping) else None
+        if submission_id is not None and (
+            not isinstance(submission_id, str) or not submission_id.strip()
+        ):
+            raise HTTPError(
+                400, "validation_error", "field 'submission_id' must be a non-empty string"
+            )
+        # AVI-R89-004: the handler is a thin translation boundary. ONE
+        # idempotent admission operation reserves the submission identity,
+        # creates the task and binds them — the reservation commit is the
+        # canonical admission arbitrator, so two concurrent identical
+        # submissions produce ONE task (the loser adopts the original) and
+        # conflicting reuse of the identity returns 409.
         agent_request = build_agent_request(body)
         try:
-            task = await service.submit(agent_request, wait=False)
+            if submission_id:
+                principal_id = _trusted_principal(request)
+                receipt = await service.submit_idempotent(
+                    agent_request,
+                    submission_id=submission_id,
+                    request_digest=_canonical_request_digest(agent_request),
+                    principal_id=principal_id,
+                    wait=False,
+                )
+                # AVI-R90-004: an explicit PENDING disposition means the
+                # submission identity is reserved but its task row does not
+                # exist yet and the caller did NOT take over admission.
+                # Surface it as an explicit retriable 503 (never a silent
+                # 202 with a fabricated id).
+                if receipt.get("pending"):
+                    raise HTTPError(
+                        503,
+                        "submission_pending",
+                        f"submission {submission_id!r} is reserved but its admission is still "
+                        "outstanding; retry after reconciliation completes",
+                        task_id=receipt["task_id"],
+                        pending=True,
+                    )
+                task = receipt["task"]
+                task_id = receipt["task_id"]
+                reconciled = bool(receipt["reconciled"])
+            else:
+                task = await service.submit(agent_request, wait=False)
+                task_id = _get_task_id(task)
+                reconciled = False
+        except SubmissionIdentityConflict as conflict:
+            raise HTTPError(409, "submission_conflict", str(conflict)) from conflict
         except HTTPError:
             raise
         except Exception as exc:  # noqa: BLE001 - thin translation boundary
             raise _status_for_error(exc)
-        task_id = _get_task_id(task)
         session_id = getattr(task, "session_id", None) or agent_request.session_id
         return json_response(
-            {"task_id": task_id, "session_id": session_id, "status": "QUEUED"},
+            {"task_id": task_id, "session_id": session_id, "status": "QUEUED", **({"reconciled": True} if reconciled else {})},
             status=202,
         )
 
@@ -1088,6 +1192,16 @@ def create_app(service: Any = None) -> Any:
         Route("/v1/tasks/{task_id}/interrupt", _interrupt_handler(service), methods=["POST"]),
         Route("/v1/tasks/{task_id}/steer", _steer_handler(service), methods=["POST"]),
         Route("/v1/tasks/{task_id}/events", _events_handler(service), methods=["GET"]),
+        Route(
+            "/v1/tasks/{task_id}/execution-outcomes",
+            _execution_outcomes_handler(service),
+            methods=["POST"],
+        ),
+        Route(
+            "/v1/tasks/{task_id}/execution-proposals",
+            _execution_proposals_handler(service),
+            methods=["POST"],
+        ),
         Route("/v1/tasks/{task_id}/input", _input_handler(service), methods=["POST"]),
         Route("/v1/approvals/{approval_id}", _approve_handler(service), methods=["POST"]),
         Route("/v1/sessions", _list_sessions_handler(service), methods=["GET"]),
@@ -1172,6 +1286,148 @@ def _events_handler(service: Any) -> Any:
         task_id = request.path_params["task_id"]
         last_event_id = request.headers.get("last-event-id")
         return await sse_stream(service, task_id, last_event_id=last_event_id)
+
+    return handler
+
+
+# AVI-R88-009: `outcome-unknown` is a FIRST-CLASS disposition — an
+# admission whose execution outcome is unknown is an unresolved lifecycle
+# record, never a terminal failure. Athena keeps it unresolved until an
+# authoritative reconciliation delivers the eventual outcome.
+_ALLOWED_DISPOSITIONS = frozenset({"completed", "failed", "cancelled", "outcome-unknown"})
+
+
+def _execution_proposals_handler(service: Any) -> Any:
+    """AVI-R88-012: register the proposal-to-execution relationship at
+    admission time. Outcome ingestion resolves THIS exact relationship."""
+
+    async def handler(request: Any) -> Any:
+        task_id = request.path_params["task_id"]
+        body = await request.json()
+        if not isinstance(body, Mapping):
+            raise HTTPError(400, "validation_error", "the request body must be a JSON object")
+        if body.get("version") != 1:
+            raise HTTPError(400, "validation_error", "field 'version' must be 1")
+        proposal_id = body.get("proposal_id")
+        if not isinstance(proposal_id, str) or not proposal_id.strip():
+            raise HTTPError(400, "validation_error", "field 'proposal_id' is required and must be a non-empty string")
+        execution_id = body.get("execution_id")
+        if execution_id is not None and not isinstance(execution_id, str):
+            raise HTTPError(400, "validation_error", "field 'execution_id' must be a string or null")
+        try:
+            registration = await service.register_execution_proposal(
+                task_id=task_id,
+                proposal_id=proposal_id,
+                execution_id=execution_id,
+            )
+        except KeyError:
+            raise _task_not_found(task_id)
+        except ExecutionProposalConflict as exc:
+            # AVI-R89-010: a proposal registered against different work is
+            # a CONFLICT — the relationship is immutable.
+            raise HTTPError(409, "proposal_relationship_conflict", str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - thin translation boundary
+            raise _status_for_error(exc)
+        # AVI-R89-010: the receipt names the relationship ACTUALLY
+        # committed by the repository, never a reconstruction of the
+        # request.
+        return json_response(
+            {
+                "task_id": registration.get("task_id"),
+                "proposal_id": registration.get("proposal_id"),
+                "execution_id": registration.get("execution_id"),
+                "registered": True,
+            },
+            status=201,
+        )
+
+    return handler
+
+
+def _execution_outcomes_handler(service: Any) -> Any:
+    """AVI-R87-012: typed, idempotent external-execution outcome ingestion.
+
+    Repeated identical delivery of one ``outcome_id`` returns the ORIGINAL
+    authoritative receipt; conflicting reuse of the identity under different
+    content is refused (409). The outcome must belong to an existing task.
+    """
+
+    async def handler(request: Any) -> Any:
+        task_id = request.path_params["task_id"]
+        body = await request.json()
+        if not isinstance(body, Mapping):
+            raise HTTPError(400, "validation_error", "the request body must be a JSON object")
+        version = body.get("version")
+        if version != 1:
+            raise HTTPError(400, "validation_error", "field 'version' must be 1")
+        outcome_id = body.get("outcome_id")
+        if not isinstance(outcome_id, str) or not outcome_id.strip():
+            raise HTTPError(400, "validation_error", "field 'outcome_id' is required and must be a non-empty string")
+        disposition = body.get("disposition")
+        if disposition not in _ALLOWED_DISPOSITIONS:
+            allowed = ", ".join(sorted(_ALLOWED_DISPOSITIONS))
+            raise HTTPError(400, "validation_error", f"field 'disposition' must be one of: {allowed}")
+        for field in ("summary", "proposal_id", "execution_id"):
+            value = body.get(field)
+            if value is not None and not isinstance(value, str):
+                raise HTTPError(400, "validation_error", f"field '{field}' must be a string or null")
+        # AVI-R90-010: the production client allocates and persists its own
+        # immutable transition identity — the deterministic per-disposition
+        # default remains, but an explicit identity is honored verbatim.
+        transition_id = body.get("transition_id")
+        if transition_id is not None and (not isinstance(transition_id, str) or not transition_id.strip()):
+            raise HTTPError(400, "validation_error", "field 'transition_id' must be a non-empty string or null")
+        for field in ("evidence", "artifacts"):
+            value = body.get(field, [])
+            if not isinstance(value, (list, tuple)):
+                raise HTTPError(400, "validation_error", f"field '{field}' must be an array")
+        try:
+            receipt = await service.record_execution_outcome(
+                task_id=task_id,
+                outcome_id=outcome_id,
+                transition_id=transition_id,
+                proposal_id=body.get("proposal_id"),
+                execution_id=body.get("execution_id"),
+                disposition=disposition,
+                summary=body.get("summary"),
+                evidence=list(body.get("evidence") or []),
+                artifacts=list(body.get("artifacts") or []),
+            )
+        except ExecutionOutcomeConflict as exc:
+            raise HTTPError(409, "outcome_conflict", str(exc)) from exc
+        except ExecutionProposalUnknown as exc:
+            # AVI-R88-012: an outcome directed at an unrelated task or
+            # proposal is refused even when the task id exists.
+            raise HTTPError(409, "proposal_relationship_unknown", str(exc)) from exc
+        except ExecutionTransitionConflict as exc:
+            # AVI-R89-009: a contradictory terminal transition (an
+            # execution that is already terminally settled, or conflicting
+            # terminal content) is a VERDICT — the lifecycle is closed.
+            raise HTTPError(409, "transition_conflict", str(exc)) from exc
+        except KeyError:
+            raise _task_not_found(task_id)
+        except Exception as exc:  # noqa: BLE001 - thin translation boundary
+            raise _status_for_error(exc)
+        return json_response(
+            {
+                "task_id": task_id,
+                "outcome_id": receipt["outcome_id"],
+                "disposition": receipt["disposition"],
+                "created": receipt.get("created", True),
+                "received_at": receipt.get("received_at"),
+                # AVI-R88-011: the receipt distinguishes "durably recorded"
+                # from "visible in the event stream". A pending event is a
+                # recoverable obligation, not an acknowledgement.
+                "event_published": bool(receipt.get("event_published", True)),
+                # AVI-R89-009: the immutable lifecycle transition the
+                # outcome recorded for the execution.
+                **({"transition": receipt["transition"]} if "transition" in receipt else {}),
+                # AVI-R90-010: echo the client's allocated transition
+                # identity when the client supplied one.
+                **({"transition_id": transition_id} if transition_id else {}),
+            },
+            status=200,
+        )
 
     return handler
 

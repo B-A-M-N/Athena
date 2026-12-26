@@ -99,11 +99,62 @@ def _capability_schema(desc) -> dict[str, Any]:
     return {
         "type": "function",
         "function": {
-            "name": desc.id,
+            "name": _wire_tool_name(desc.id),
             "description": desc.description or f"Athena capability {desc.id}",
             "parameters": desc.input_schema or {"type": "object", "properties": {}},
         },
     }
+
+
+#: Characters the OpenAI chat-completions wire format forbids in function
+#: names (several strict providers, e.g. NVIDIA NIM, validate with the same
+#: pattern and reject the request outright). Capability ids use dots as their
+#: namespacing separator (`delegate.external`); the wire adapter escapes them
+#: on the way out and unescapes every tool call the model emits on the way
+#: back, so kernel-side capability identity is unchanged (INV-006: all
+#: provider-specific branching is confined to this adapter).
+_WIRE_NAME_SEPARATOR = "__"
+
+
+def _wire_tool_name(capability_id: str) -> str:
+    """Escape a capability id into a wire-safe function name.
+
+    Only characters outside ``[A-Za-z0-9_-]`` are rewritten; ordinary ids
+    (``fs``, ``execute``) pass through byte-identical so existing cache
+    fingerprints and prefix identities are unaffected.
+    """
+    out = []
+    for char in capability_id:
+        if char.isalnum() or char in "_-":
+            out.append(char)
+        else:
+            out.append(f"{_WIRE_NAME_SEPARATOR}{ord(char):x}{_WIRE_NAME_SEPARATOR}")
+    return "".join(out)
+
+
+def _capability_id_from_wire(name: str) -> str:
+    """Reverse :func:`_wire_tool_name`; unknown names pass through unchanged."""
+    if _WIRE_NAME_SEPARATOR not in name:
+        return name
+    out: list[str] = []
+    rest = name
+    while rest:
+        start = rest.find(_WIRE_NAME_SEPARATOR)
+        if start < 0:
+            out.append(rest)
+            break
+        out.append(rest[:start])
+        rest = rest[start + len(_WIRE_NAME_SEPARATOR):]
+        end = rest.find(_WIRE_NAME_SEPARATOR)
+        if end < 0:
+            # Malformed escape — keep the original text rather than guessing.
+            return name
+        try:
+            out.append(chr(int(rest[:end], 16)))
+        except ValueError:
+            return name
+        rest = rest[end + len(_WIRE_NAME_SEPARATOR):]
+    return "".join(out)
 
 
 def parse_tool_arguments(raw: str | dict) -> dict[str, Any] | None:
@@ -548,7 +599,7 @@ class OpenAICompatProvider(WireRequestBounds):
                     "id": b.call_id or new_id("call"),
                     "type": "function",
                     "function": {
-                        "name": b.capability_id,
+                        "name": _wire_tool_name(b.capability_id),
                         "arguments": (
                             b.candidate.raw_arguments
                             if b.candidate is not None
@@ -648,7 +699,7 @@ class OpenAICompatProvider(WireRequestBounds):
                     block=CapabilityCallBlock(
                         type="capability_call",
                         call_id=call["call_id"],
-                        capability_id=call["name"],
+                        capability_id=_capability_id_from_wire(call["name"]),
                         arguments=candidate.parsed_arguments or {},
                         candidate=candidate,
                     ),
@@ -716,7 +767,7 @@ class OpenAICompatProvider(WireRequestBounds):
                     CapabilityCallBlock(
                         type="capability_call",
                         call_id=call_id,
-                        capability_id=fn.get("name", ""),
+                        capability_id=_capability_id_from_wire(fn.get("name", "")),
                         arguments=candidate.parsed_arguments or {},
                         candidate=candidate,
                     )

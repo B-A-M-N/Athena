@@ -9,15 +9,25 @@ become another responsibility of the manager coordinator.
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
 import logging
+import os
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from athena.concurrency import run_blocking
-from athena.execution.process_tree import process_group_id, process_start_identity
+from athena.execution.process_tree import process_start_identity
 
 _logger = logging.getLogger("athena.execution.cancellation")
+
+
+def pgid_for_pid(pid: int) -> int | None:
+    """Return the process-group id for a PID, or None if it is gone."""
+    if os.name == "nt" or pid <= 0:
+        return None
+    try:
+        return os.getpgid(pid)
+    except ProcessLookupError:
+        return None
 
 PersistSessionClosed = Callable[[str], Awaitable[None]]
 
@@ -162,36 +172,38 @@ class CancellationRegistry:
                     self.pending_session_persistence.pop(sid, None)
                 else:
                     if close is not None:
-                        # Post-close liveness proof requires a real process handle;
-                        # process_identity alone is insufficient. Unproven-kill
-                        # detection is preserved only for runtimes that expose a
-                        # real session.process (legacy contract).
+                        # Post-close liveness proof: capture the process start
+                        # identity BEFORE the close, then verify AFTER it that
+                        # no live process with that (pid, start-identity) pair
+                        # remains. A start-identity match cannot be fooled by
+                        # PID reuse, and a dead process yields None — so a
+                        # confirmed close is never misreported as an unproven
+                        # kill (the earlier `poll=lambda: None` stub was
+                        # unconditionally "alive" and parked every
+                        # process_identity-based runtime in
+                        # RECOVERY_REQUIRED).
                         identity_fn = getattr(runtime, "process_identity", None)
-                        process_before = None
+                        pid_before: int | None = None
+                        start_identity_before: str | None = None
                         if callable(identity_fn):
                             identity = identity_fn(str(sid))
                             if identity is not None:
-                                process_before = SimpleNamespace(
-                                    pid=identity[0], poll=lambda: None
-                                )
+                                pid_before = identity[0]
+                                start_identity_before = identity[1]
                         if asyncio.iscoroutinefunction(close):
                             await close(sid)
                         else:
                             await run_blocking(close, sid, _pool="long")
                         if (
-                            process_before is not None
-                            and getattr(process_before, "poll", None) is not None
-                            and process_before.poll() is None
+                            pid_before is not None
+                            and process_start_identity(pid_before) == start_identity_before
                         ):
-                            pid = getattr(process_before, "pid", None)
                             unproven_kills.append(
                                 {
                                     "session_id": sid,
-                                    "pid": pid,
-                                    "process_start_identity": (
-                                        process_start_identity(pid) if pid is not None else None
-                                    ),
-                                    "pgid": process_group_id(process_before),
+                                    "pid": pid_before,
+                                    "process_start_identity": start_identity_before,
+                                    "pgid": pgid_for_pid(pid_before),
                                 }
                             )
                     try:

@@ -231,7 +231,7 @@ class TaskManager(TaskFinalizationMixin):
         # v1 rows: recompute the actual v1 projection from the decoded spec
         # and compare against the stored v1 digest. Autonomy must also agree
         # because v1 did not include it in the fingerprint payload.
-        if stored_digest == admission_fingerprint_v1(current) and autonomy_value(current) == autonomy_value(spec):
+        if stored_digest == admission_fingerprint_v1(current).removeprefix("v1:") and autonomy_value(current) == autonomy_value(spec):
             return current
         raise TaskIdentityConflict(spec.id)
 

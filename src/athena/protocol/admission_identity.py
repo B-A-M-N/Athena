@@ -92,7 +92,7 @@ def admission_fingerprint_v1(spec: TaskSpec) -> str:
     identity: dict[str, Any] = {field: record.get(field) for field in _ADDED_TO_IDENTITY}
     identity["__admission_identity_version"] = 1
     canonical = json.dumps(identity, sort_keys=True, default=str)
-    return f"v{ADMISSION_IDENTITY_VERSION}:{hashlib.sha256(canonical.encode()).hexdigest()}"
+    return f"v1:{hashlib.sha256(canonical.encode()).hexdigest()}"
 
 
 def parse_stored_fingerprint(stored: str) -> tuple[int, str]:

@@ -405,7 +405,7 @@ class InferenceBroker:
 
     async def _relay_delta(self, task: TaskSpec, delta: ModelDelta) -> None:
         if delta.reasoning:
-            await self._emit("ModelReasoningDelta", {}, task)
+            await self._emit("ModelReasoningDelta", {"text": delta.reasoning}, task)
         if self._ports.token_sink is not None and delta.text:
             await self._maybe_await(self._ports.token_sink(delta.text))
         if delta.text:

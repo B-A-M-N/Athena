@@ -54,10 +54,20 @@ class ExternalDelegateCapability:
         operation = str(args.get("operation") or "")
         try:
             if operation == "list":
+                # Two distinct inventories: the host-registered SPECIALISTS
+                # (who a caller may start) and the ACTIVE sessions (what this
+                # caller has already started). Reporting only the sessions
+                # made an empty store read as "no specialists registered",
+                # which a model correctly treats as "external delegation is
+                # unavailable" — the specialist registry is the discovery
+                # surface, so it leads.
+                specialists = self._manager.specialists()
+                active = await self._manager.list(task_id=request.task_id)
                 return _result(
                     request,
                     output=json.dumps(
-                        await self._manager.list(task_id=request.task_id), default=str
+                        {"specialists": specialists, "active_sessions": active},
+                        default=str,
                     ),
                 )
             if request.task_id is None:

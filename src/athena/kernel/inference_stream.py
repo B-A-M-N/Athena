@@ -60,7 +60,11 @@ async def consume_provider_stream(
             if event.type.value == "delta" and event.delta is not None:
                 await broker._relay_delta(task, event.delta)
             elif event.type.value == "reasoning" and event.delta is not None:
-                await broker._emit("ModelReasoningDelta", {}, task)
+                await broker._emit(
+                    "ModelReasoningDelta",
+                    {"text": event.delta.reasoning or ""},
+                    task,
+                )
                 if ports.model_sink is not None and event.delta.reasoning:
                     await broker._maybe_await(ports.model_sink(event.delta.reasoning))
             elif event.type.value == "failed":

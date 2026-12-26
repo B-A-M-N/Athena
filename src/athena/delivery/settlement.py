@@ -40,6 +40,7 @@ async def settle_required_delivery_claim(
                 claim_id,
                 observation={
                     "ok": True,
+                    "predicate": f"delivery_outcome:{result.task_id}",
                     "delivery_status": getattr(outcome, "status", None),
                     "observer": "delivery_settlement",
                 },

@@ -339,3 +339,34 @@ async def test_legacy_v1_fingerprint_retry_succeeds() -> None:
         assert result.id == "legacy-v1"
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_bare_hex_v1_fingerprint_retry_succeeds() -> None:
+    """Legacy rows store bare 64-hex digests; they must retry as v1."""
+    db = Database(":memory:")
+    await db._ensure_ready()
+    try:
+        tasks = TaskStore(db)
+        manager = TaskManager(task_store=tasks, events=EventStore(db))
+        spec = TaskSpec(
+            id="bare-v1",
+            objective="same work",
+            metadata={"autonomy": "supervised", "status": "RUNNING"},
+        )
+        # admission_fingerprint_v1 returns a prefixed string; the actual
+        # legacy encoding stored in old rows was a bare hex digest.
+        bare_digest = admission_fingerprint_v1(spec).removeprefix("v1:")
+        await tasks.insert_task(
+            "bare-v1",
+            None,
+            None,
+            "same work",
+            admission_fingerprint=bare_digest,
+            autonomy="supervised",
+            metadata={"autonomy": "supervised", "status": "RUNNING"},
+        )
+        result = await manager.create(spec)
+        assert result.id == "bare-v1"
+    finally:
+        await db.close()

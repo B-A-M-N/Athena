@@ -44,8 +44,19 @@ def _independence_satisfied(
     # P1-02: trusted provenance must establish that the verification channel
     # is an independently controlled oracle, not merely a differently named
     # producer channel.
-    provenance = getattr(verification_environment, "independent_oracle", None)
-    if provenance is not True:
+    # P0-review: provenance is a typed contract, not a duck-typed attribute.
+    # Only the service-owned VerificationEnvironment type carries this
+    # authority; a mock or forged object cannot satisfy the gate.
+    from athena.execution.environment import VerificationEnvironment
+
+    if not isinstance(verification_environment, VerificationEnvironment):
+        _logger.warning(
+            "criterion %s requires independent oracle; verification environment is not the "
+            "trusted service-owned type",
+            criterion_id,
+        )
+        return False
+    if not verification_environment.independent_oracle:
         _logger.warning(
             "criterion %s requires independent oracle; verification environment lacks trusted "
             "independent-oracle provenance",

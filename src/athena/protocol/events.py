@@ -98,6 +98,7 @@ class EventCategory(str, enum.Enum):
     AFFORDANCE_GAP_DETECTED = "AffordanceGapDetected"
     CAPABILITY_DECISION = "CapabilityDecision"
     WORK_GRAPH_UPDATED = "WorkGraphUpdated"
+    EXECUTION_OUTCOME_RECORDED = "ExecutionOutcomeRecorded"
 
 
 # Core event type names (BUILDSPEC section 82).

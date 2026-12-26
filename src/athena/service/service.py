@@ -71,6 +71,7 @@ from athena.state.mutations import MutationStore
 from athena.state.runtime_sessions import RuntimeSessionStore
 from athena.state.schedules import ScheduleStore
 from athena.state.sessions import SessionRepository
+from athena.state.execution_outcomes import ExecutionProposalUnknown
 from athena.state.tasks import TaskStore
 from athena.state.tool_repairs import ToolRepairStore
 from athena.state.context_blocks import ContextBlockStore
@@ -97,7 +98,7 @@ from athena.voice import VoiceManager
 if TYPE_CHECKING:
     from athena.state.input_requests import InputRequestStore
 
-from athena.protocol.events import Event
+from athena.protocol.events import EV, Event
 from athena.protocol.errors import ModelProviderUnconfigured, ProviderError
 from athena.protocol.policy import ApprovalScope
 from athena.protocol.tasks import (
@@ -107,6 +108,7 @@ from athena.protocol.tasks import (
     TaskStatus,
     WorkspaceSpec,
 )
+from athena.protocol.ids import new_id
 from athena.protocol.task_codec import decode_criteria, encode_criteria
 
 from athena.service.candidates import CandidateService
@@ -298,6 +300,19 @@ class AthenaService(
         self._store_input_requests: InputRequestStore | None = None
         self._steering_store: Any = None
         self._external_effect_store: ExternalEffectStore | None = None
+        # AVI-R87-012: durable, idempotent ingestion of external-execution
+        # outcomes (bound by startup from StoreComponents).
+        self._store_execution_outcomes: Any = None
+        # AVI-R88-012: durable proposal-to-execution correlation.
+        self._store_execution_proposals: Any = None
+        # AVI-R89-009: immutable monotonic execution-state transitions.
+        self._store_execution_transitions: Any = None
+        # AVI-R88-003: exact, atomic client submission-identity bindings.
+        self._store_submission_bindings: Any = None
+        # AVI-R90-004: bounded duplicate wait for the reserved task row.
+        # Expiry returns an explicit PENDING disposition; it NEVER transfers
+        # admission (takeover is CAS-fenced reconciliation only).
+        self._submission_duplicate_wait: float = 30.0
         self._knowledge: Any = None
         self._provider_usage_store: Any = None
         self._model_response_store: Any = None
@@ -549,6 +564,247 @@ class AthenaService(
     # ------------------------------------------------------------------ #
     async def submit(self, request: AgentRequest, *, wait: bool = True) -> TaskSpec:
         return await self._task_api.submit(request, wait=wait)
+
+    async def submit_idempotent(
+        self,
+        request: AgentRequest,
+        *,
+        submission_id: str,
+        request_digest: str,
+        principal_id: str,
+        wait: bool = False,
+        duplicate_wait: float | None = None,
+    ) -> dict[str, Any]:
+        """AVI-R89-004: atomic idempotent task admission.
+
+        The submission identity is RESERVED (in one IMMEDIATE transaction)
+        BEFORE any task row is created; only the caller that wins the
+        reservation proceeds to admission, and the task it creates carries
+        the reserved identity. A concurrent duplicate — or a retry after a
+        crash between reservation and task creation — either adopts the
+        original task (same canonical digest), returns an explicit PENDING
+        disposition, or takes over ONLY through the reconciliation
+        entrypoint (a transactional compare-and-swap, AVI-R90-004). A wait
+        timeout alone is never proof the original owner is dead, so it
+        never transfers admission. The task becomes eligible for execution
+        only AFTER the reservation is committed: enqueue happens inside the
+        ordinary intake, which this method drives after admission.
+
+        Receipt dispositions:
+
+        - ``{"task": ..., "task_id": ..., "reconciled": True}`` — adopted an
+          existing task under the reserved identity.
+        - ``{"task": None, "task_id": ..., "reconciled": False,
+          "pending": True}`` — the reservation still exists and its task
+          row does not yet: the caller receives a PENDING receipt and the
+          HTTP boundary surfaces 503 ``submission_pending`` (retriable).
+        - ``{"task": ..., "task_id": ..., "reconciled": False}`` — this
+          caller won the reservation and created the task itself.
+
+        ``duplicate_wait`` bounds how long a duplicate waits for the
+        reserved task row (default: ``self._submission_duplicate_wait``,
+        which defaults to ~30s). Expiry returns PENDING; it does NOT
+        submit.
+        """
+        store = self._store_submission_bindings
+        if store is None:
+            raise RuntimeError("submission binding store is unavailable in this deployment")
+        reserved_id = new_id("task") if not request.task_id else request.task_id
+        binding, created = await store.reserve_before_task(
+            principal_id=principal_id,
+            submission_id=submission_id,
+            request_digest=request_digest,
+            task_id=reserved_id,
+        )
+        if not created:
+            # An identical retry adopts the ORIGINAL task — never create
+            # another one. The reservation winner is concurrently creating
+            # it: wait for the task row instead of reading it once (a
+            # concurrent duplicate must never fail merely because the
+            # winner has not finished admission yet).
+            #
+            # AVI-R90-004: when the bounded wait expires WITHOUT a task row
+            # the duplicate returns a PENDING disposition. A timeout is not
+            # proof that the original owner is dead: several waiting
+            # duplicates could all time out and all submit, creating
+            # several tasks under one identity. Takeover of an interrupted
+            # admission is reachable only through
+            # :meth:`recover_submission_binding` (CAS-fenced).
+            task_id = binding["task_id"]
+            if duplicate_wait is None:
+                duplicate_wait = self._submission_duplicate_wait
+            deadline = asyncio.get_running_loop().time() + duplicate_wait
+            while True:
+                existing = await self._task_row_if_exists(task_id)
+                if existing is not None:
+                    await store.mark_admitted(principal_id=principal_id, submission_id=submission_id)
+                    return {"task": existing, "task_id": task_id, "reconciled": True}
+                if asyncio.get_running_loop().time() >= deadline:
+                    return {
+                        "task": None,
+                        "task_id": task_id,
+                        "reconciled": False,
+                        "pending": True,
+                    }
+                await asyncio.sleep(0.05)
+        # This caller owns the exclusive admission of the reserved identity.
+        try:
+            task = await self.submit(replace(request, task_id=binding["task_id"]), wait=wait)
+        except Exception:
+            # AVI-R90-005: release ONLY after authoritative non-creation.
+            # An exception here may have surfaced AFTER the durable task row
+            # committed (enqueue failure, response loss): releasing the
+            # reservation in that case would let a retry create a SECOND
+            # task under the same client submission identity. Establish
+            # non-creation from the task store; when creation is uncertain,
+            # retain the reservation in reconciliation-required state and
+            # re-raise — recovery adopts/reconciles, never re-creates.
+            task_id = binding["task_id"]
+            try:
+                created_after_all = await self._task_row_if_exists(task_id)
+            except Exception:  # noqa: BLE001 - outcome unknown: retain
+                created_after_all = object()
+            release = getattr(store, "release", None)
+            if created_after_all is None and callable(release):
+                # Authoritative non-creation: the intake refused BEFORE the
+                # durable row. A corrected retry may go through admission
+                # again; nothing was created.
+                await release(principal_id=principal_id, submission_id=submission_id)
+            else:
+                mark = getattr(store, "mark_reconciliation_required", None)
+                if callable(mark):
+                    await mark(principal_id=principal_id, submission_id=submission_id)
+            raise
+        await store.mark_admitted(principal_id=principal_id, submission_id=submission_id)
+        return {"task": task, "task_id": binding["task_id"], "reconciled": False}
+
+    async def _task_row_if_exists(self, task_id: str) -> Any | None:
+        """The persisted task row for ``task_id``, or None (AVI-R90-005).
+
+        Reads the AUTHORITATIVE task store (the same durable row
+        :meth:`get_task` serves from) without raising when the task does
+        not exist — the caller needs existence, not a KeyError.
+        """
+        try:
+            return await self.get_task(task_id)
+        except KeyError:
+            return None
+
+    async def recover_submission_binding(
+        self,
+        request: AgentRequest,
+        *,
+        submission_id: str,
+        request_digest: str,
+        principal_id: str,
+    ) -> dict[str, Any]:
+        """AVI-R90-004: the bounded reconciliation entrypoint for a
+        reserved submission identity.
+
+        This is the ONLY path that may transfer the exclusive admission
+        right of a reservation whose owner died (or whose creation outcome
+        is unknown): takeover is a transactional compare-and-swap on the
+        binding row —
+            ``UPDATE ... SET claim_generation = claim_generation + 1
+             WHERE ... AND claim_generation = <observed>
+                       AND admitted = 0 AND claim_state = 'reserved'``
+        — so exactly one recovery caller resumes the interrupted admission,
+        under the SAME reserved task id. No lease, heartbeat or wait
+        timeout participates; losing callers observe PENDING or adopt the
+        already-created task. This is bounded task-intake ownership, not a
+        general distributed-lock framework.
+        """
+        store = self._store_submission_bindings
+        if store is None:
+            raise RuntimeError("submission binding store is unavailable in this deployment")
+        binding = await store.find(principal_id=principal_id, submission_id=submission_id)
+        if binding is None:
+            raise KeyError(
+                f"no submission binding for principal {principal_id!r} identity {submission_id!r}"
+            )
+        if binding["request_digest"] != request_digest:
+            from athena.state.task_submission_bindings import SubmissionIdentityConflict
+
+            raise SubmissionIdentityConflict(
+                f"submission identity {submission_id!r} for principal {principal_id!r} is already "
+                "bound to work with a different canonical request digest; identical work must "
+                "reproduce the original request exactly"
+            )
+        task_id = binding["task_id"]
+
+        # Task row exists? Then the work EXISTS: adopt it — never re-create.
+        existing = await self._task_row_if_exists(task_id)
+        if existing is not None:
+            await store.mark_admitted(principal_id=principal_id, submission_id=submission_id)
+            return {"task": existing, "task_id": task_id, "reconciled": True}
+
+        if binding["claim_state"] == "reconciliation-required":
+            # The previous owner failed with an UNKNOWN creation outcome and
+            # the task row does not exist now. Clear the marker under the
+            # same fencing contract (CAS on the observed generation); the
+            # takeover CAS below still arbitrates who resumes.
+            rearmed = await store.rearm_after_reconciliation(
+                principal_id=principal_id,
+                submission_id=submission_id,
+                expected_claim_generation=binding["claim_generation"],
+            )
+            if rearmed is None:
+                # A concurrent recovery caller owns the transition: wait for
+                # its task row, then adopt or report PENDING.
+                return await self._adopt_or_pending(
+                    store, principal_id=principal_id, submission_id=submission_id, task_id=task_id
+                )
+            binding = rearmed
+
+        # Interrupted BEFORE task creation (or just re-armed): CAS-fenced
+        # takeover. Only the winner resumes the admission; the reserved
+        # task id is unchanged.
+        claimed = await store.claim_for_reconciliation(
+            principal_id=principal_id,
+            submission_id=submission_id,
+            expected_claim_generation=binding["claim_generation"],
+        )
+        if claimed is None:
+            # A concurrent recovery caller won the CAS: do NOT submit. Wait
+            # briefly for the winner's task row, then adopt or report
+            # PENDING — exactly one admission, one task row.
+            return await self._adopt_or_pending(
+                store, principal_id=principal_id, submission_id=submission_id, task_id=task_id
+            )
+        try:
+            task = await self.submit(replace(request, task_id=task_id), wait=False)
+        except Exception:
+            mark = getattr(store, "mark_reconciliation_required", None)
+            if callable(mark):
+                await mark(principal_id=principal_id, submission_id=submission_id)
+            raise
+        await store.mark_admitted(principal_id=principal_id, submission_id=submission_id)
+        return {"task": task, "task_id": task_id, "reconciled": True}
+
+    async def _adopt_or_pending(
+        self,
+        store: Any,
+        *,
+        principal_id: str,
+        submission_id: str,
+        task_id: str,
+    ) -> dict[str, Any]:
+        """Bounded wait for another recovery caller's admission (AVI-R90-004).
+
+        The caller LOST the takeover CAS (or the reconciliation re-arm) and
+        must not submit. Wait for the winner's task row and adopt it, or
+        report an explicit PENDING disposition when the bounded wait
+        expires — never a silent second admission.
+        """
+        deadline = asyncio.get_running_loop().time() + self._submission_duplicate_wait
+        while True:
+            existing = await self._task_row_if_exists(task_id)
+            if existing is not None:
+                await store.mark_admitted(principal_id=principal_id, submission_id=submission_id)
+                return {"task": existing, "task_id": task_id, "reconciled": True}
+            if asyncio.get_running_loop().time() >= deadline:
+                return {"task": None, "task_id": task_id, "reconciled": False, "pending": True}
+            await asyncio.sleep(0.05)
 
     async def admit_task_spec(self, spec: TaskSpec, *, trusted: bool = False) -> TaskSpec:
         return await task_admission.admit_task_spec(self, spec, trusted=trusted)
@@ -925,6 +1181,263 @@ class AthenaService(
 
     async def provide_input(self, task_id: str, answer: str) -> None:
         return await self._interaction.provide_input(task_id, answer)
+
+    async def find_task_by_submission_id(self, submission_id: str, *, principal_id: str = "aviarchy", request_digest: str | None = None) -> str | None:
+        """Resolve the task bound to a client submission identity (AVI-R88-003/004).
+
+        The authoritative index is the exact, uniquely-indexed
+        ``task_submission_bindings`` table — never a JSON metadata LIKE scan.
+        A different request digest under the same identity is a CONFLICT.
+        """
+        store = self._store_submission_bindings
+        if store is None:
+            raise RuntimeError("submission binding store is unavailable in this deployment")
+        if request_digest is None:
+            # No digest to match: return the binding only when it exists
+            # (the caller accepts whichever work the identity is bound to).
+            binding = await store.find(principal_id=principal_id, submission_id=submission_id)
+            return binding["task_id"] if binding else None
+        return await store.task_for(principal_id=principal_id, submission_id=submission_id, request_digest=request_digest)
+
+    async def bind_task_submission_id(self, task_id: str, submission_id: str, *, principal_id: str = "aviarchy", request_digest: str) -> dict:
+        """Atomically bind a client submission identity to a task (AVI-R88-003).
+
+        The binding and its canonical request digest commit in one
+        transaction; the first commit wins, a conflicting digest refuses.
+        """
+        store = self._store_submission_bindings
+        if store is None:
+            raise RuntimeError("submission binding store is unavailable in this deployment")
+        binding, created = await store.reserve(
+            principal_id=principal_id,
+            submission_id=submission_id,
+            request_digest=request_digest,
+            task_id=task_id,
+        )
+        if not created and binding["task_id"] != task_id:
+            from athena.state.task_submission_bindings import SubmissionIdentityConflict
+            raise SubmissionIdentityConflict(
+                f"submission identity {submission_id!r} is already bound to task {binding['task_id']!r}"
+            )
+        return binding
+
+    async def record_execution_outcome(
+        self,
+        *,
+        task_id: str,
+        outcome_id: str,
+        proposal_id: str | None = None,
+        execution_id: str | None = None,
+        transition_id: str | None = None,
+        disposition: str,
+        summary: str | None = None,
+        evidence: Any = None,
+        artifacts: Any = None,
+    ) -> dict[str, Any]:
+        """Durably ingest one external-execution outcome (AVI-R87-012).
+
+        The outcome MUST belong to an existing task: Athena's conversational
+        context correlates it through the task that proposed the work.
+        Delivery is idempotent by ``outcome_id`` — an identical redelivery
+        returns the ORIGINAL receipt; conflicting content under the same
+        identity raises :class:`ExecutionOutcomeConflict`.
+        """
+        if self._store_execution_outcomes is None:
+            raise RuntimeError("execution outcome ingestion is unavailable in this deployment")
+        task = await self.get_task(task_id)
+        if task is None:
+            raise KeyError(f"task {task_id!r} not found")
+        # AVI-R89-011: the COMPLETE trusted relationship is REQUIRED for a
+        # governed Aviarchy execution outcome — proposal identity and
+        # execution identity are not optional fields that bypass
+        # validation when absent. The outcome resolves the EXACT
+        # registered relationship (AVI-R88-012).
+        if not proposal_id:
+            raise ExecutionProposalUnknown(
+                "a governed execution outcome must name its originating proposal; "
+                "an outcome without proposal correlation cannot be ingested"
+            )
+        if not execution_id:
+            raise ExecutionProposalUnknown(
+                "a governed execution outcome must name its Aviarchy execution identity"
+            )
+        proposals = self._store_execution_proposals
+        if proposals is None:
+            raise RuntimeError("proposal correlation store is unavailable in this deployment")
+        registration = await proposals.resolve(proposal_id)
+        if registration is None:
+            raise ExecutionProposalUnknown(
+                f"proposal {proposal_id!r} was never admitted against task {task_id!r}; "
+                "an outcome may only be delivered for a durably registered proposal"
+            )
+        if registration.get("task_id") != task_id:
+            raise ExecutionProposalUnknown(
+                f"proposal {proposal_id!r} belongs to task {registration.get('task_id')!r}, "
+                f"not {task_id!r}; an outcome may not be redirected to another task"
+            )
+        if registration.get("execution_id") and registration["execution_id"] != execution_id:
+            raise ExecutionProposalUnknown(
+                f"proposal {proposal_id!r} is correlated with execution "
+                f"{registration['execution_id']!r}, not {execution_id!r}"
+            )
+        receipt, created = await self._store_execution_outcomes.ingest(
+            outcome_id=outcome_id,
+            task_id=task_id,
+            proposal_id=proposal_id,
+            execution_id=execution_id,
+            disposition=str(disposition),
+            summary=summary,
+            evidence=list(evidence or []),
+            artifacts=list(artifacts or []),
+        )
+        # AVI-R89-009: the outcome is ALSO an immutable lifecycle
+        # TRANSITION for the execution. Execution identity and
+        # transition identity are separate: an unresolved
+        # (`outcome-unknown`) transition is legitimately followed by a
+        # confirmed terminal transition for the SAME execution; a
+        # contradictory terminal transition is refused. The transition
+        # id defaults to a deterministic per-execution disposition
+        # identity, overridable by the caller's explicit transition id.
+        transitions = self._store_execution_transitions
+        transition_receipt = None
+        if transitions is not None:
+            # AVI-R90-010: the client's explicit transition identity is
+            # authoritative when supplied; the deterministic default keeps
+            # per-execution disposition identity for callers that do not
+            # allocate one.
+            transition_id = transition_id or f"aviarchy-transition:{execution_id}:{disposition}"
+            try:
+                transition_receipt, _transition_created = await transitions.record(
+                    transition_id=transition_id,
+                    execution_id=str(execution_id),
+                    task_id=task_id,
+                    proposal_id=proposal_id,
+                    disposition=str(disposition),
+                    summary=summary,
+                    evidence=list(evidence or []),
+                    artifacts=list(artifacts or []),
+                )
+            except Exception as transition_error:
+                from athena.state.execution_outcomes import ExecutionTransitionConflict
+
+                if isinstance(transition_error, ExecutionTransitionConflict):
+                    # A contradictory terminal transition is a VERDICT
+                    # (409 at the transport), not a persistence failure.
+                    raise
+                _logger.warning(
+                    "execution outcome %s recorded but its lifecycle transition could not be "
+                    "persisted (reconciliation liability): %s",
+                    receipt["outcome_id"], transition_error,
+                )
+        if created:
+            # AVI-R88-011: the visibility event is part of the ingestion
+            # contract, not best-effort. A failed append leaves the outcome
+            # publication-PENDING: the acknowledgment records that the
+            # EVENT is still owed, and reconciliation retries the
+            # publication until the event exists. Receiving an outcome,
+            # recording it and integrating it into conversational context
+            # are different facts — the receipt's ``event_published``
+            # field distinguishes them.
+            events = self._store_events
+            if events is not None:
+                try:
+                    await events.append_event(
+                        EV["EXECUTION_OUTCOME_RECORDED"],
+                        {
+                            "outcome_id": receipt["outcome_id"],
+                            "execution_id": execution_id,
+                            "disposition": receipt["disposition"],
+                            "summary": receipt.get("summary"),
+                        },
+                        task_id=task_id,
+                    )
+                    await self._store_execution_outcomes.mark_event_published(receipt["outcome_id"])
+                except Exception as publish_error:  # noqa: BLE001 - durability is committed; the EVENT stays a recoverable obligation
+                    receipt = {**receipt, "event_published": False}
+                    _logger.warning(
+                        "execution outcome %s recorded but its visibility event is PENDING publication: %s",
+                        receipt["outcome_id"], publish_error,
+                    )
+        elif not receipt.get("event_published", True):
+            # An identical redelivery of a publication-PENDING outcome
+            # RETRIES the publication — the obligation is recoverable,
+            # never silently dropped.
+            await self._retry_outcome_publication(receipt, task_id, execution_id)
+        response = {**receipt, "created": created}
+        if transition_receipt is not None:
+            response["transition"] = {
+                "transition_id": transition_receipt["transition_id"],
+                "sequence": transition_receipt["sequence"],
+                "disposition": transition_receipt["disposition"],
+            }
+        return response
+
+    async def _retry_outcome_publication(self, receipt: dict[str, Any], task_id: str, execution_id: str | None) -> None:
+        """The recoverable event-publication obligation (AVI-R88-011)."""
+        events = self._store_events
+        store = self._store_execution_outcomes
+        if events is None or store is None:
+            return
+        try:
+            await events.append_event(
+                EV["EXECUTION_OUTCOME_RECORDED"],
+                {
+                    "outcome_id": receipt["outcome_id"],
+                    "execution_id": execution_id,
+                    "disposition": receipt["disposition"],
+                    "summary": receipt.get("summary"),
+                },
+                task_id=task_id,
+            )
+            await store.mark_event_published(receipt["outcome_id"])
+        except Exception as publish_error:  # noqa: BLE001 - the obligation survives; reconciliation retries
+            _logger.warning(
+                "execution outcome %s event publication retry failed: %s",
+                receipt["outcome_id"], publish_error,
+            )
+
+    async def reconcile_outcome_publications(self) -> int:
+        """AVI-R88-011: retry every publication-PENDING outcome until its
+        visibility event exists. Returns the count still pending."""
+        store = self._store_execution_outcomes
+        if store is None:
+            return 0
+        pending = await store.list_publication_pending()
+        still_pending = 0
+        for receipt in pending:
+            try:
+                await self._retry_outcome_publication(receipt, receipt["task_id"], receipt.get("execution_id"))
+                refreshed = await store.get(receipt["outcome_id"])
+                if refreshed is not None and not refreshed.get("event_published", False):
+                    still_pending += 1
+            except Exception:  # noqa: BLE001 - one outcome's failure never blocks the rest
+                still_pending += 1
+        return still_pending
+
+    async def register_execution_proposal(
+        self,
+        *,
+        task_id: str,
+        proposal_id: str,
+        execution_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Durably bind a proposal to the originating task and its Aviarchy
+        execution (AVI-R88-012 / AVI-R89-010). Called by the integration at
+        admission time — outcome ingestion resolves this exact relationship.
+
+        The relationship is IMMUTABLE: re-registration of the same
+        relationship is an idempotent no-op; a conflicting task or
+        execution identity raises :class:`ExecutionProposalConflict`.
+        Returns the relationship actually committed by the repository.
+        """
+        from athena.state.execution_outcomes import ExecutionProposalConflict
+
+        proposals = self._store_execution_proposals
+        if proposals is None:
+            raise RuntimeError("proposal correlation store is unavailable in this deployment")
+        # ExecutionProposalConflict propagates: the transport maps it to a
+        # 409 (a conflicting relationship is a verdict, not a crash).
+        return await proposals.register(proposal_id=proposal_id, task_id=task_id, execution_id=execution_id)
 
     async def approve(self, approval_id: str, *, granted: bool, scope: str | None = None) -> None:
         return await self._interaction.approve(approval_id, granted=granted, scope=scope)

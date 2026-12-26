@@ -49,13 +49,25 @@ async def verify_outcome_claim(
         }
     )
     async with db.transaction(mode="IMMEDIATE"):
-        row = await db.fetch_one("SELECT status, depends_on_paths FROM claims WHERE id = ?", (claim_id,))
+        row = await db.fetch_one(
+            "SELECT status, depends_on_paths, text FROM claims WHERE id = ?", (claim_id,)
+        )
         if row is None:
             raise ValueError(f"outcome claim not found: {claim_id}")
         if row["status"] != "PENDING_OBSERVATION":
             raise ValueError(
                 f"outcome claim {claim_id} is {row['status']!r}; "
                 "only PENDING_OBSERVATION may be promoted"
+            )
+        # P0-review: the observation must certify the exact predicate the
+        # claim asserts. A mismatched predicate is not valid evidence even
+        # if the dependency revisions happen to agree.
+        claim_predicate = str(row["text"] or "")
+        observed_predicate = str(observation.get("predicate") or "")
+        if claim_predicate and observed_predicate != claim_predicate:
+            raise ValueError(
+                f"outcome observation for {claim_id} certifies predicate "
+                f"{observed_predicate!r}, not the claim predicate {claim_predicate!r}"
             )
         refs = decode_claim_dependencies(
             {"depends_on": json.loads(row["depends_on_paths"] or "[]")}

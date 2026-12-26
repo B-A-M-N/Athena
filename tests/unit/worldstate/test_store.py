@@ -464,7 +464,7 @@ async def test_outcome_claim_promotion_requires_pending_and_current_revision(db_
     with pytest.raises(ValueError, match="not found"):
         await store.verify_outcome_claim("nonexistent", observation={"ok": True})
     # Promote from pending.
-    status = await store.verify_outcome_claim("claim-outcome:t1", observation={"ok": True, "observer": "test"})
+    status = await store.verify_outcome_claim("claim-outcome:t1", observation={"ok": True, "predicate": "service returns 200", "observer": "test"})
     assert status == "VERIFIED"
     rows = await store.claims_for_task("t1")
     assert rows[0]["status"] == "VERIFIED"
@@ -484,7 +484,7 @@ async def test_pending_replay_does_not_reset_verified(db_path):
         "depends_on_paths": [],
     }
     await store.save_claim(record)
-    await store.verify_outcome_claim("claim-replay:t1", observation={"ok": True, "observer": "test"})
+    await store.verify_outcome_claim("claim-replay:t1", observation={"ok": True, "predicate": "outcome", "observer": "test"})
     # Replay the original PENDING record after promotion.
     await store.save_claim(record)
     rows = await store.claims_for_task("t1")
@@ -529,11 +529,86 @@ async def test_valid_observation_persists_evidence(db_path):
     await store.save_claim(
         {"id": "c", "task_id": "t", "text": "x", "status": "PENDING_OBSERVATION", "depends_on_paths": []}
     )
-    await store.verify_outcome_claim("c", observation={"ok": True, "observer": "test-op"})
+    await store.verify_outcome_claim("c", observation={"ok": True, "predicate": "x", "observer": "test-op"})
     rows = await store.claims_for_task("t")
     assert rows[0]["status"] == "VERIFIED"
     evidence = rows[0]["evidence"]
     assert evidence["observation"]["ok"] is True
     assert evidence["observer"] == "test-op"
     assert "observed_at" in evidence
+    await db.close()
+
+
+async def test_stale_resource_version_rejected(db_path):
+    """P0: an observation citing a stale dependency revision must not promote."""
+    db = await _open(db_path)
+    store = WorldStateStore(db)
+    await store.save_claim(
+        {
+            "id": "c",
+            "task_id": "t",
+            "text": "outcome holds",
+            "status": "PENDING_OBSERVATION",
+            "depends_on": [{"kind": "workspace_path", "reference": "src/", "revision": "rev-1"}],
+        }
+    )
+    with pytest.raises(ValueError, match="obsolete"):
+        await store.verify_outcome_claim(
+            "c",
+            observation={
+                "ok": True,
+                "predicate": "outcome holds",
+                "observer": "test",
+            },
+            expected_dependency_revisions={"src/": "rev-2"},
+        )
+    rows = await store.claims_for_task("t")
+    assert rows[0]["status"] == "PENDING_OBSERVATION"
+    await db.close()
+
+
+async def test_mismatched_predicate_rejected(db_path):
+    """P0: an observation must certify the exact predicate the claim asserts."""
+    db = await _open(db_path)
+    store = WorldStateStore(db)
+    await store.save_claim(
+        {
+            "id": "c",
+            "task_id": "t",
+            "text": "service returns 200",
+            "status": "PENDING_OBSERVATION",
+            "depends_on_paths": [],
+        }
+    )
+    with pytest.raises(ValueError, match="predicate"):
+        await store.verify_outcome_claim(
+            "c",
+            observation={"ok": True, "predicate": "service returns 404", "observer": "test"},
+        )
+    rows = await store.claims_for_task("t")
+    assert rows[0]["status"] == "PENDING_OBSERVATION"
+    await db.close()
+
+
+async def test_matching_predicate_and_revision_promotes(db_path):
+    """P0: a matching predicate and current revisions promote to VERIFIED."""
+    db = await _open(db_path)
+    store = WorldStateStore(db)
+    await store.save_claim(
+        {
+            "id": "c",
+            "task_id": "t",
+            "text": "service returns 200",
+            "status": "PENDING_OBSERVATION",
+            "depends_on": [{"kind": "workspace_path", "reference": "src/", "revision": "rev-1"}],
+        }
+    )
+    status = await store.verify_outcome_claim(
+        "c",
+        observation={"ok": True, "predicate": "service returns 200", "observer": "test"},
+        expected_dependency_revisions={"src/": "rev-1"},
+    )
+    assert status == "VERIFIED"
+    rows = await store.claims_for_task("t")
+    assert rows[0]["status"] == "VERIFIED"
     await db.close()

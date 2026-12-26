@@ -289,7 +289,9 @@ def test_translate_assistant_message_with_capability_call():
 
     assert translated["role"] == "assistant"
     assert "tool_calls" in translated
-    assert translated["tool_calls"][0]["function"]["name"] == "files.read"
+    # Wire-safe escaping (AVI-R92-016-U2 fix): ids with wire-invalid
+    # characters are escaped on the way out and unescaped on the way back.
+    assert translated["tool_calls"][0]["function"]["name"] == "files__2e__read"
     assert json.loads(translated["tool_calls"][0]["function"]["arguments"]) == {"path": "/tmp/x"}
 
 

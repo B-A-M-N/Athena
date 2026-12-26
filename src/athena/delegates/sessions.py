@@ -46,6 +46,10 @@ class ExternalDelegateManager:
     async def list(self, *, task_id: str | None = None) -> list[dict[str, Any]]:
         return [session.to_record() for session in await self._store.list(task_id=task_id)]
 
+    def specialists(self) -> list[dict[str, Any]]:
+        """The host-registered specialists a caller may start (discovery)."""
+        return self._registry.list()
+
     async def start(
         self,
         delegate_id: str,

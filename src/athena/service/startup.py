@@ -147,6 +147,10 @@ class StartupPhaseRunner:
             "_project_index_builder": components.project_index_builder,
             "_project_index_coordinator": components.project_index_coordinator,
             "_failure_memory": components.failure_memory,
+            "_store_execution_outcomes": components.execution_outcomes,
+            "_store_execution_proposals": components.execution_proposals,
+            "_store_execution_transitions": components.execution_transitions,
+            "_store_submission_bindings": components.submission_bindings,
         }
         for attr, value in bindings.items():
             setattr(self._ports, attr.removeprefix("_"), value)
@@ -240,6 +244,31 @@ class StartupPhaseRunner:
                 task_manager=task_manager,
                 kernel=kernel,
             )
+        # AVI-R89-013: recoverable outcome-event publication is drained at
+        # startup — an outcome recorded before a restart whose visibility
+        # event was still owed is published NOW, before interfaces accept
+        # traffic. A failure keeps the obligation pending (logged, retried
+        # by the next reconciliation pass); durability was already
+        # committed at ingestion.
+        service = self._ports._owner
+        reconcile = getattr(service, "reconcile_outcome_publications", None)
+        if callable(reconcile):
+            try:
+                pending = await reconcile()
+                if pending:
+                    import logging
+
+                    logging.getLogger("athena.startup").warning(
+                        "outcome publication reconciliation left %s outcome(s) pending; the obligation stays recoverable",
+                        pending,
+                    )
+            except Exception as reconcile_error:  # noqa: BLE001 - the obligation is recoverable, never a startup failure
+                import logging
+
+                logging.getLogger("athena.startup").warning(
+                    "outcome publication reconciliation failed at startup (stays pending): %s",
+                    reconcile_error,
+                )
 
     async def _start_interfaces(
         self,

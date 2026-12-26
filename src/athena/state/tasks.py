@@ -140,6 +140,11 @@ class TaskStore(TaskClaimMixin):
         """Merge durable metadata fields without changing task authority state."""
         return await self._mutate_metadata(task_id, lambda meta: meta.update(dict(updates)))
 
+    # AVI-R88-004: the authoritative submission-identity index is the
+    # task_submission_bindings table (exact, uniquely indexed). The JSON
+    # metadata LIKE scan it replaced is deleted — wildcard text matching is
+    # not identity comparison.
+
     async def list_children(self, parent_task_id: str) -> list[dict]:
         """Every task whose ``parent_task_id`` points at the given task."""
         rows = await self._db.fetch_all(

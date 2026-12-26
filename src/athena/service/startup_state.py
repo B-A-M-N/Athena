@@ -20,6 +20,12 @@ from athena.service.config import DEFAULT_DB_PATH
 from athena.state.approvals import ApprovalStore
 from athena.state.database import Database
 from athena.state.events import EventStore
+from athena.state.execution_outcomes import (
+    ExecutionOutcomeStore,
+    ExecutionProposalStore,
+    ExecutionTransitionStore,
+)
+from athena.state.task_submission_bindings import SubmissionBindingStore
 from athena.state.failure_memory import FailureMemory
 from athena.state.external_effects import ExternalEffectStore
 from athena.state.messages import MessageStore
@@ -66,6 +72,10 @@ class StoreComponents:
     project_index_builder: ProjectIndexBuilder
     project_index_coordinator: ProjectIndexCoordinator
     failure_memory: FailureMemory
+    execution_outcomes: ExecutionOutcomeStore
+    execution_proposals: ExecutionProposalStore
+    execution_transitions: ExecutionTransitionStore
+    submission_bindings: SubmissionBindingStore
 
 
 async def acquire_store_components(
@@ -125,6 +135,10 @@ async def acquire_store_components(
         project_index_builder,
     )
     failure_memory = FailureMemory(db)
+    execution_outcomes = ExecutionOutcomeStore(db)
+    execution_proposals = ExecutionProposalStore(db)
+    execution_transitions = ExecutionTransitionStore(db)
+    submission_bindings = SubmissionBindingStore(db)
 
     return StoreComponents(
         db=db,
@@ -153,6 +167,10 @@ async def acquire_store_components(
         project_index_builder=project_index_builder,
         project_index_coordinator=project_index_coordinator,
         failure_memory=failure_memory,
+        execution_outcomes=execution_outcomes,
+        execution_proposals=execution_proposals,
+        execution_transitions=execution_transitions,
+        submission_bindings=submission_bindings,
     )
 
 

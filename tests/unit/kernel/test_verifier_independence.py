@@ -67,7 +67,42 @@ def test_independent_oracle_rejects_same_environment_identity():
 
 
 def test_independent_oracle_accepts_trusted_provenance():
-    class _TrustedEnv:
+    """Only a real service-owned VerificationEnvironment may carry oracle authority."""
+    import dataclasses
+
+    from athena.execution.environment import VerificationEnvironment
+
+    env = VerificationEnvironment(
+        project_root="/tmp/test",
+        python="/tmp/test/.venv/bin/python",
+        uv=None,
+        environment_root="/tmp/test/.venv",
+    )
+    env = dataclasses.replace(env, independent_oracle=True)
+
+    class _AlwaysTrueVerifier:
+        _dispatcher = None
+
+        async def verify_one(self, task, spec, *, verification_environment=None):
+            return True
+
+    verifier = CompositeVerifier()
+    verifier._command = _AlwaysTrueVerifier()
+    import asyncio
+
+    results = asyncio.run(
+        verifier.verify(
+            _task("local"),
+            (_criterion("INDEPENDENT_ORACLE"),),
+            verification_environment=env,
+        )
+    )
+    assert results == [True]
+
+
+def test_duck_typed_oracle_provenance_is_rejected():
+    """P0-review: a forged object cannot create production oracle authority."""
+    class _ForgedEnv:
         independent_oracle = True
 
     class _AlwaysTrueVerifier:
@@ -84,10 +119,10 @@ def test_independent_oracle_accepts_trusted_provenance():
         verifier.verify(
             _task("local"),
             (_criterion("INDEPENDENT_ORACLE"),),
-            verification_environment=_TrustedEnv(),
+            verification_environment=_ForgedEnv(),
         )
     )
-    assert results == [True]
+    assert results == [False]
 
 
 def test_independent_oracle_rejects_different_label_without_provenance():
