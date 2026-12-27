@@ -166,7 +166,10 @@ def test_toolchain_passport_executes_failure_and_success_paths(tmp_path: Path) -
         cwd=_ROOT,
         env={
             **os.environ,
-            "ATHENA_RELEASE_UV": uv,
+            # The success path must present a toolchain that matches the
+            # policy pin; the host uv self-updates and legitimately drifts,
+            # so the vendored certified uv is the override here.
+            "ATHENA_RELEASE_UV": str(_ROOT / ".release-toolchain" / "uv" / "bin" / "uv"),
             "ATHENA_CARGO_DENY_BIN": str(cargo_deny),
             "ATHENA_COSIGN": str(cosign),
             "ATHENA_RELEASE_SYSTEM_PYTHON": "/usr/bin/python3",
@@ -273,7 +276,23 @@ def test_architecture_lint_rejects_unwaived_baseline_widening(tmp_path: Path) ->
     )
     baseline_path = tmp_path / "docs" / "architecture-size-baseline.json"
     baseline_path.write_text(json.dumps({"schema": 1, "python": {"legacy.py": 2000}, "rust": {}}))
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    # core.hookspath from the developer's global config applies to EVERY
+    # repo, including this throwaway; an identity guard that only knows the
+    # real account would reject the synthetic committer here. The throwaway
+    # repo runs hook-free — the guard's purpose (protect real repos) is
+    # untouched.
+    subprocess.run(["git", "init", "-q", "--initial-branch=main"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "core.hooksPath", "/dev/null"], cwd=tmp_path, check=True)
+    # The lint compares the widened baseline against HEAD^. The baseline
+    # commit must itself have a parent, or the widening check silently
+    # skips ("no reference") and the violation is never produced.
+    (tmp_path / ".gitkeep").write_text("")
+    subprocess.run(["git", "add", ".gitkeep"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Athena Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "root"],
+        cwd=tmp_path,
+        check=True,
+    )
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
     subprocess.run(
         [
@@ -291,6 +310,27 @@ def test_architecture_lint_rejects_unwaived_baseline_widening(tmp_path: Path) ->
     )
 
     baseline_path.write_text(json.dumps({"schema": 1, "python": {"legacy.py": 2100}, "rust": {}}))
+    # The widening check compares the current baseline against HEAD^ (the PR
+    # merge-base in CI). The widened baseline must therefore be COMMITTED:
+    # an uncommitted widening sits in the working tree while HEAD still
+    # carries the old file, so HEAD^ (the root commit, which predates the
+    # baseline) contains no baseline at all and the check correctly reports
+    # "initial introduction" instead of a widening.
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Athena Tests",
+            "-c",
+            "user.email=tests@example.invalid",
+            "commit",
+            "-qm",
+            "widen legacy budget",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
     result = subprocess.run(
         [sys.executable, str(script), "--root", str(tmp_path)],
         cwd=_ROOT,

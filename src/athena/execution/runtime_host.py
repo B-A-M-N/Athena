@@ -80,6 +80,10 @@ class _RuntimeHost:
             self.runtimes["node"] = NodeRuntime()
         self.sessions: dict[str, _HostSession] = {}
         self._stop_event = asyncio.Event()
+        # runtime_host_ops dispatches through host._decode_request; the
+        # decoder is a module function, bound here so the host surface is
+        # complete (a missing attribute failed every wire request).
+        self._decode_request = _decode_request
 
     async def run(self) -> None:
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)

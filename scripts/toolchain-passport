@@ -56,7 +56,12 @@ def main() -> int:
         (root / "native" / "cargo-deny-build-policy.json").read_text(encoding="utf-8")
     )
     python = Path(sys.executable).resolve()
-    uv = os.environ.get("ATHENA_RELEASE_UV", "uv")
+    # The certified uv is the one vendored with the release toolchain; a
+    # host `uv` on PATH self-updates and silently drifts off the policy pin.
+    # ATHENA_RELEASE_UV still wins for explicit override.
+    bundled_uv = root / ".release-toolchain" / "uv" / "bin" / "uv"
+    default_uv = str(bundled_uv) if bundled_uv.is_file() else "uv"
+    uv = os.environ.get("ATHENA_RELEASE_UV", default_uv)
     cargo_deny = os.environ.get("ATHENA_CARGO_DENY_BIN", "")
     cosign = os.environ.get("ATHENA_COSIGN", "cosign")
     system_python = os.environ.get("ATHENA_RELEASE_SYSTEM_PYTHON", "python3")

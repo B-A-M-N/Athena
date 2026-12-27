@@ -134,6 +134,10 @@ class ChildRuntime:
                 root=root,
                 network_policy=network,
                 writable=writable,
+                # The process ceiling is enforced INSIDE the namespace
+                # (prlimit); a launcher-side RLIMIT_NPROC breaks bwrap's own
+                # fork chain (userns is charged to the real uid).
+                max_processes=64,
             )
             proc = await spawn_owned_async(
                 argv,
@@ -146,7 +150,6 @@ class ChildRuntime:
                 resource_limits=ExecutionLimits(
                     max_memory_mb=512,
                     max_cpu_seconds=max(1, int(timeout)),
-                    max_processes=64,
                 ),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -234,12 +237,12 @@ class ChildRuntime:
                         root=root,
                         network_policy=network,
                         writable=writable,
+                        max_processes=64,
                     ),
                     env=self._e._child_env(_namespace_python_paths(python_paths, root)),
                     limits=ExecutionLimits(
                         max_memory_mb=512,
                         max_cpu_seconds=None,
-                        max_processes=64,
                     ),
                 )
                 await session.start()

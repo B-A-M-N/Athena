@@ -20,8 +20,9 @@ from athena.protocol.tasks import (
 from athena.state.tasks import TaskStore
 
 from athena.tasks.manager import TaskManager
+from athena.kernel.lifecycle_decode import deserialize_task
 
-__all__ = ["TaskLifecycle"]
+__all__ = ["TaskLifecycle", "deserialize_task"]
 
 
 @dataclass

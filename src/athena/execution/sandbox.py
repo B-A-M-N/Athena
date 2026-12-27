@@ -20,6 +20,7 @@ def sandbox_argv(
     read_only_paths: tuple[str, ...] = (),
     toolchain_paths: tuple[str, ...] = (),
     writable_toolchain_paths: tuple[str, ...] = (),
+    max_processes: int | None = None,
 ) -> list[str]:
     """Build a fail-closed Linux Bubblewrap command line.
 
@@ -121,7 +122,35 @@ def sandbox_argv(
         else:
             namespace_argv.append(arg)
     command.extend(("--chdir", namespace_cwd, "--"))
-    return command + namespace_argv
+    interior = command + namespace_argv
+    if max_processes is None:
+        return interior
+    # The per-run process ceiling is enforced INSIDE the namespace via
+    # prlimit(1), not by an RLIMIT_NPROC preexec on the launcher. RLIMIT_NPROC
+    # is charged to the REAL user id (user namespaces do not change the
+    # accounting uid for it), so a small launcher-side ceiling makes bwrap's
+    # own fork/unshare sequence fail with EAGAIN ("Resource temporarily
+    # unavailable") on hosts where the user runs many processes. Inside the
+    # namespace the same ceiling still denies runaway generation with a hard
+    # fork failure, and the launcher's accounting is untouched.
+    prlimit = shutil.which("prlimit")
+    if prlimit is None:
+        # A host without prlimit cannot enforce the interior ceiling; the
+        # launcher-side rlimit would break bwrap, so the honest failure is a
+        # runtime error, never a silent unsandboxed fallback.
+        raise RuntimeError(
+            "workspace sandbox requires prlimit(1) to enforce the process ceiling inside the namespace",
+        )
+    # Order matters: prlimit runs INSIDE the namespace as the interior
+    # command, so the ceiling binds the generated workload without ever
+    # constraining bwrap's own fork/unshare sequence on the host.
+    bwrap_index = interior.index(bwrap)
+    separator_index = interior.index("--", bwrap_index)
+    return (
+        interior[: separator_index + 1]
+        + [prlimit, f"--nproc={int(max_processes)}", "--"]
+        + interior[separator_index + 1 :]
+    )
 
 
 def _ancestors(path: str) -> list[str]:

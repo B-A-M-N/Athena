@@ -530,11 +530,28 @@ def _objective(contract: Mapping[str, Any]) -> str:
     # shaped), so the verified criterion satisfies the observable-work gate;
     # a remediation-bearing contract still classifies mutation and keeps the
     # causal-evidence requirement.
+    remediation = dict(contract.get("remediation") or {})
+    # A remediation-bearing contract must classify MUTATION (the turn-intent
+    # classifier reads prose, not JSON blobs — and its quoted-text rule strips
+    # everything inside string literals, so embedding the remediation as JSON
+    # erased the very verbs that authorize the causal-evidence requirement).
+    # The remediation operation is surfaced as an explicit imperative clause
+    # naming the file target; non-file remediations state the operation only.
+    remediation_clause = ""
+    if remediation:
+        operation = str(remediation.get("operation") or "").strip()
+        if operation:
+            target = str(remediation.get("path") or "").strip()
+            remediation_clause = (
+                f"If policy allows and verification fails, {operation} {target} to restore it.\n"
+                if target
+                else f"If policy allows and verification fails, {operation} to restore it.\n"
+            )
     return (
         "Maintenance check. Claim: {claim}\n"
         "Observe: {observe}\n"
         "Verify: {verify}\n"
-        "Remediation (only under policy): {remediation}\n"
+        "{remediation_clause}"
         "Policy: {policy}\n"
         "Record current truth and leave the claim stale/unknown when verification "
         "cannot be completed."
@@ -542,7 +559,7 @@ def _objective(contract: Mapping[str, Any]) -> str:
         claim=contract["claim"],
         observe=json.dumps(contract["observe"], sort_keys=True),
         verify=json.dumps(contract["verify"], sort_keys=True),
-        remediation=json.dumps(contract["remediation"], sort_keys=True),
+        remediation_clause=remediation_clause,
         policy=contract["policy"],
     )
 

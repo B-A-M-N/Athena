@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from athena.protocol.models import ModelInfo
+from athena.models.capacity_catalog import merge_known_capacity
 
 __all__ = ["EffectiveModelDescriptor", "normalize_model"]
 
@@ -34,10 +35,12 @@ def normalize_model(
 ) -> EffectiveModelDescriptor:
     """Merge profile-derived capacity into provider-discovered metadata.
 
-    Provider discovery remains the source for declared capabilities. Profiles
-    may fill missing deployment capacity, but never overwrite discovered
+    Provider discovery remains the source for declared capabilities. The
+    capacity catalog fills missing limits for well-known models, then an
+    explicit profile may fill the rest. Nothing ever overwrites discovered
     values. The resulting descriptor is the only record admission needs.
     """
+    info = merge_known_capacity(info)  # AVI-R92-016-U2: declarative capacity
     if model_profile is not None:
         context_window = getattr(model_profile, "context_window", None)
         output_limit = getattr(model_profile, "output_limit", None)

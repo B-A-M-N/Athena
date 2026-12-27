@@ -55,7 +55,26 @@ class TaskObservationService:
         return sorted(rows, key=lambda row: str(row.get("created_at") or ""))
 
     async def get_result(self, task_id: str):
-        return await self._task_api.get_result(task_id)
+        result = await self._task_api.get_result(task_id)
+        # AVI-R92-016-U1: project the model's own structured proposal line
+        # onto the documented result field (AVI-R84-015 transport). Only a
+        # well-formed projection is attached; absent or malformed output
+        # leaves the result untouched — the peer's recognition authority
+        # (parseAthenaExecutionProposal) still decides what is admitted.
+        if result is not None:
+            proposal = await self._proposal_for(task_id)
+            if proposal is not None:
+                result = _WithProposal(result, proposal)
+        return result
+
+    async def _proposal_for(self, task_id: str):
+        try:
+            events = await self._event_store.list_for_task(task_id)
+        except Exception:  # noqa: BLE001 - projection is best effort
+            return None
+        from athena.tasks.proposal_projection import extract_execution_proposal
+
+        return extract_execution_proposal(events or [])
 
     async def stream_events(self, task_id: str, after_sequence: int = 0) -> AsyncIterator[Any]:
         async for event in self._task_api.stream_events(task_id, after_sequence=after_sequence):
@@ -124,3 +143,19 @@ class TaskObservationService:
                 "SessionClosed", {"session_id": session_id}, session_id=session_id
             )
         return closed
+
+
+class _WithProposal:
+    """A TaskResult view carrying the projected ``proposal`` field.
+
+    TaskResult is a frozen dataclass whose field set predates the Aviarchy
+    proposal transport; wrapping (instead of mutating) keeps the durable
+    result bytes unchanged while the API serializes the extra key.
+    """
+
+    def __init__(self, inner: Any, proposal: dict[str, Any] | None) -> None:
+        self._inner = inner
+        self.proposal = proposal
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
