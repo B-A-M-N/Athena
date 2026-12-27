@@ -861,6 +861,35 @@ def _steer_handler(service: Any) -> Any:
     return handler
 
 
+def _list_approvals_handler(service: Any) -> Any:
+    async def handler(request: Any) -> Any:
+        # W4.1: Aviarchy's unified AttentionCenter projects Athena delegate
+        # approvals — the SAME pending records the approve endpoint resolves.
+        interaction = getattr(service, "_interaction", None)
+        approvals = getattr(getattr(interaction, "_ports", None), "store_approvals", None)
+        if approvals is None:
+            return json_response({"approvals": []})
+        task_filter = request.query_params.get("task_id")
+        pending = await approvals.list_pending()
+        if task_filter is not None:
+            pending = [rec for rec in pending if rec.get("task_id") == task_filter]
+        return json_response({
+            "approvals": _serializable([
+                {
+                    "approval_id": rec.get("id"),
+                    "task_id": rec.get("task_id"),
+                    "tool": (rec.get("metadata") or {}).get("tool") or (rec.get("metadata") or {}).get("capability"),
+                    "reason": (rec.get("metadata") or {}).get("reason"),
+                    "risk": (rec.get("metadata") or {}).get("risk"),
+                    "created_at": rec.get("created_at"),
+                }
+                for rec in pending
+            ])
+        })
+
+    return handler
+
+
 def _approve_handler(service: Any) -> Any:
     async def handler(request: Any) -> Any:
         approval_id = request.path_params["approval_id"]
@@ -1203,6 +1232,7 @@ def create_app(service: Any = None) -> Any:
             methods=["POST"],
         ),
         Route("/v1/tasks/{task_id}/input", _input_handler(service), methods=["POST"]),
+        Route("/v1/approvals", _list_approvals_handler(service), methods=["GET"]),
         Route("/v1/approvals/{approval_id}", _approve_handler(service), methods=["POST"]),
         Route("/v1/sessions", _list_sessions_handler(service), methods=["GET"]),
         Route("/v1/sessions/{session_id}", _get_session_handler(service), methods=["GET"]),
