@@ -11,10 +11,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import ctypes
 import hashlib
 import json
 import os
 import secrets
+import signal
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -86,6 +88,13 @@ class _RuntimeHost:
         self._decode_request = _decode_request
 
     async def run(self) -> None:
+        # P0-7: a host whose parent (the pytest/Athena process) died used to
+        # wait on _stop_event forever — the orphan leak. Three guards:
+        # PR_SET_PDEATHSIG (kernel kills us when the parent dies, closing
+        # the fork race with the immediate ppid check), a socket watchdog
+        # (a removed socket means the supervisor is gone), and SIGTERM/
+        # SIGINT handlers that stop child sessions before exit.
+        self._install_parent_guards()
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             self.socket_path.unlink()
@@ -93,10 +102,45 @@ class _RuntimeHost:
             pass
         server = await asyncio.start_unix_server(self._client, path=str(self.socket_path))
         os.chmod(self.socket_path, 0o600)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                asyncio.get_running_loop().add_signal_handler(sig, self._stop_event.set)
+            except NotImplementedError:  # rationale: non-Linux loop without signal fd support
+                pass
+        watchdog = asyncio.create_task(self._watch_socket())
         async with server:
             await self._stop_event.wait()
+            watchdog.cancel()
             server.close()
             await server.wait_closed()
+            self._terminate_sessions()
+
+    def _install_parent_guards(self) -> None:
+        initial_ppid = os.getppid()
+        try:
+            libc = ctypes.CDLL("libc.so.6", use_errno=True)
+            # PR_SET_PDEATHSIG = 1: the kernel delivers SIGTERM when the
+            # parent THREAD dies; the ppid check below closes the fork race
+            # for the parent PROCESS case.
+            libc.prctl(1, signal.SIGTERM, 0, 0, 0)
+        except OSError:
+            pass  # rationale: best-effort; the watchdog still covers us
+        if os.getppid() != initial_ppid:
+            sys.exit(0)
+
+    async def _watch_socket(self) -> None:
+        while not self._stop_event.is_set():
+            if not self.socket_path.exists() or os.getppid() == 1:
+                self._stop_event.set()
+                return
+            await asyncio.sleep(2.0)
+
+    def _terminate_sessions(self) -> None:
+        for session in list(self.sessions.values()):
+            try:
+                session.runtime.interrupt(session.underlying_id)
+            except Exception:  # noqa: BLE001 - a dying child must not block shutdown
+                pass
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:

@@ -129,3 +129,54 @@ async def test_local_runtime_host_rejects_cross_task_execution_and_reattach(tmp_
         )
     await backend.shutdown()
     await backend.supervisor.stop()
+
+
+async def test_runtime_host_exits_when_socket_removed(tmp_path):
+    """P0-7: the orphan-leak root cause. A host whose Unix socket is
+    unlinked (its supervisor died) must exit by itself within a few
+    watchdog ticks — never linger as an unparented process."""
+    import asyncio
+    import os
+    import sys
+    from pathlib import Path
+
+    tmp_path.chmod(0o755)
+    host_dir = tmp_path / "watchdog"
+    socket_path = host_dir / "runtime-host.sock"
+    token_file = host_dir / "runtime-host.token"
+    token = "t" * 48
+    host_dir.mkdir(parents=True, exist_ok=True)
+    token_file.write_text(token, encoding="utf-8")
+    os.chmod(token_file, 0o600)
+
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "athena.execution.runtime_host",
+        "--socket",
+        str(socket_path),
+        "--token-file",
+        str(token_file),
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(100):
+            if socket_path.exists():
+                break
+            await asyncio.sleep(0.1)
+        assert socket_path.exists(), "the runtime host never created its socket"
+
+        # The orphan trigger: the socket disappears (supervisor teardown).
+        socket_path.unlink()
+
+        try:
+            await asyncio.wait_for(process.wait(), timeout=5.0)
+        except asyncio.TimeoutError:
+            process.kill()
+            await process.wait()
+            pytest.fail("the runtime host survived its socket being removed (orphan leak)")
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            await process.wait()
