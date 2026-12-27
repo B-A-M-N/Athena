@@ -14,7 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from athena.protocol.tasks import TaskResult, TaskStatus  # noqa: E402
 from athena.service.task_observation import TaskObservationService  # noqa: E402
-from athena.tasks.proposal_projection import extract_execution_proposal  # noqa: E402
+from athena.tasks.proposal_projection import (  # noqa: E402
+    extract_execution_proposal,
+    extract_research_proposal,
+)
 
 VALID_LINE = (
     '{"kind":"athena-execution-proposal","version":1,"projectId":"p",'
@@ -78,6 +81,30 @@ def test_result_projection_without_proposal_leaves_field_absent():
     result = asyncio.run(service.get_result("task-1"))
     assert result.summary == "s"
     assert not hasattr(result, "proposal") or result.proposal is None
+
+
+RESEARCH_LINE = (
+    '{"kind":"athena-research-proposal","version":1,"projectId":"p",'
+    '"proposalId":"prop_res_1","workScope":"investigate","detail":"comprehensive",'
+    '"effort":"high","writeFormat":"design","objective":"Investigate root causes",'
+    '"attachPaths":["packages/core/src/chat/service.ts"]}'
+)
+
+
+def test_research_projection_extracts_last_valid_line():
+    assert extract_research_proposal([RESEARCH_LINE])["proposalId"] == "prop_res_1"
+
+
+def test_research_projection_ignores_execution_kind():
+    assert extract_research_proposal([VALID_LINE]) is None
+
+
+def test_research_projection_malformed_is_none():
+    # Field validation (workScope etc.) is Aviarchy's parser authority;
+    # the extractor only requires the documented kind + JSON shape.
+    assert extract_research_proposal(["no proposal here"]) is None
+    assert extract_research_proposal(["{not json"]) is None
+    assert extract_research_proposal(None) is None
 
 
 def test_projection_is_best_effort_against_event_store_failures():
