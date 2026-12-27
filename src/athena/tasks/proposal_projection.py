@@ -21,7 +21,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
-__all__ = ["extract_execution_proposal", "extract_research_proposal", "PROPOSAL_KIND", "RESEARCH_PROPOSAL_KIND"]
+__all__ = [
+    "extract_proposal",
+    "extract_execution_proposal",
+    "extract_research_proposal",
+    "PROPOSAL_KIND",
+    "RESEARCH_PROPOSAL_KIND",
+]
 
 PROPOSAL_KIND = "athena-execution-proposal"
 
@@ -65,6 +71,34 @@ def _iter_task_message_texts(events: Any) -> list[str]:
             if isinstance(text, str) and text:
                 texts.append(text)
     return texts
+
+
+def extract_proposal(final_texts: list[str] | Any) -> dict[str, Any] | None:
+    """Extract the LAST valid structured proposal line of ANY known kind.
+
+    Whichever proposal the model ended its turn with wins: the scan walks
+    reversed messages and reversed lines and returns the first candidate
+    whose ``kind`` is a known proposal kind. Malformed candidates never
+    invent a proposal.
+    """
+    if final_texts is None:
+        return None
+    if isinstance(final_texts, (str, bytes)):
+        texts = [final_texts.decode("utf-8") if isinstance(final_texts, bytes) else final_texts]
+    else:
+        texts = _iter_task_message_texts(final_texts) if not all(isinstance(t, str) for t in final_texts) else list(final_texts)
+    for text in reversed(texts):
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if not line.startswith('{"kind"'):
+                continue
+            try:
+                candidate = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(candidate, dict) and candidate.get("kind") in _PROPOSAL_KINDS:
+                return candidate
+    return None
 
 
 def extract_execution_proposal(final_texts: list[str] | Any) -> dict[str, Any] | None:

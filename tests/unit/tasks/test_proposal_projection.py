@@ -16,6 +16,7 @@ from athena.protocol.tasks import TaskResult, TaskStatus  # noqa: E402
 from athena.service.task_observation import TaskObservationService  # noqa: E402
 from athena.tasks.proposal_projection import (  # noqa: E402
     extract_execution_proposal,
+    extract_proposal,
     extract_research_proposal,
 )
 
@@ -105,6 +106,25 @@ def test_research_projection_malformed_is_none():
     assert extract_research_proposal(["no proposal here"]) is None
     assert extract_research_proposal(["{not json"]) is None
     assert extract_research_proposal(None) is None
+
+
+def test_observation_service_projects_research_proposal_end_to_end():
+    service = _observation_with(f"analysis text\n{RESEARCH_LINE}")
+    result = asyncio.run(service.get_result("task-1"))
+    assert result.proposal["kind"] == "athena-research-proposal"
+    assert result.proposal["proposalId"] == "prop_res_1"
+
+
+def test_observation_service_last_proposal_kind_wins():
+    # The model ended its turn with a research proposal after an execution
+    # proposal: the LAST well-formed proposal line is authoritative.
+    events = [
+        {"payload": {"type": "TaskMessage", "text": VALID_LINE}},
+        {"payload": {"type": "TaskMessage", "text": RESEARCH_LINE}},
+    ]
+    proposal = extract_proposal(events)
+    assert proposal is not None
+    assert proposal["kind"] == "athena-research-proposal"
 
 
 def test_projection_is_best_effort_against_event_store_failures():

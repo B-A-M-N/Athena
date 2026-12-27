@@ -72,9 +72,9 @@ class TaskObservationService:
             events = await self._event_store.list_for_task(task_id)
         except Exception:  # noqa: BLE001 - projection is best effort
             return None
-        from athena.tasks.proposal_projection import extract_execution_proposal
+        from athena.tasks.proposal_projection import extract_proposal
 
-        return extract_execution_proposal(events or [])
+        return extract_proposal(events or [])
 
     async def stream_events(self, task_id: str, after_sequence: int = 0) -> AsyncIterator[Any]:
         async for event in self._task_api.stream_events(task_id, after_sequence=after_sequence):
