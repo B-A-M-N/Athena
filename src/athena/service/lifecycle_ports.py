@@ -182,6 +182,10 @@ class LifecyclePorts:
             "_store_mutations",
             "_store_runtime_sessions",
             "_pack_store",
+            # AVI-R89-013: startup drains owed outcome publications through
+            # the facade's reconciliation pass — enumerated here instead of
+            # a private _owner reach-through.
+            "reconcile_outcome_publications",
         }
     )
 

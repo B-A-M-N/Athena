@@ -250,8 +250,7 @@ class StartupPhaseRunner:
         # traffic. A failure keeps the obligation pending (logged, retried
         # by the next reconciliation pass); durability was already
         # committed at ingestion.
-        service = self._ports._owner
-        reconcile = getattr(service, "reconcile_outcome_publications", None)
+        reconcile = getattr(self._ports, "reconcile_outcome_publications", None)
         if callable(reconcile):
             try:
                 pending = await reconcile()
