@@ -10,6 +10,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Mapping
 
+from athena.packs.activation_ports import PackActivationPorts
 from athena.packs.models import PackState
 from athena.protocol.ids import stable_id
 from athena.protocol.tasks import CapabilityPolicy, TrustedTaskMetadata
@@ -43,17 +44,15 @@ def canonical_pack_digest(value: Mapping[str, Any] | dict[str, Any]) -> str:
 
 async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, str]]:
     """Register static event -> durable-task subscriptions from a pack."""
-    if host._event_store is None or host._task_intake is None:
+    ports = PackActivationPorts(host)  # explicit facade boundary
+    if ports.event_store is None or ports.task_intake is None:
         return []
     created: list[tuple[str, str]] = []
     callbacks: list[tuple[str, Any]] = []
     for relative in state.manifest.provides.get("hooks", ()):
         path = Path(state.install_path) / relative
-        raw = (
-            tomllib.loads(path.read_text(encoding="utf-8"))
-            if path.suffix.casefold() == ".toml"
-            else json.loads(path.read_text(encoding="utf-8"))
-        )
+        loader = tomllib.loads if path.suffix.casefold() == ".toml" else json.loads
+        raw = loader(path.read_text(encoding="utf-8"))
         records = raw.get("hooks", raw) if isinstance(raw, Mapping) else raw
         records = records if isinstance(records, list) else [records]
         for index, record in enumerate(records, 1):
@@ -63,10 +62,10 @@ async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, st
             workflow_id = str(record.get("workflow") or "").strip()
             if not event_type or len(event_type) > 128 or not workflow_id or len(workflow_id) > 256:
                 raise ValueError("pack hooks require bounded event and workflow fields")
-            workflow_id = await host._resolve_hook_workflow(state, workflow_id)
+            workflow_id = await ports.resolve_hook_workflow(state, workflow_id)
             workflow_integrity = None
-            if host._workflow_store is not None:
-                workflow = await host._workflow_store.get(workflow_id)
+            if ports.workflow_store is not None:
+                workflow = await ports.workflow_store.get(workflow_id)
                 if workflow is None:
                     raise ValueError(f"pack hook workflow {workflow_id!r} is unavailable")
                 workflow_integrity = canonical_pack_digest(workflow.to_record())
@@ -93,7 +92,7 @@ async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, st
                 "recursion_limit": recursion_limit,
             }
             contract["digest"] = canonical_pack_digest(contract)
-            host._hook_contracts[hook_id] = contract
+            ports.hook_contracts[hook_id] = contract
 
             async def on_event(
                 event,
@@ -124,9 +123,9 @@ async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, st
                 if depth > _recursion_limit:
                     return
                 outbox_row = getattr(event, "_hook_outbox_row", None)
-                if host._hook_outbox is not None:
+                if ports.hook_outbox is not None:
                     if outbox_row is None:
-                        outbox_row = await host._hook_outbox.enqueue(
+                        outbox_row = await ports.hook_outbox.enqueue(
                             pack_id=state.id,
                             hook_id=_hook_id,
                             event_id=event_id,
@@ -145,16 +144,16 @@ async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, st
                         )
                         if str(outbox_row.get("status") or "") == "DISPATCHED":
                             return
-                        claim = getattr(host._hook_outbox, "claim", None)
+                        claim = getattr(ports.hook_outbox, "claim", None)
                         if claim is not None:
                             claimed = await claim(str(outbox_row.get("id") or ""))
                             if claimed is None:
                                 return
                             outbox_row = claimed
-                elif event_id in host._hook_events_seen:
+                elif event_id in ports.hook_events_seen:
                     return
                 else:
-                    host._hook_events_seen.add(event_id)
+                    ports.hook_events_seen.add(event_id)
                 from athena.protocol.tasks import AgentRequest
 
                 encoded_payload = json.dumps(event_payload, sort_keys=True, default=str)
@@ -180,9 +179,9 @@ async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, st
                     if outbox_row is not None and outbox_row.get("hook_session_id")
                     else stable_id("pack-hook-session", _hook_id, event_id)
                 )
-                if host._task_lookup is not None:
+                if ports.task_lookup is not None:
                     try:
-                        existing = await host._task_lookup(hook_task_id)
+                        existing = await ports.task_lookup(hook_task_id)
                     except KeyError:
                         existing = None
                     if existing is not None:
@@ -198,8 +197,8 @@ async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, st
                             raise ValueError(
                                 f"hook task {hook_task_id!r} already identifies different work"
                             )
-                        if host._hook_outbox is not None and outbox_row is not None:
-                            committed = await host._hook_outbox.mark_dispatched(
+                        if ports.hook_outbox is not None and outbox_row is not None:
+                            committed = await ports.hook_outbox.mark_dispatched(
                                 str(outbox_row.get("id") or ""),
                                 hook_task_id,
                                 **(
@@ -221,7 +220,7 @@ async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, st
                     ),
                     task_id=hook_task_id,
                     session_id=hook_session_id,
-                    workspace=host._workspace,
+                    workspace=ports.workspace,
                     metadata=TrustedTaskMetadata(
                         {
                             "_pack_hook": _hook_id,
@@ -254,10 +253,10 @@ async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, st
                     ),
                 )
                 try:
-                    result = host._task_intake(request, wait=False)
+                    result = ports.task_intake(request, wait=False)
                     if inspect.isawaitable(result):
                         result = await result
-                    if host._hook_outbox is not None and outbox_row is not None:
+                    if ports.hook_outbox is not None and outbox_row is not None:
                         result_id = getattr(result, "id", None)
                         if result_id is None and isinstance(result, Mapping):
                             result_id = result.get("id") or result.get("task_id")
@@ -266,7 +265,7 @@ async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, st
                             if outbox_row.get("claim_token")
                             else {}
                         )
-                        committed = await host._hook_outbox.mark_dispatched(
+                        committed = await ports.hook_outbox.mark_dispatched(
                             str(outbox_row.get("id") or ""),
                             str(result_id) if result_id else None,
                             **kwargs,
@@ -277,21 +276,21 @@ async def activate_pack_hooks(host: Any, state: PackState) -> list[tuple[str, st
                                 hook_task_id,
                             )
                 except Exception as exc:  # noqa: BLE001 - hook failures do not break event append
-                    if host._hook_outbox is not None and outbox_row is not None:
+                    if ports.hook_outbox is not None and outbox_row is not None:
                         kwargs = (
                             {"claim_token": outbox_row.get("claim_token")}
                             if outbox_row.get("claim_token")
                             else {}
                         )
-                        await host._hook_outbox.mark_failed(
+                        await ports.hook_outbox.mark_failed(
                             str(outbox_row.get("id") or ""), str(exc), **kwargs
                         )
                     _logger.warning("pack hook %s could not enqueue: %s", _hook_id, exc)
 
-            host._event_store.subscribe(on_event, event_types={event_type})
+            ports.event_store.subscribe(on_event, event_types={event_type})
             callbacks.append((hook_id, on_event))
             created.append(("hook", hook_id))
-    host._hook_callbacks[state.id] = callbacks
+    ports.hook_callbacks[state.id] = callbacks
     return created
 
 

@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from typing import Mapping
 
-__all__ = ["known_capacity_for", "merge_known_capacity", "catalog_entries"]
+__all__ = ["known_capacity_for", "merge_known_capacity", "merge_profile_capacity", "catalog_entries"]
 
 # (pattern, context_window, output_limit) — verified against each vendor's
 # published model card at the time of entry. First match wins.
@@ -104,3 +104,27 @@ def merge_known_capacity(info: object) -> object:
 def catalog_entries() -> Mapping[str, tuple[int, int]]:
     """The catalog as a plain mapping (pattern source string → capacity)."""
     return {pattern.pattern: (context, output) for pattern, context, output in _KNOWN_MODEL_CAPACITY}
+
+
+def merge_profile_capacity(info: object, model_profile: object | None) -> object:
+    """Apply an explicit model profile's capacity overrides (discovery wins).
+
+    Extracted from :mod:`athena.models.inventory` (D-1 size budget): the
+    merge order stays discovery -> catalog -> profile; this owns only the
+    profile step.
+    """
+    from dataclasses import replace
+
+    if model_profile is None:
+        return info
+    context_window = getattr(model_profile, "context_window", None)
+    output_limit = getattr(model_profile, "output_limit", None)
+    return replace(
+        info,
+        context_limit=(
+            info.context_limit if info.context_limit is not None else context_window
+        ),
+        max_output_tokens=(
+            info.max_output_tokens if info.max_output_tokens is not None else output_limit
+        ),
+    )

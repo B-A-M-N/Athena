@@ -393,7 +393,9 @@ async def test_openai_stream_matches_canonical_mixed_reasoning_and_tool_shape():
         "data: [DONE]",
     ]
 
-    events = [e async for e in provider._stream_events(request, _FakeSSEResponse(sse))]
+    from athena.models.providers.openai_compat_stream import stream_events as _stream
+
+    events = [e async for e in _stream(provider, request, _FakeSSEResponse(sse))]
     accumulator = ModelResponseAccumulator(request)
     for event in events:
         accumulator.ingest(event)

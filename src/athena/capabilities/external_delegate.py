@@ -63,27 +63,18 @@ class ExternalDelegateCapability:
                 # surface, so it leads.
                 specialists = self._manager.specialists()
                 active = await self._manager.list(task_id=request.task_id)
-                return _result(
-                    request,
-                    output=json.dumps(
-                        {"specialists": specialists, "active_sessions": active},
-                        default=str,
-                    ),
-                )
+                payload = json.dumps({"specialists": specialists, "active_sessions": active}, default=str)
+                return _result(request, output=payload)
             if request.task_id is None:
                 return _result(request, ok=False, error="external delegation requires a task")
             workspace = getattr(context, "workspace", None)
             if workspace is None:
-                return _result(
-                    request, ok=False, error="external delegation requires workspace context"
-                )
+                return _result(request, ok=False, error="external delegation requires workspace context")
             if operation == "start":
                 specialist = str(args.get("specialist") or "")
                 objective = str(args.get("objective") or "")
                 if not specialist or not objective:
-                    return _result(
-                        request, ok=False, error="start requires specialist and objective"
-                    )
+                    return _result(request, ok=False, error="start requires specialist and objective")
                 session = await self._manager.start(
                     specialist,
                     task_id=request.task_id,
@@ -101,17 +92,8 @@ class ExternalDelegateCapability:
                     task_policy=getattr(context, "capability_policy", None),
                     task_budget=getattr(context, "resource_budget", None),
                 )
-                return _result(
-                    request,
-                    output=json.dumps(
-                        {
-                            "session": session.to_record(),
-                            "response": response,
-                        },
-                        default=str,
-                    ),
-                    ref_uri=f"delegate-session:{session.id}",
-                )
+                payload = json.dumps({"session": session.to_record(), "response": response}, default=str)
+                return _result(request, output=payload, ref_uri=f"delegate-session:{session.id}")
             session_id = str(args.get("session_id") or "")
             if not session_id:
                 return _result(request, ok=False, error=f"{operation} requires session_id")
@@ -142,11 +124,7 @@ class ExternalDelegateCapability:
                 }
             else:
                 return _result(request, ok=False, error=f"unknown operation: {operation}")
-            return _result(
-                request,
-                output=json.dumps(value, default=str),
-                ref_uri=f"delegate-session:{session_id}",
-            )
+            return _result(request, output=json.dumps(value, default=str), ref_uri=f"delegate-session:{session_id}")
         except (KeyError, OSError, PermissionError, RuntimeError, TypeError, ValueError) as exc:
             return _result(request, ok=False, error=str(exc))
 

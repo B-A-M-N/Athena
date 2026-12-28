@@ -14,7 +14,6 @@ from athena.protocol.tasks import TaskResult, TaskSpec
 
 _logger = logging.getLogger("athena.delivery")
 
-
 async def settle_required_delivery_claim(
     task: TaskSpec, result: TaskResult, outcome: object, *, store: object
 ) -> None:

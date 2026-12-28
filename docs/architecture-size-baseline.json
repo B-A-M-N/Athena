@@ -4,9 +4,6 @@
   "domain_host_allowlist": {
     "files": {
       "fusion/orchestrator.py": 0,
-      "packs/contribution_activation.py": 26,
-      "packs/hook_activation.py": 23,
-      "research/discovery_candidates.py": 7,
       "research/workflow.py": 0,
       "scheduler/control.py": 0,
       "synthesis/proof_ledger.py": 0
@@ -489,7 +486,7 @@
       "SelfHostService": 268
     },
     "service/service.py": {
-      "AthenaService": 1569
+      "AthenaService": 1540
     },
     "shadow/engine.py": {
       "ShadowEngine": 901
@@ -583,7 +580,7 @@
       "render_event": 247
     },
     "delivery/adapters.py": {
-      "send": 8
+      "send": 7
     },
     "execution/conformance.py": {
       "run_backend_conformance": 235
@@ -596,7 +593,7 @@
       "utility_inference": 20
     },
     "packs/hook_activation.py": {
-      "activate_pack_hooks": 251
+      "activate_pack_hooks": 249
     },
     "presentation/ansi_scene.py": {
       "render_scene_lines": 205

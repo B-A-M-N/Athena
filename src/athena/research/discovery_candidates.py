@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import Mapping
 from typing import Any
 
+from athena.research.discovery_ports import DiscoveryPorts
 from athena.protocol.capabilities import CapabilityResult
 from athena.research.policy import SourcePolicyError
 from athena.research.result_codec import (
@@ -27,6 +28,7 @@ async def discover_candidates(service: Any, request, args, context) -> Capabilit
     pass SourcePolicy before they become model-visible candidates. This
     operation never fetches a candidate; acquisition remains ``fetch``.
     """
+    ports = DiscoveryPorts(service)
     query = str(args.get("query") or "").strip()
     if not query:
         return _result(request, ok=False, error="discover requires query")
@@ -36,7 +38,7 @@ async def discover_candidates(service: Any, request, args, context) -> Capabilit
     candidates: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    for hit in await service._search_content(
+    for hit in await ports.search_content(
         query,
         task_id=request.task_id,
         project_id=project_id,
@@ -62,14 +64,9 @@ async def discover_candidates(service: Any, request, args, context) -> Capabilit
             }
         )
 
-    list_sources = getattr(service._store, "list_sources", None)
+    list_sources = getattr(ports.store, "list_sources", None)
     if callable(list_sources) and len(candidates) < limit:
-        sources = await list_sources(
-            task_id=request.task_id,
-            project_id=project_id,
-            query=query,
-            limit=limit,
-        )
+        sources = await list_sources(task_id=request.task_id, project_id=project_id, query=query, limit=limit)
         for source in sources:
             record = source.to_record() if hasattr(source, "to_record") else source
             if not isinstance(record, Mapping):
@@ -95,11 +92,11 @@ async def discover_candidates(service: Any, request, args, context) -> Capabilit
 
     rejected: list[dict[str, str]] = []
     provider_status: list[dict[str, Any]] = []
-    if service._discovery_providers:
+    if ports.discovery_providers:
         network_policy = getattr(workspace, "network_policy", None)
         if getattr(network_policy, "value", network_policy) == "deny":
             return _result(request, ok=False, error="network denied by workspace policy")
-        for provider in service._discovery_providers:
+        for provider in ports.discovery_providers:
             provider_name = str(
                 getattr(provider, "name", None)
                 or getattr(provider, "provider_name", None)
@@ -145,7 +142,7 @@ async def discover_candidates(service: Any, request, args, context) -> Capabilit
                     continue
                 uri = str(item.get("uri") or item.get("url") or "")
                 try:
-                    canonical = service._source_policy.check(uri)
+                    canonical = ports.source_policy.check(uri)
                 except SourcePolicyError as exc:
                     rejected.append(
                         {"provider": provider_name, "uri": uri[:4096], "reason": str(exc)}
@@ -172,9 +169,9 @@ async def discover_candidates(service: Any, request, args, context) -> Capabilit
             {
                 "query": query,
                 "candidates": candidates[:limit],
-                "provider": "configured" if service._discovery_providers else "local_corpus",
+                "provider": "configured" if ports.discovery_providers else "local_corpus",
                 "providers": provider_status,
-                "network_used": bool(service._discovery_providers),
+                "network_used": bool(ports.discovery_providers),
                 "rejected": rejected[:limit],
             }
         ),

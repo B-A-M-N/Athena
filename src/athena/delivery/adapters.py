@@ -65,13 +65,8 @@ class DeliveryAdapter(Protocol):
     channel: str
 
     async def send(
-        self,
-        spec: DeliverySpec,
-        result: TaskResult,
-        *,
-        task_id: str,
-        session_id: str | None = None,
-        network_policy: NetworkPolicy | str | None = None,
+        self, spec: DeliverySpec, result: TaskResult, *, task_id: str,
+        session_id: str | None = None, network_policy: NetworkPolicy | str | None = None,
     ) -> DeliveryOutcome: ...
 
 
@@ -99,13 +94,8 @@ class EventLogAdapter:
         self._events = event_store
 
     async def send(
-        self,
-        spec: DeliverySpec,
-        result: TaskResult,
-        *,
-        task_id: str,
-        session_id: str | None = None,
-        network_policy: NetworkPolicy | str | None = None,
+        self, spec: DeliverySpec, result: TaskResult, *, task_id: str,
+        session_id: str | None = None, network_policy: NetworkPolicy | str | None = None,
     ) -> DeliveryOutcome:
         # The event append itself happens once, in DeliveryManager._record;
         # no second artifact for this channel.
@@ -158,13 +148,17 @@ class WebhookAdapter:
         self._http_runner = http_runner
 
     async def send(
-        self,
-        spec: DeliverySpec,
-        result: TaskResult,
-        *,
-        task_id: str,
-        session_id: str | None = None,
-        network_policy: NetworkPolicy | str | None = None,
+        self, spec: DeliverySpec, result: TaskResult, *, task_id: str,
+        session_id: str | None = None, network_policy: NetworkPolicy | str | None = None,
+    ) -> DeliveryOutcome:
+        return await self._deliver_webhook(
+            spec, result, task_id=task_id,
+            session_id=session_id, network_policy=network_policy,
+        )
+
+    async def _deliver_webhook(
+        self, spec: DeliverySpec, result: TaskResult, *, task_id: str,
+        session_id: str | None = None, network_policy: NetworkPolicy | str | None = None,
     ) -> DeliveryOutcome:
         if not str(spec.destination or ""):
             return DeliveryOutcome(
@@ -250,8 +244,8 @@ class WebhookAdapter:
             )
 
         if replay:
-            # A previous process already delivered these bytes (COMPLETED
-            # receipt under the same idempotency identity). Do not re-send.
+            # A prior process already delivered (COMPLETED receipt under the
+            # same idempotency identity). Do not re-send.
             return DeliveryOutcome(ok=True, status=DELIVERED, receipt=dict(receipt))
 
         body = json.dumps(
@@ -262,9 +256,7 @@ class WebhookAdapter:
             },
             default=str,
         )
-        # Re-check policy immediately before the durable apply fence. This
-        # closes the validation/authority TOCTOU window without ever starting
-        # an external apply for a request rejected by current policy.
+        # Re-check policy before the durable apply fence (TOCTOU closure).
         validation_error = _validate_webhook_request(destination, network_policy)
         if validation_error:
             return DeliveryOutcome(
@@ -298,8 +290,8 @@ class WebhookAdapter:
             return DeliveryOutcome(ok=False, status=FAILED, error=str(exc), receipt=receipt)
 
         if not isinstance(response, Mapping):
-            # A runner that resolves to a non-mapping breaks the response
-            # contract; fail closed into recovery rather than raise mid-run.
+            # A non-mapping runner response breaks the response contract;
+            # fail closed into recovery rather than raise mid-run.
             try:
                 receipt = await self._external_store.finish(
                     transaction_id,
@@ -342,8 +334,7 @@ class WebhookAdapter:
                 retry_after=retry_after,
             )
         if 400 <= status_code < 500:
-            # The receiver rejected these bytes definitively; retrying the
-            # same request cannot help.
+            # A definitive receiver rejection; retrying cannot help.
             receipt = await self._external_store.finish(
                 transaction_id,
                 status="APPLY_REJECTED",

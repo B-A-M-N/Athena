@@ -40,6 +40,16 @@ from athena.api.decoders import (
     decode_workspace,
 )
 from athena.protocol.tasks import AgentRequest, AutonomyLevel
+from athena.api.serial import (  # noqa: F401
+    HTTPError,
+    _get_status,
+    _get_task_id,
+    _iso,
+    _maybe_result,
+    _serializable,
+    _task_not_found,
+    _trusted_principal,
+)
 from athena.state.execution_outcomes import ExecutionOutcomeConflict, ExecutionProposalUnknown
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids forced runtime dep
@@ -53,24 +63,6 @@ __all__ = ["HTTPError", "build_agent_request", "create_app", "json_response"]
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-class HTTPError(Exception):
-    """An HTTP error with a status code, raised by thin handlers.
-
-    Handlers stay thin and delegate to AthenaService; they translate the
-    service-level outcome into an HTTP status here.
-    """
-
-    def __init__(self, status: int, code: str, message: str, **data: Any) -> None:
-        super().__init__(message)
-        self.status = status
-        self.code = code
-        self.message = message
-        self.data = data
-
-    def body(self) -> dict[str, Any]:
-        return {"code": self.code, "message": self.message, **self.data}
-
-
 def _loopback_client(host: object) -> bool:
     """Accept only loopback clients at the application boundary."""
     import ipaddress
@@ -306,13 +298,6 @@ def _status_for_error(exc: BaseException) -> HTTPError:
     return HTTPError(500, code, message, **data)
 
 
-def _task_not_found(task_id: str) -> HTTPError:
-    return HTTPError(404, "task_not_found", f"task {task_id!r} not found")
-
-
-# ------------------------------------------------------------------------- #
-# Handlers
-# ------------------------------------------------------------------------- #
 def _canonical_request_digest(agent_request: AgentRequest) -> str:
     """AVI-R89-005: the COMPLETE canonical request identity.
 
@@ -340,30 +325,6 @@ def _canonical_request_digest(agent_request: AgentRequest) -> str:
         } or str(value)
 
     return request_digest(plain(agent_request))
-
-
-def _get_task_id(task: Any) -> str:
-    return getattr(task, "id", None) or (task.get("id") if isinstance(task, dict) else None) or ""
-
-
-def _trusted_principal(request: Any) -> str:
-    """AVI-R89-005: the actual integration principal for a submission.
-
-    Deployments that front Athena with an authenticating proxy pass the
-    trusted principal through the ``X-Athena-Principal`` header; the
-    loopback operator surface (the only deployment this app serves
-    directly) is the ``local`` principal. The header is trusted ONLY when
-    the request carries the deployment's shared operator token, so a
-    loopback page cannot forge another caller's identity.
-    """
-    header_principal = request.headers.get("x-athena-principal") if hasattr(request, "headers") else None
-    if not header_principal or not str(header_principal).strip():
-        return "local"
-    token = getattr(request, "headers", {}).get("x-athena-token") if hasattr(request, "headers") else None
-    expected = os.environ.get("ATHENA_OPERATOR_TOKEN", "").strip()
-    if expected and token and str(token).strip() == expected:
-        return str(header_principal).strip()
-    return "local"
 
 
 def _submit_handler(service: Any) -> Any:
@@ -429,253 +390,6 @@ def _submit_handler(service: Any) -> Any:
     return handler
 
 
-async def _read_voice_audio(
-    request: Any, service: Any
-) -> tuple[bytes, str, str, Mapping[str, Any]]:
-    """Read bounded raw-audio or JSON/base64 voice input."""
-    config = getattr(service, "config", None)
-    voice_config = getattr(config, "voice", None)
-    max_bytes = int(getattr(voice_config, "max_input_bytes", 25 * 1024 * 1024))
-    content_type = str(request.headers.get("content-type", "audio/wav"))
-    media_type = content_type.split(";", 1)[0].strip().lower()
-    wire_limit = (
-        (max_bytes * 4 + 2) // 3 + 16 * 1024 if media_type == "application/json" else max_bytes
-    )
-    content_length = request.headers.get("content-length")
-    if content_length:
-        try:
-            # JSON/base64 adds roughly one third over the decoded audio. The
-            # post-decode check below remains authoritative.
-            if int(content_length) > wire_limit:
-                from athena.protocol.errors import VoiceInputError
-
-                raise VoiceInputError("voice input exceeds the configured size limit")
-        except ValueError:
-            pass
-    metadata: Mapping[str, Any] = {}
-    if media_type == "application/json":
-        raw_body = await _read_request_bytes(request, wire_limit)
-        try:
-            body = json.loads(raw_body.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            from athena.protocol.errors import VoiceInputError
-
-            raise VoiceInputError("voice JSON body is invalid", cause=exc) from exc
-        if not isinstance(body, Mapping):
-            from athena.protocol.errors import VoiceInputError
-
-            raise VoiceInputError("voice JSON body must be an object")
-        encoded = body.get("audio_base64")
-        if not isinstance(encoded, str) or not encoded:
-            from athena.protocol.errors import VoiceInputError
-
-            raise VoiceInputError("voice JSON requires a non-empty audio_base64 field")
-        try:
-            data = base64.b64decode(encoded, validate=True)
-        except (binascii.Error, ValueError) as exc:
-            from athena.protocol.errors import VoiceInputError
-
-            raise VoiceInputError("audio_base64 is not valid base64", cause=exc) from exc
-        mime_type = str(body.get("mime_type") or "audio/wav")
-        filename = str(body.get("filename") or "voice-input")
-        metadata = body
-    else:
-        data = await _read_request_bytes(request, max_bytes)
-        mime_type = media_type or "audio/wav"
-        filename = str(request.headers.get("x-filename") or "voice-input")
-    if len(data) > max_bytes:
-        from athena.protocol.errors import VoiceInputError
-
-        raise VoiceInputError("voice input exceeds the configured size limit")
-    return data, mime_type, filename, metadata
-
-
-async def _read_request_bytes(request: Any, limit: int) -> bytes:
-    """Read a request body incrementally with a hard wire-size ceiling."""
-    if limit <= 0:
-        raise ValueError("request body limit must be positive")
-    stream = getattr(request, "stream", None)
-    if callable(stream):
-        chunks: list[bytes] = []
-        size = 0
-        async for chunk in stream():
-            data = bytes(chunk)
-            size += len(data)
-            if size > limit:
-                from athena.protocol.errors import VoiceInputError
-
-                raise VoiceInputError("voice input exceeds the configured size limit")
-            chunks.append(data)
-        return b"".join(chunks)
-    body = await request.body()
-    if len(body) > limit:
-        from athena.protocol.errors import VoiceInputError
-
-        raise VoiceInputError("voice input exceeds the configured size limit")
-    return body
-
-
-async def _voice_audio_response(service: Any, synthesis: Any) -> Any:
-    from starlette.responses import Response
-
-    artifacts = getattr(service, "_artifacts", None)
-    if artifacts is None:
-        from athena.protocol.errors import VoiceUnavailable
-
-        raise VoiceUnavailable("artifact store is unavailable for voice output")
-    data = await artifacts.load(synthesis.artifact)
-    fmt = str(getattr(synthesis, "response_format", "mp3"))
-    mime = getattr(synthesis.artifact, "mime_type", None) or "audio/mpeg"
-    return Response(
-        content=data,
-        media_type=mime,
-        headers={
-            "X-Athena-Artifact-URI": str(synthesis.artifact.uri),
-            "Content-Disposition": f'inline; filename="athena-voice.{fmt}"',
-        },
-    )
-
-
-def _voice_health_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        del request
-        health = service.voice_health()
-        status = 200 if health.get("state") in {"ready", "disabled"} else 503
-        return json_response({"voice": health}, status=status)
-
-    return handler
-
-
-def _voice_transcribe_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        try:
-            data, mime_type, filename, metadata = await _read_voice_audio(request, service)
-            transcript = await service.transcribe_voice(
-                data,
-                mime_type=mime_type,
-                filename=filename,
-                language=(str(metadata["language"]) if metadata.get("language") else None),
-            )
-            return json_response({"transcript": transcript.to_dict()})
-        except HTTPError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - transport error translation boundary
-            raise _status_for_error(exc)
-
-    return handler
-
-
-def _voice_turn_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        try:
-            data, mime_type, filename, metadata = await _read_voice_audio(request, service)
-            transcript = await service.transcribe_voice(
-                data,
-                mime_type=mime_type,
-                filename=filename,
-                language=(str(metadata["language"]) if metadata.get("language") else None),
-            )
-            session_id = metadata.get("session_id")
-            task_id = metadata.get("task_id")
-            if session_id is not None and not isinstance(session_id, str):
-                raise HTTPError(400, "validation_error", "session_id must be a string or null")
-            if task_id is not None and not isinstance(task_id, str):
-                raise HTTPError(400, "validation_error", "task_id must be a string or null")
-            autonomy: AutonomyLevel | None = None
-            if metadata.get("autonomy") is not None:
-                try:
-                    autonomy = AutonomyLevel(str(metadata["autonomy"]))
-                except ValueError as exc:
-                    raise HTTPError(400, "validation_error", "invalid autonomy") from exc
-            voice_attachment: Any = {
-                "kind": "voice",
-                "ref": transcript.artifact.uri,
-                "source_id": transcript.artifact.id,
-                "summary": "immutable audio captured for this voice turn",
-            }
-            request_envelope = AgentRequest(
-                prompt=transcript.text,
-                session_id=session_id,
-                task_id=task_id,
-                autonomy=autonomy,
-                # Keep the captured audio as provenance without making the
-                # reasoning model consume it a second time after transcription.
-                attachments=(voice_attachment,),
-                metadata={
-                    "voice_input_artifact": transcript.artifact.uri,
-                    "voice_transcription_provider": transcript.provider,
-                    "voice_transcription_model": transcript.model,
-                },
-            )
-            task = await service.submit(request_envelope, wait=False)
-            task_id_value = _get_task_id(task)
-            return json_response(
-                {
-                    "task_id": task_id_value,
-                    "session_id": getattr(task, "session_id", None) or session_id,
-                    "status": "QUEUED",
-                    "transcript": transcript.to_dict(),
-                    "voice_result_endpoint": f"/v1/tasks/{task_id_value}/voice",
-                },
-                status=202,
-            )
-        except HTTPError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - transport error translation boundary
-            raise _status_for_error(exc)
-
-    return handler
-
-
-def _voice_synthesize_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        try:
-            body = await request.json()
-            if not isinstance(body, Mapping) or not isinstance(body.get("text"), str):
-                raise HTTPError(400, "validation_error", "field 'text' is required")
-            synthesis = await service.synthesize_voice(
-                body["text"],
-                voice=(str(body["voice"]) if body.get("voice") else None),
-                response_format=(
-                    str(body["response_format"]) if body.get("response_format") else None
-                ),
-            )
-            return await _voice_audio_response(service, synthesis)
-        except HTTPError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - transport error translation boundary
-            raise _status_for_error(exc)
-
-    return handler
-
-
-def _task_voice_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        try:
-            body: Mapping[str, Any] = {}
-            if request.headers.get("content-length", "0") != "0":
-                try:
-                    decoded = await request.json()
-                    if isinstance(decoded, Mapping):
-                        body = decoded
-                except Exception:
-                    body = {}
-            synthesis = await service.synthesize_task_result(
-                request.path_params["task_id"],
-                voice=(str(body["voice"]) if body.get("voice") else None),
-                response_format=(
-                    str(body["response_format"]) if body.get("response_format") else None
-                ),
-            )
-            return await _voice_audio_response(service, synthesis)
-        except HTTPError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - transport error translation boundary
-            raise _status_for_error(exc)
-
-    return handler
-
-
 def _get_task_handler(service: Any) -> Any:
     async def handler(request: Any) -> Any:
         task_id = request.path_params["task_id"]
@@ -715,100 +429,6 @@ def _get_result_handler(service: Any) -> Any:
                 raise _task_not_found(task_id)
             raise HTTPError(409, "result_not_ready", f"result not ready for task {task_id!r}")
         return json_response({"result": result}, status=200)
-
-    return handler
-
-
-def _list_inference_recoveries_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        task_id = request.query_params.get("task_id") or None
-        try:
-            rows = await service.list_provider_outcome_recoveries(task_id=task_id)
-        except Exception as exc:  # noqa: BLE001 - thin translation boundary
-            raise _status_for_error(exc)
-        return json_response({"recoveries": _serializable(rows)})
-
-    return handler
-
-
-def _get_inference_recovery_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        attempt_id = request.path_params["attempt_id"]
-        try:
-            row = await service.get_provider_outcome_recovery(attempt_id)
-        except Exception as exc:  # noqa: BLE001 - thin translation boundary
-            raise _status_for_error(exc)
-        if row is None:
-            raise HTTPError(404, "inference_attempt_not_found", f"attempt {attempt_id!r} not found")
-        return json_response({"recovery": _serializable(row)})
-
-    return handler
-
-
-def _resolve_inference_recovery_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        attempt_id = request.path_params["attempt_id"]
-        body = await request.json()
-        if not isinstance(body, Mapping):
-            raise HTTPError(400, "validation_error", "a JSON object is required")
-        resolution = body.get("resolution")
-        note = body.get("note")
-        if not isinstance(resolution, str) or not resolution.strip():
-            raise HTTPError(400, "validation_error", "field 'resolution' is required")
-        if not isinstance(note, str) or not note.strip():
-            raise HTTPError(400, "validation_error", "field 'note' is required")
-        provider_response_id = body.get("provider_response_id")
-        if provider_response_id is not None and (
-            not isinstance(provider_response_id, str) or not provider_response_id.strip()
-        ):
-            raise HTTPError(
-                400,
-                "validation_error",
-                "field 'provider_response_id' must be a non-empty string or null",
-            )
-        actual_cost = body.get("actual_cost")
-        if actual_cost is not None and (
-            isinstance(actual_cost, bool) or not isinstance(actual_cost, (str, int, float))
-        ):
-            raise HTTPError(
-                400,
-                "validation_error",
-                "field 'actual_cost' must be a Decimal-compatible number or string",
-            )
-        try:
-            row = await service.resolve_provider_outcome(
-                attempt_id,
-                resolution=resolution,
-                note=note,
-                provider_response_id=provider_response_id,
-                actual_cost=actual_cost,
-            )
-        except KeyError:
-            raise HTTPError(404, "inference_attempt_not_found", f"attempt {attempt_id!r} not found")
-        except ValueError as exc:
-            raise HTTPError(400, "validation_error", str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001 - thin translation boundary
-            raise _status_for_error(exc)
-        return json_response({"recovery": _serializable(row)}, status=200)
-
-    return handler
-
-
-def _close_inference_liability_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        attempt_id = request.path_params["attempt_id"]
-        body = await request.json()
-        if not isinstance(body, Mapping) or not isinstance(body.get("note"), str):
-            raise HTTPError(400, "validation_error", "a JSON object with a note is required")
-        try:
-            row = await service.close_provider_liability(attempt_id, note=body["note"])
-        except KeyError:
-            raise HTTPError(404, "inference_attempt_not_found", f"attempt {attempt_id!r} not found")
-        except ValueError as exc:
-            raise HTTPError(400, "validation_error", str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001 - thin translation boundary
-            raise _status_for_error(exc)
-        return json_response({"recovery": _serializable(row)}, status=200)
 
     return handler
 
@@ -911,259 +531,6 @@ def _approve_handler(service: Any) -> Any:
     return handler
 
 
-def _list_sessions_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        try:
-            sessions = await service.list_sessions()
-        except Exception as exc:  # noqa: BLE001
-            raise _status_for_error(exc)
-        return json_response({"sessions": _serializable(sessions)}, status=200)
-
-    return handler
-
-
-def _resume_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        session_id = request.path_params["session_id"]
-        body = await request.json()
-        prompt = (body or {}).get("prompt")
-        try:
-            task = await service.resume(session_id, prompt=prompt)
-        except Exception as exc:  # noqa: BLE001
-            raise _status_for_error(exc)
-        return json_response({"task_id": _get_task_id(task), "session_id": session_id}, status=200)
-
-    return handler
-
-
-def _input_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        task_id = request.path_params["task_id"]
-        body = await request.json()
-        if not isinstance(body, Mapping) or "input" not in body:
-            raise HTTPError(400, "validation_error", "field 'input' is required")
-        value = body["input"]
-        try:
-            provider = getattr(service, "provide_input", None)
-            if callable(provider):
-                outcome = await provider(task_id, value)
-            else:
-                task = await service.get_task(task_id)
-                if task is None:
-                    raise KeyError(task_id)
-                outcome = await service.resume(getattr(task, "session_id", None), prompt=str(value))
-        except KeyError:
-            raise _task_not_found(task_id)
-        except Exception as exc:  # noqa: BLE001
-            raise _status_for_error(exc)
-        return json_response({"task_id": _get_task_id(outcome), "accepted": True})
-
-    return handler
-
-
-def _get_session_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        session_id = request.path_params["session_id"]
-        try:
-            sessions = await service.list_sessions()
-        except Exception as exc:  # noqa: BLE001
-            raise _status_for_error(exc)
-        match = next(
-            (
-                item
-                for item in sessions
-                if str(item.get("id") if isinstance(item, Mapping) else getattr(item, "id", ""))
-                == session_id
-            ),
-            None,
-        )
-        if match is None:
-            raise HTTPError(404, "session_not_found", f"session {session_id!r} not found")
-        return json_response({"session": _serializable(match)})
-
-    return handler
-
-
-def _close_session_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        session_id = request.path_params["session_id"]
-        try:
-            closed = await service.close_session(session_id)
-        except Exception as exc:  # noqa: BLE001
-            raise _status_for_error(exc)
-        if not closed:
-            raise HTTPError(404, "session_not_found", f"session {session_id!r} not found")
-        return json_response({"session_id": session_id, "closed": True}, status=200)
-
-    return handler
-
-
-def _models_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        registry = getattr(service, "_model_registry", None)
-        if registry is None:
-            return json_response({"models": []})
-        try:
-            models = await registry.list_models()
-        except Exception as exc:  # noqa: BLE001
-            raise _status_for_error(exc)
-        return json_response({"models": _serializable(models)})
-
-    return handler
-
-
-def _capabilities_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        registry = getattr(service, "_registry", None)
-        try:
-            descriptors = registry.list_descriptors() if registry is not None else []
-        except Exception as exc:  # noqa: BLE001
-            raise _status_for_error(exc)
-        return json_response({"capabilities": _serializable(descriptors)})
-
-    return handler
-
-
-def _health_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        started = bool(getattr(service, "_started", False))
-        database_ok = getattr(service, "_db", None) is not None
-        database_error = None
-        db = getattr(service, "_db", None)
-        if database_ok and db is not None:
-            try:
-                await db.fetch_one("SELECT 1")
-            except Exception as exc:  # noqa: BLE001 - readiness must expose DB failure
-                database_ok = False
-                database_error = str(exc)
-        worker = getattr(service, "_worker", None)
-        worker_health = worker.health() if worker is not None and hasattr(worker, "health") else {}
-        refresh_profile = getattr(service, "refresh_capability_profile", None)
-        if callable(refresh_profile):
-            try:
-                refreshed = refresh_profile()
-                if inspect.isawaitable(refreshed):
-                    await refreshed
-            except Exception:
-                # runtime_health below remains the diagnostic source; the
-                # readiness predicate will fail closed on the resulting state.
-                pass
-        runtime_health = service.runtime_health() if hasattr(service, "runtime_health") else {}
-        scheduler = getattr(service, "_scheduler", None)
-        scheduler_health = runtime_health.get("scheduler") or (
-            scheduler.health() if scheduler is not None and hasattr(scheduler, "health") else {}
-        )
-        scheduler_running = scheduler is not None and bool(
-            getattr(scheduler, "is_running", lambda: False)()
-        )
-        scheduler_state = str(scheduler_health.get("health") or "")
-        startup = service.startup_health() if hasattr(service, "startup_health") else None
-        capability_profile = runtime_health.get("capability_profile") or {}
-        resources = runtime_health.get("resources") or {}
-        execution_recovery = runtime_health.get("execution_recovery") or {}
-        provider_recovery = runtime_health.get("provider_outcome_recovery") or {}
-        # Legacy duck-typed services do not expose this diagnostic yet; the
-        # concrete AthenaService always does and therefore fails closed there.
-        provider_recovery_state = str(
-            provider_recovery.get("state") or ("ready" if not provider_recovery else "unknown")
-        )
-        execution_recovery_state = execution_recovery.get(
-            "state", getattr(service, "_recovery_status", "healthy")
-        )
-        # Optional startup integrations may be degraded while the core
-        # service remains ready. Required profile/resource failures are live
-        # contract failures and therefore gate new work and readiness.
-        startup_ok = startup is None or startup.get("status") in {"ok", "degraded"}
-        checks = {
-            "service": started,
-            "database": database_ok,
-            "worker": (
-                getattr(service, "_worker_task", None) is not None
-                and not getattr(service._worker_task, "done", lambda: True)()
-            ),
-            "scheduler": (
-                scheduler_running
-                and (not scheduler_health or scheduler_state in {"healthy", "recovering"})
-            ),
-            "providers": _providers_ready(getattr(service, "_model_registry", None)),
-            "worker_persistence": worker_health.get("status", "ok") == "ok",
-            "recovery": getattr(service, "_recovery_status", "healthy") in {"healthy", "recovered"},
-            "provider_outcome_recovery": provider_recovery_state == "ready",
-            "capability_profile": capability_profile.get("status", "ok") == "ok",
-            "resource_teardown": resources.get("unresolved_count", 0) == 0,
-            "execution_recovery": execution_recovery_state in {"healthy", "recovered"},
-        }
-        if startup is not None:
-            checks["startup"] = startup_ok
-        ready = all(checks.values())
-        details = {
-            "checks": checks,
-            "worker": worker_health,
-            "scheduler": scheduler_health,
-            "subsystems": runtime_health,
-            "provider_readiness": _provider_readiness(getattr(service, "_model_registry", None)),
-        }
-        if startup is not None:
-            details["startup"] = startup
-        if database_error is not None:
-            details["database_error"] = database_error
-        return json_response(
-            {"status": "ok" if ready else "degraded", **details},
-            status=200 if ready else 503,
-        )
-
-    return handler
-
-
-def _providers_ready(registry: Any) -> bool:
-    """Return provider readiness without relying on object truthiness."""
-    if registry is None:
-        return False
-    readiness = getattr(registry, "readiness", None)
-    if callable(readiness):
-        try:
-            return readiness().get("state") == "ready"
-        except Exception:
-            return False
-    names = getattr(registry, "names", None)
-    if callable(names):
-        return bool(names())
-    # Preserve compatibility with small transport-test doubles that expose a
-    # truthy registry object but no ProviderRegistry.names() method.
-    return bool(registry)
-
-
-def _provider_readiness(registry: Any) -> dict[str, Any]:
-    if registry is None:
-        return {"state": "unconfigured", "providers": {}}
-    readiness = getattr(registry, "readiness", None)
-    if callable(readiness):
-        try:
-            value = readiness()
-            return dict(value) if isinstance(value, dict) else {"state": "unverified"}
-        except Exception as exc:
-            return {"state": "degraded", "error": str(exc), "providers": {}}
-    names = getattr(registry, "names", None)
-    return {
-        "state": "configured" if callable(names) and names() else "unconfigured",
-        "providers": {},
-    }
-
-
-def _live_handler(service: Any) -> Any:
-    async def handler(request: Any) -> Any:
-        return json_response({"status": "alive"}, status=200)
-
-    return handler
-
-
-def _ready_handler(service: Any) -> Any:
-    return _health_handler(service)
-
-
-# ------------------------------------------------------------------------ #
-# Factory
-# ------------------------------------------------------------------------ #
 def create_app(service: Any = None) -> Any:
     """Build the Starlette ASGI application bound to ``service``.
 
@@ -1193,6 +560,35 @@ def create_app(service: Any = None) -> Any:
             "Starlette is required to serve the HTTP API. Install Athena's "
             "base dependencies before starting the API."
         ) from exc
+
+    from athena.api.routes_integrations import (
+        _close_inference_liability_handler,
+        _events_handler,
+        _execution_outcomes_handler,
+        _execution_proposals_handler,
+        _get_inference_recovery_handler,
+        _input_handler,
+        _list_inference_recoveries_handler,
+        _resolve_inference_recovery_handler,
+    )
+    from athena.api.routes_sessions import (
+        _capabilities_handler,
+        _close_session_handler,
+        _get_session_handler,
+        _health_handler,
+        _live_handler,
+        _list_sessions_handler,
+        _models_handler,
+        _ready_handler,
+        _resume_handler,
+    )
+    from athena.api.routes_voice import (
+        _task_voice_handler,
+        _voice_health_handler,
+        _voice_synthesize_handler,
+        _voice_transcribe_handler,
+        _voice_turn_handler,
+    )
 
     routes = [
         Route("/v1/tasks", _submit_handler(service), methods=["POST"]),
@@ -1309,227 +705,3 @@ def _install_exception_handlers(app: Any) -> None:
 # ------------------------------------------------------------------------- #
 # Small helpers
 # ------------------------------------------------------------------------- #
-def _events_handler(service: Any) -> Any:
-    from .sse import sse_stream
-
-    async def handler(request: Any) -> Any:
-        task_id = request.path_params["task_id"]
-        last_event_id = request.headers.get("last-event-id")
-        return await sse_stream(service, task_id, last_event_id=last_event_id)
-
-    return handler
-
-
-# AVI-R88-009: `outcome-unknown` is a FIRST-CLASS disposition — an
-# admission whose execution outcome is unknown is an unresolved lifecycle
-# record, never a terminal failure. Athena keeps it unresolved until an
-# authoritative reconciliation delivers the eventual outcome.
-_ALLOWED_DISPOSITIONS = frozenset({"completed", "failed", "cancelled", "outcome-unknown"})
-
-
-def _execution_proposals_handler(service: Any) -> Any:
-    """AVI-R88-012: register the proposal-to-execution relationship at
-    admission time. Outcome ingestion resolves THIS exact relationship."""
-
-    async def handler(request: Any) -> Any:
-        task_id = request.path_params["task_id"]
-        body = await request.json()
-        if not isinstance(body, Mapping):
-            raise HTTPError(400, "validation_error", "the request body must be a JSON object")
-        if body.get("version") != 1:
-            raise HTTPError(400, "validation_error", "field 'version' must be 1")
-        proposal_id = body.get("proposal_id")
-        if not isinstance(proposal_id, str) or not proposal_id.strip():
-            raise HTTPError(400, "validation_error", "field 'proposal_id' is required and must be a non-empty string")
-        execution_id = body.get("execution_id")
-        if execution_id is not None and not isinstance(execution_id, str):
-            raise HTTPError(400, "validation_error", "field 'execution_id' must be a string or null")
-        try:
-            registration = await service.register_execution_proposal(
-                task_id=task_id,
-                proposal_id=proposal_id,
-                execution_id=execution_id,
-            )
-        except KeyError:
-            raise _task_not_found(task_id)
-        except ExecutionProposalConflict as exc:
-            # AVI-R89-010: a proposal registered against different work is
-            # a CONFLICT — the relationship is immutable.
-            raise HTTPError(409, "proposal_relationship_conflict", str(exc)) from exc
-        except Exception as exc:  # noqa: BLE001 - thin translation boundary
-            raise _status_for_error(exc)
-        # AVI-R89-010: the receipt names the relationship ACTUALLY
-        # committed by the repository, never a reconstruction of the
-        # request.
-        return json_response(
-            {
-                "task_id": registration.get("task_id"),
-                "proposal_id": registration.get("proposal_id"),
-                "execution_id": registration.get("execution_id"),
-                "registered": True,
-            },
-            status=201,
-        )
-
-    return handler
-
-
-def _execution_outcomes_handler(service: Any) -> Any:
-    """AVI-R87-012: typed, idempotent external-execution outcome ingestion.
-
-    Repeated identical delivery of one ``outcome_id`` returns the ORIGINAL
-    authoritative receipt; conflicting reuse of the identity under different
-    content is refused (409). The outcome must belong to an existing task.
-    """
-
-    async def handler(request: Any) -> Any:
-        task_id = request.path_params["task_id"]
-        body = await request.json()
-        if not isinstance(body, Mapping):
-            raise HTTPError(400, "validation_error", "the request body must be a JSON object")
-        version = body.get("version")
-        if version != 1:
-            raise HTTPError(400, "validation_error", "field 'version' must be 1")
-        outcome_id = body.get("outcome_id")
-        if not isinstance(outcome_id, str) or not outcome_id.strip():
-            raise HTTPError(400, "validation_error", "field 'outcome_id' is required and must be a non-empty string")
-        disposition = body.get("disposition")
-        if disposition not in _ALLOWED_DISPOSITIONS:
-            allowed = ", ".join(sorted(_ALLOWED_DISPOSITIONS))
-            raise HTTPError(400, "validation_error", f"field 'disposition' must be one of: {allowed}")
-        for field in ("summary", "proposal_id", "execution_id"):
-            value = body.get(field)
-            if value is not None and not isinstance(value, str):
-                raise HTTPError(400, "validation_error", f"field '{field}' must be a string or null")
-        # AVI-R90-010: the production client allocates and persists its own
-        # immutable transition identity — the deterministic per-disposition
-        # default remains, but an explicit identity is honored verbatim.
-        transition_id = body.get("transition_id")
-        if transition_id is not None and (not isinstance(transition_id, str) or not transition_id.strip()):
-            raise HTTPError(400, "validation_error", "field 'transition_id' must be a non-empty string or null")
-        for field in ("evidence", "artifacts"):
-            value = body.get(field, [])
-            if not isinstance(value, (list, tuple)):
-                raise HTTPError(400, "validation_error", f"field '{field}' must be an array")
-        try:
-            receipt = await service.record_execution_outcome(
-                task_id=task_id,
-                outcome_id=outcome_id,
-                transition_id=transition_id,
-                proposal_id=body.get("proposal_id"),
-                execution_id=body.get("execution_id"),
-                disposition=disposition,
-                summary=body.get("summary"),
-                evidence=list(body.get("evidence") or []),
-                artifacts=list(body.get("artifacts") or []),
-            )
-        except ExecutionOutcomeConflict as exc:
-            raise HTTPError(409, "outcome_conflict", str(exc)) from exc
-        except ExecutionProposalUnknown as exc:
-            # AVI-R88-012: an outcome directed at an unrelated task or
-            # proposal is refused even when the task id exists.
-            raise HTTPError(409, "proposal_relationship_unknown", str(exc)) from exc
-        except ExecutionTransitionConflict as exc:
-            # AVI-R89-009: a contradictory terminal transition (an
-            # execution that is already terminally settled, or conflicting
-            # terminal content) is a VERDICT — the lifecycle is closed.
-            raise HTTPError(409, "transition_conflict", str(exc)) from exc
-        except KeyError:
-            raise _task_not_found(task_id)
-        except Exception as exc:  # noqa: BLE001 - thin translation boundary
-            raise _status_for_error(exc)
-        return json_response(
-            {
-                "task_id": task_id,
-                "outcome_id": receipt["outcome_id"],
-                "disposition": receipt["disposition"],
-                "created": receipt.get("created", True),
-                "received_at": receipt.get("received_at"),
-                # AVI-R88-011: the receipt distinguishes "durably recorded"
-                # from "visible in the event stream". A pending event is a
-                # recoverable obligation, not an acknowledgement.
-                "event_published": bool(receipt.get("event_published", True)),
-                # AVI-R89-009: the immutable lifecycle transition the
-                # outcome recorded for the execution.
-                **({"transition": receipt["transition"]} if "transition" in receipt else {}),
-                # AVI-R90-010: echo the client's allocated transition
-                # identity when the client supplied one.
-                **({"transition_id": transition_id} if transition_id else {}),
-            },
-            status=200,
-        )
-
-    return handler
-
-
-def _get_task_id(task: Any) -> str:
-    if task is None:
-        return ""
-    if isinstance(task, str):
-        return task
-    for attr in ("task_id", "id"):
-        value = getattr(task, attr, None)
-        if value:
-            return str(value)
-    if isinstance(task, Mapping):
-        for key in ("task_id", "id"):
-            value = task.get(key)
-            if value:
-                return str(value)
-    return str(task)
-
-
-def _get_status(task: Any) -> Any:
-    if task is None:
-        return None
-    value = getattr(task, "status", None)
-    if value is None and isinstance(getattr(task, "metadata", None), Mapping):
-        value = getattr(task, "metadata", {}).get("status")
-    if value is None and isinstance(task, Mapping):
-        value = task.get("status") or (task.get("metadata") or {}).get("status")
-    if value is None:
-        return None
-    return getattr(value, "value", value)
-
-
-def _iso(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.isoformat()
-    return str(value)
-
-
-def _maybe_result(task: Any) -> Any:
-    """Return a result if the task already carries one, else None."""
-    return getattr(task, "result", None)
-
-
-async def _task_status(service: Any, task_id: str) -> Any:
-    task = await service.get_task(task_id)
-    if task is None:
-        return None
-    return _get_status(task)
-
-
-def _serializable(value: Any) -> Any:
-    """Best-effort conversion to a JSON-serializable structure."""
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    if isinstance(value, Mapping):
-        return {str(k): _serializable(v) for k, v in value.items()}
-    if isinstance(value, (tuple, list, set, frozenset)):
-        return [_serializable(v) for v in value]
-    if isinstance(value, enum.Enum):
-        return value.value
-    if isinstance(value, datetime):
-        return value.isoformat()
-    if isinstance(value, Decimal):
-        return float(value)
-    record_method = getattr(value, "to_record", None)
-    if callable(record_method):
-        return _serializable(record_method())
-    try:
-        return _serializable(getattr(value, "__dict__", value))
-    except Exception:  # noqa: BLE001 - serialization fallback must not mask output
-        return str(value)

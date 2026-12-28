@@ -300,10 +300,7 @@ class ExternalDelegateManager:
         return value
 
     def _effect_ceiling_error(
-        self,
-        spec: DelegateSpec,
-        request: CapabilityRequest,
-        workspace: WorkspaceSpec,
+        self, spec: DelegateSpec, request: CapabilityRequest, workspace: WorkspaceSpec
     ) -> str | None:
         if not spec.effect_ceiling:
             return None
@@ -314,9 +311,7 @@ class ExternalDelegateManager:
                 effects = resolver(request, workspace)
             else:
                 executor = self._dispatcher._executor_for(request, workspace)
-                effects = self._dispatcher._resolve_effects_for(
-                    executor.descriptor, request.arguments or {}
-                )
+                effects = self._dispatcher._resolve_effects_for(executor.descriptor, request.arguments or {})
             outside = sorted({effect.value for effect in effects} - allowed)
         except (AttributeError, KeyError, TypeError, ValueError, RuntimeError) as exc:
             return f"delegate effect ceiling could not be resolved: {exc}"
@@ -336,11 +331,7 @@ def _check_workspace(spec: DelegateSpec, workspace: WorkspaceSpec) -> None:
 
 def _launch_signature(spec: DelegateSpec) -> str:
     return json.dumps(
-        {
-            "protocol": spec.protocol_value,
-            "command": list(spec.command),
-            "endpoint": spec.endpoint,
-        },
+        {"protocol": spec.protocol_value, "command": list(spec.command), "endpoint": spec.endpoint},
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -460,9 +451,8 @@ class _SubprocessTransport:
             try:
                 await self._process.wait()
             except ProcessLookupError:
-                # Some event-loop child watchers observe the reap slightly
-                # after the OS has accepted the signal.  The process is gone;
-                # there is no remaining transport authority to recover.
+                # Child watchers may observe the reap slightly after the OS
+                # accepted the signal; the process is gone, nothing to recover.
                 return
 
 

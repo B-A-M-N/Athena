@@ -15,7 +15,6 @@ from typing import Any, Mapping
 from athena.protocol.artifacts import ArtifactRef
 from athena.protocol.messages import utcnow
 
-
 @dataclass(frozen=True)
 class Event:
     id: str

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from athena.protocol.models import ModelInfo
-from athena.models.capacity_catalog import merge_known_capacity
+from athena.models.capacity_catalog import merge_known_capacity, merge_profile_capacity
 
 __all__ = ["EffectiveModelDescriptor", "normalize_model"]
 
@@ -41,18 +41,7 @@ def normalize_model(
     values. The resulting descriptor is the only record admission needs.
     """
     info = merge_known_capacity(info)  # AVI-R92-016-U2: declarative capacity
-    if model_profile is not None:
-        context_window = getattr(model_profile, "context_window", None)
-        output_limit = getattr(model_profile, "output_limit", None)
-        info = replace(
-            info,
-            context_limit=(
-                info.context_limit if info.context_limit is not None else context_window
-            ),
-            max_output_tokens=(
-                info.max_output_tokens if info.max_output_tokens is not None else output_limit
-            ),
-        )
+    info = merge_profile_capacity(info, model_profile)
     return EffectiveModelDescriptor(
         info=info,
         provider_profile=provider_profile,

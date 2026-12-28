@@ -266,11 +266,8 @@ class ChildRuntime:
 
     async def close_persistent_sessions_for_task(self, task_id: str) -> TaskResourceCloseResult:
         """Stop task-owned generated state when the task reaches a terminal state."""
-        selected = tuple(
-            (key, self._e._persistent_sessions[key])
-            for key in tuple(self._e._persistent_sessions)
-            if key[1] == task_id
-        )
+        sessions = self._e._persistent_sessions
+        selected = tuple((key, sessions[key]) for key in tuple(sessions) if key[1] == task_id)
         return await self._e._close_persistent_handles(selected)
 
     async def _close_persistent_handles(self, handles) -> TaskResourceCloseResult:
@@ -415,7 +412,7 @@ class ChildRuntime:
                 try:
                     request = json.loads(line[len(b"__HOST__") :])
                     value = await host.call(request["capability_id"], request["arguments"])
-                    response = {"ok": True, "value": value}
+                    response = {"ok": True, "value": value}  # noqa: E501
                 except Exception as exc:  # noqa: BLE001 - return failure to child
                     response = {"ok": False, "error": str(exc)}
                 proc.stdin.write((json.dumps(response) + "\n").encode())
@@ -425,9 +422,7 @@ class ChildRuntime:
             if line.startswith(b"__RESULT__"):
                 break
         proc.stdin.close()
-        stdout, stderr = await asyncio.gather(
-            proc.stdout.read(), stderr_task, return_exceptions=False
-        )
+        stdout, stderr = await asyncio.gather(proc.stdout.read(), stderr_task, return_exceptions=False)
         return b"".join(output) + stdout, stderr.decode("utf-8", errors="replace")
 
 

@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping
 
+from athena.packs.activation_ports import PackActivationPorts
 from athena.packs.models import PackState
 from typing import TYPE_CHECKING
 
@@ -24,9 +25,9 @@ try:
 except ModuleNotFoundError:  # pragma: no cover - legacy/minimal Python builds
     tomllib = import_module("tomli")
 
-
 async def activate_pack_skills(host: Any, state: PackState) -> list[tuple[str, str]]:
-    if host._skill_lifecycle is None:
+    ports = PackActivationPorts(host)  # explicit facade boundary
+    if ports.skill_lifecycle is None:
         return []
     from athena.protocol.messages import TrustClass
     from athena.skills.loader import SkillLoader
@@ -53,12 +54,12 @@ async def activate_pack_skills(host: Any, state: PackState) -> list[tuple[str, s
                     "pack_version": state.manifest.version,
                 },
             )
-            await host._skill_lifecycle.install(skill)
+            await ports.skill_lifecycle.install(skill)
             results.append(("skill", skill_id))
     except Exception:  # noqa: BLE001 - roll back installed skills, then preserve failure
         for _, skill_id in results:
             try:
-                await host._skill_lifecycle.archive(skill_id)
+                await ports.skill_lifecycle.archive(skill_id)
             except Exception:  # noqa: BLE001 - rollback is best effort after failed activation
                 pass
         raise
@@ -67,10 +68,11 @@ async def activate_pack_skills(host: Any, state: PackState) -> list[tuple[str, s
 
 async def activate_pack_mcp_servers(host: Any, state: PackState) -> list[tuple[str, str]]:
     """Connect declarative pack MCP servers through the existing adapter."""
+    ports = PackActivationPorts(host)  # explicit facade boundary
     files = state.manifest.provides.get("mcp_servers", ())
     if not files:
         return []
-    if host._mcp_adapter is None:
+    if ports.mcp_adapter is None:
         raise RuntimeError("MCP pack contributions are not available")
 
     created: list[tuple[str, str]] = []
@@ -97,14 +99,12 @@ async def activate_pack_mcp_servers(host: Any, state: PackState) -> list[tuple[s
                 transport_effect = "SPAWN_PROCESS" if command is not None else "NETWORK_READ"
                 if transport_effect not in requested:
                     raise ValueError(
-                        f"pack MCP server {name!r} requires manifest authority "
-                        f"{transport_effect} for activation"
+                        f"pack MCP server {name!r} requires manifest authority {transport_effect} for activation"
                     )
                 connection_id = f"pack:{state.id}:{name}"
-                client_factory = getattr(host, "_mcp_client_factory", None)
+                client_factory = ports.mcp_client_factory
                 if client_factory is None:
                     from athena.mcp.client import MCPClient
-
                     client_factory = MCPClient
                 client: Any = None
                 try:
@@ -119,10 +119,7 @@ async def activate_pack_mcp_servers(host: Any, state: PackState) -> list[tuple[s
                         connect_timeout=float(record.get("connect_timeout", 10.0)),
                     )
                     await client.connect()
-                    descriptors = await host._mcp_adapter.collect_and_register(
-                        client,
-                        server_alias=connection_id,
-                    )
+                    descriptors = await ports.mcp_adapter.collect_and_register(client, server_alias=connection_id)
                     effects = {
                         effect.value for descriptor in descriptors for effect in descriptor.effects
                     }
@@ -131,20 +128,20 @@ async def activate_pack_mcp_servers(host: Any, state: PackState) -> list[tuple[s
                             f"pack MCP server {name!r} exceeds requested effects: "
                             + ", ".join(sorted(effects - requested))
                         )
-                    host._activation_state.mcp_clients[connection_id] = client
-                    if host._mcp_client_sink is not None:
-                        host._mcp_client_sink(client)
+                    ports.activation_state.mcp_clients[connection_id] = client
+                    if ports.mcp_client_sink is not None:
+                        ports.mcp_client_sink(client)
                     created.append(("mcp", connection_id))
                 except Exception:  # noqa: BLE001 - clean up failed MCP admission
-                    host._mcp_adapter.unregister_connection(connection_id)
+                    ports.mcp_adapter.unregister_connection(connection_id)
                     if client is not None:
                         await client.close()
                     raise
     except Exception:  # noqa: BLE001 - roll back installed workflows, then preserve failure
         for _, connection_id in created:
-            if host._mcp_adapter is not None:
-                host._mcp_adapter.unregister_connection(connection_id)
-            client = host._activation_state.mcp_clients.pop(connection_id, None)
+            if ports.mcp_adapter is not None:
+                ports.mcp_adapter.unregister_connection(connection_id)
+            client = ports.activation_state.mcp_clients.pop(connection_id, None)
             if client is not None:
                 await client.close()
         raise
@@ -152,7 +149,8 @@ async def activate_pack_mcp_servers(host: Any, state: PackState) -> list[tuple[s
 
 
 async def activate_pack_workflows(host: Any, state: PackState) -> list[tuple[str, str]]:
-    if host._workflow_store is None:
+    ports = PackActivationPorts(host)
+    if ports.workflow_store is None:
         return []
     from athena.protocol.affordances import AffordanceScope
     from athena.workflows.models import Workflow, WorkflowStep
@@ -201,9 +199,9 @@ async def activate_pack_workflows(host: Any, state: PackState) -> list[tuple[str
     def resolver(identifier: str):
         if identifier in workflow_by_id:
             return workflow_by_id[identifier]
-        if host._fabric is None:
+        if ports.fabric is None:
             raise ValueError(f"pack workflow dependency unavailable: {identifier}")
-        return host._fabric.global_registry.resolve(identifier)
+        return ports.fabric.global_registry.resolve(identifier)
 
     saved: list[str] = []
     try:
@@ -220,12 +218,12 @@ async def activate_pack_workflows(host: Any, state: PackState) -> list[tuple[str
                     f"pack workflow {workflow.id} exceeds requested effects: "
                     + ", ".join(sorted(workflow_effects - requested))
                 )
-            await host._workflow_store.save(workflow)
+            await ports.workflow_store.save(workflow)
             saved.append(workflow.id)
     except Exception:  # noqa: BLE001 - roll back saved workflows
         for workflow_id in saved:
             try:
-                await host._workflow_store.delete(workflow_id)
+                await ports.workflow_store.delete(workflow_id)
             except Exception:  # noqa: BLE001 - rollback is best effort after failed activation
                 pass
         raise
@@ -241,11 +239,12 @@ async def activate_pack_instruments(host: Any, state: PackState) -> list[tuple[s
     Pack data can therefore add a useful surface without loading code or
     bypassing policy.
     """
-    if host._fabric is None or host._dispatcher is None:
+    ports = PackActivationPorts(host)  # explicit facade boundary
+    if ports.fabric is None or ports.dispatcher is None:
         return []
     from athena.protocol.instruments import InstrumentView
 
-    registry = host._fabric.global_registry
+    registry = ports.fabric.global_registry
     created: list[str] = []
     try:
         for relative in state.manifest.provides.get("instruments", ()):
@@ -274,7 +273,7 @@ async def activate_pack_instruments(host: Any, state: PackState) -> list[tuple[s
                 alias = _InstrumentAlias(
                     alias_id=alias_id,
                     target=target,
-                    dispatcher=host._dispatcher,
+                    dispatcher=ports.dispatcher,
                     defaults=dict(record.get("defaults") or {}),
                     input_schema=dict(record.get("input_schema") or target.descriptor.input_schema),
                     view=view,
@@ -290,9 +289,10 @@ async def activate_pack_instruments(host: Any, state: PackState) -> list[tuple[s
 
 async def activate_pack_capabilities(host: Any, state: PackState) -> list[tuple[str, str]]:
     """Activate only declarative aliases to existing capabilities."""
-    if host._fabric is None or host._dispatcher is None:
+    ports = PackActivationPorts(host)  # explicit facade boundary
+    if ports.fabric is None or ports.dispatcher is None:
         return []
-    registry = host._fabric.global_registry
+    registry = ports.fabric.global_registry
     results: list[tuple[str, str]] = []
     try:
         for relative in state.manifest.provides.get("capabilities", ()):
@@ -316,7 +316,7 @@ async def activate_pack_capabilities(host: Any, state: PackState) -> list[tuple[
                     alias_id=alias_id,
                     description=str(record.get("description") or target.descriptor.description),
                     target=target,
-                    dispatcher=host._dispatcher,
+                    dispatcher=ports.dispatcher,
                     defaults=dict(record.get("defaults") or {}),
                     input_schema=dict(record.get("input_schema") or target.descriptor.input_schema),
                 )

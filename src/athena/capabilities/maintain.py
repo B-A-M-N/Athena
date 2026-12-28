@@ -261,14 +261,8 @@ class MaintenanceCapability:
         contract_id = new_id("maintenance")
         observe = dict(args["observe"])
         requested_policy = str(args.get("policy") or "supervised").casefold()
-        creator_policy = str(
-            getattr(
-                getattr(context, "autonomy", None),
-                "value",
-                getattr(context, "autonomy", "supervised"),
-            )
-            or "supervised"
-        ).casefold()
+        autonomy = getattr(context, "autonomy", "supervised")
+        creator_policy = str(getattr(autonomy, "value", autonomy) or "supervised").casefold()
         policy = _attenuate_autonomy(requested_policy, creator_policy)
         contract: dict[str, Any] = {
             "contract_id": contract_id,
@@ -383,29 +377,18 @@ class MaintenanceCapability:
         for job in jobs:
             metadata = job.get("metadata") or {}
             template = job.get("template") or {}
-            contract = metadata.get("maintenance_contract") or (template.get("metadata") or {}).get(
-                "maintenance_contract"
-            )
+            template_meta = template.get("metadata") or {}
+            contract = metadata.get("maintenance_contract") or template_meta.get("maintenance_contract")
             if not isinstance(contract, Mapping):
                 continue
             contract_id = str(contract.get("contract_id") or "")
             if not contract_id:
                 continue
-            record = grouped.setdefault(
-                contract_id,
-                {
-                    **dict(contract),
-                    "status": "ACTIVE",
-                    "jobs": [],
-                },
-            )
+            record = grouped.setdefault(contract_id, {**dict(contract), "status": "ACTIVE", "jobs": []})
             record["jobs"].append(job)
         for record in grouped.values():
-            record["status"] = (
-                "ACTIVE"
-                if record["jobs"] and all(job.get("enabled", True) for job in record["jobs"])
-                else "DISABLED"
-            )
+            enabled = record["jobs"] and all(job.get("enabled", True) for job in record["jobs"])
+            record["status"] = "ACTIVE" if enabled else "DISABLED"
         return sorted(grouped.values(), key=lambda item: item["contract_id"])
 
     @staticmethod
@@ -542,11 +525,8 @@ def _objective(contract: Mapping[str, Any]) -> str:
         operation = str(remediation.get("operation") or "").strip()
         if operation:
             target = str(remediation.get("path") or "").strip()
-            remediation_clause = (
-                f"If policy allows and verification fails, {operation} {target} to restore it.\n"
-                if target
-                else f"If policy allows and verification fails, {operation} to restore it.\n"
-            )
+            restore = f"{operation} {target}".strip() if target else operation
+            remediation_clause = f"If policy allows and verification fails, {restore} to restore it.\n"
     return (
         "Maintenance check. Claim: {claim}\n"
         "Observe: {observe}\n"
@@ -576,27 +556,18 @@ def _verification_criteria(verify: Mapping[str, Any]) -> tuple[Criterion, ...]:
     raw_type = str(values.get("type") or "").lower()
 
     if command:
-        verification = VerificationSpec(
-            type=VerificationType.COMMAND,
-            command=str(command),
-        )
+        verification = VerificationSpec(type=VerificationType.COMMAND, command=str(command))
     elif path:
         verification = VerificationSpec(
-            type=VerificationType.FILE,
-            path=str(path),
+            type=VerificationType.FILE, path=str(path),
             predicate=str(predicate) if predicate is not None else None,
         )
     elif capability:
-        verification = VerificationSpec(
-            type=VerificationType.CAPABILITY_CHECK,
-            capability=str(capability),
-        )
+        verification = VerificationSpec(type=VerificationType.CAPABILITY_CHECK, capability=str(capability))
     elif raw_type == VerificationType.MANUAL.value:
         verification = VerificationSpec(type=VerificationType.MANUAL)
     else:
-        raise ValueError(
-            "maintenance verify must specify command, path, capability_id, or type=manual"
-        )
+        raise ValueError("maintenance verify must specify command, path, capability_id, or type=manual")
     return (
         Criterion(
             id="maintenance_verification",

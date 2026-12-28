@@ -18,14 +18,24 @@ process, and reattaching to the wrong one would be silent corruption.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 from dataclasses import asdict, replace
+from datetime import timedelta
 from typing import Any, Mapping
 
 
 # `_HostSession` and `_event_record` stay owned by runtime_host; they are the
 # wire record shapes, and this module only projects them.
+from athena.protocol.execution import (
+    ExecutionEvent,
+    ExecutionEventType,
+    ExecutionExitStatus,
+    ExecutionRequest,
+)
+from athena.protocol.tasks import NetworkPolicy
 from athena.execution.runtime_host_records import event_record, HostSession
 
 __all__ = ["dispatch_operation"]
@@ -155,3 +165,116 @@ async def execute_in_session(
         writer.write((json.dumps({"kind": "event", "event": event_record(event)}) + "\n").encode())
         await writer.drain()
     return {"kind": "done"}
+
+
+def _event_from_record(value: Mapping[str, Any]) -> ExecutionEvent:
+    status = ExecutionExitStatus(str(value["exit_status"])) if value.get("exit_status") else None
+    return ExecutionEvent(
+        type=ExecutionEventType(str(value["type"])),
+        execution_id=str(value.get("execution_id") or ""),
+        data=value.get("data"),
+        exit_status=status,
+        exit_code=value.get("exit_code"),
+        duration_ms=value.get("duration_ms"),
+        metadata=dict(value.get("metadata") or {}),
+    )
+
+
+def _request_record(request: ExecutionRequest) -> dict[str, Any]:
+    value = asdict(request)
+    value["persistence"] = request.persistence.value
+    value["network_policy"] = request.network_policy.value if request.network_policy is not None else None
+    value["timeout"] = request.timeout.total_seconds() if request.timeout is not None else None
+    value["stdin"] = base64.b64encode(request.stdin).decode() if request.stdin is not None else None
+    value["resource_limits"] = asdict(request.resource_limits) if request.resource_limits else None
+    return value
+
+
+def _derived_session_id(request: ExecutionRequest) -> str:
+    """Deterministic per-(task, runtime, scope, environment) session identity."""
+    scope = str(request.metadata.get("__runtime_session_scope") or "")
+    identity = json.dumps(
+        {
+            "task_id": request.task_id,
+            "runtime": request.runtime,
+            "scope": scope,
+            "cwd": request.cwd,
+            "workspace_root": request.workspace_root,
+            "env": dict(request.env),
+            "network_policy": getattr(request.network_policy, "value", request.network_policy),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    return f"local-host:{request.task_id}:{request.runtime}:{digest}"
+
+def _token_fingerprint(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+def _response_or_error(response: Mapping[str, Any]) -> dict[str, Any]:
+    if response.get("kind") == "error":
+        raise RuntimeError(str(response.get("error") or "runtime host error"))
+    return dict(response)
+
+def _enriched_event(value: Mapping[str, Any], *, session_id: str, backend: str) -> ExecutionEvent:
+    event = _event_from_record(value)
+    return replace(
+        event,
+        metadata={
+            **dict(event.metadata or {}),
+            "runtime_session_id": session_id,
+            "backend": backend,
+        },
+    )
+
+def _verify_reattach_identity(
+    record: Mapping[str, Any], metadata: Mapping[str, Any], described: Mapping[str, Any]
+) -> None:
+    """Prove a reattached session matches its durable record field-for-field."""
+    checks = (
+        ("runtime", "runtime identity proof failed"),
+        ("task_id", "runtime task ownership proof failed"),
+        ("process_identity", "runtime process identity proof failed"),
+        ("start_identity", "runtime start identity proof failed"),
+        ("network_policy", "runtime network policy proof failed"),
+        ("workspace_identity", "runtime workspace identity proof failed"),
+    )
+    for field, failure in checks:
+        raw = record.get(field) or metadata.get(field)
+        if raw and str(described.get(field)) != str(raw):
+            raise RuntimeError(failure)
+
+
+def _decode_request(value: Mapping[str, Any]) -> ExecutionRequest:
+    from datetime import timedelta
+    from athena.protocol.execution import ExecutionLimits, RuntimePersistence
+    from athena.protocol.tasks import NetworkPolicy
+
+    return ExecutionRequest(
+        runtime=str(value["runtime"]),
+        source=str(value.get("source") or ""),
+        task_id=str(value["task_id"]),
+        workspace_id=str(value.get("workspace_id") or ""),
+        backend=str(value.get("backend") or "local"),
+        runtime_session_id=value.get("runtime_session_id"),
+        persistence=RuntimePersistence(str(value.get("persistence") or "ephemeral")),
+        cwd=value.get("cwd"),
+        env=dict(value.get("env") or {}),
+        stdin=(base64.b64decode(value["stdin"]) if value.get("stdin") else None),
+        timeout=(timedelta(seconds=float(value["timeout"])) if value.get("timeout") else None),
+        network_policy=(
+            NetworkPolicy(str(value["network_policy"])) if value.get("network_policy") else None
+        ),
+        workspace_root=value.get("workspace_root"),
+        writable_paths=tuple(value["writable_paths"])
+        if value.get("writable_paths") is not None
+        else None,
+        read_only_paths=tuple(value.get("read_only_paths") or ()),
+        toolchain_paths=tuple(value.get("toolchain_paths") or ()),
+        writable_toolchain_paths=tuple(value.get("writable_toolchain_paths") or ()),
+        resource_limits=(
+            ExecutionLimits(**value["resource_limits"]) if value.get("resource_limits") else None
+        ),
+        metadata=dict(value.get("metadata") or {}),
+    )
