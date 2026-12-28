@@ -69,6 +69,13 @@
       "old_budget": 1068,
       "new_budget": 1177,
       "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    },
+    {
+      "family": "python",
+      "path": "service/lifecycle.py",
+      "old_budget": 359,
+      "new_budget": 413,
+      "rationale": "activate_runtime moved onto the ports architecture (origin control-plane/runtime split); eager worker start moved out of the startup runner"
     }
   ]
 }

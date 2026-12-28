@@ -26,7 +26,7 @@ class StartupPhaseRunner:
         self._lifecycle = lifecycle
         self._ports = lifecycle.ports.startup
 
-    async def run(self) -> None:
+    async def run(self, *, start_runtime: bool = True) -> None:
         cfg, workspace = self._initialize()
         components = await acquire_store_components(
             db_path=cfg.db_path,
@@ -93,12 +93,13 @@ class StartupPhaseRunner:
             workspace=workspace,
             task_manager=authorities.task_manager,
         )
-        await self._start_workers(
-            cfg=cfg,
-            scheduler=self._ports.scheduler,
-            task_manager=authorities.task_manager,
-            kernel=reasoning["kernel"],
-        )
+        if start_runtime:
+            await self._start_workers(
+                cfg=cfg,
+                scheduler=self._ports.scheduler,
+                task_manager=authorities.task_manager,
+                kernel=reasoning["kernel"],
+            )
         self._finish_health()
 
     def _initialize(self) -> tuple[Any, WorkspaceSpec]:

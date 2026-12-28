@@ -342,11 +342,69 @@ class ServiceLifecycle:
                     "ExternalEffectRecoveryRequired", evidence, task_id=receipt.get("task_id")
                 )
 
+    def _runtime_active(self) -> bool:
+        return bool(getattr(self._authority_composer, "_runtime_active", False)) or bool(
+            self.ports._runtime_active
+        )
+
     async def _start_impl(self) -> None:
-        """Acquire service resources in dependency order; ``start`` unwinds."""
+        """Acquire service resources in dependency order; ``start`` unwinds.
+
+        Runtime producers (worker, scheduler loop, watch poller, MCP
+        supervisor, hook dispatcher) are deliberately NOT started here:
+        ``activate_runtime`` owns them so control-plane commands can inspect
+        and mutate durable state without consuming queued work.
+        """
         from athena.service.startup import StartupPhaseRunner
 
-        await StartupPhaseRunner(self).run()
+        await StartupPhaseRunner(self).run(start_runtime=False)
+
+    async def activate_runtime(self) -> None:
+        """Start background producers after the service graph is initialized."""
+        if not self.ports.started:
+            await self.start(activate_runtime=True)
+            return
+        if self.ports._runtime_active:
+            return
+        from athena.state.events import FAST_EVENT_TYPES
+        from athena.tasks.worker import TaskWorker, WorkerConfig
+
+        task_manager = self.ports.task_manager
+        kernel = self.ports.kernel
+        scheduler = self.ports.scheduler
+        if task_manager is None or kernel is None or scheduler is None:
+            raise RuntimeError("AthenaService runtime cannot activate before initialization")
+        cfg = self.ports.config
+
+        # These supervisors are ambient producers. Keep them out of passive
+        # control-plane startup and start them only for a live service.
+        await self.ports.start_mcp_supervisor()
+        pack_manager = self.ports.pack_manager
+        if pack_manager is not None:
+            await pack_manager.start_hook_dispatcher()
+        events = self.ports.store_events
+        if events is not None and not self.ports._scheduler_event_subscribed:
+            events.subscribe(scheduler.notify_event, exclude_event_types=FAST_EVENT_TYPES)
+            self.ports._scheduler_event_subscribed = True
+
+        # Packs and any dependent resumable tasks are settled before a worker
+        # can claim fresh work.
+        worker = TaskWorker(
+            task_manager=task_manager,
+            kernel=kernel,
+            config=WorkerConfig(
+                max_parallel=cfg.max_parallel_tasks,
+                lease_duration_seconds=cfg.worker_lease_duration_seconds,
+                lease_renewal_divisor=cfg.worker_lease_renewal_divisor,
+            ),
+        )
+        self.ports.worker = worker
+        task_manager.set_wakeup_callback(worker.notify)
+        self.ports.worker_task = asyncio.create_task(worker.run_forever())
+
+        await scheduler.start()
+        self.ports.watch_poll_task = asyncio.create_task(self.ports.poll_watches())
+        self.ports._runtime_active = True
 
     async def stop(self) -> None:
         """Run the canonical stop transaction through extracted phases."""

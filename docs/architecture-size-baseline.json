@@ -317,7 +317,7 @@
     "service/core_capabilities.py": 507,
     "service/core_capability_ports.py": 113,
     "service/interaction.py": 570,
-    "service/lifecycle.py": 359,
+    "service/lifecycle.py": 413,
     "service/mcp_runtime.py": 291,
     "service/observations.py": 92,
     "service/operational_matrix.py": 87,
@@ -480,7 +480,7 @@
       "CandidateService": 742
     },
     "service/lifecycle.py": {
-      "ServiceLifecycle": 303
+      "ServiceLifecycle": 361
     },
     "service/self_host.py": {
       "SelfHostService": 317
@@ -617,7 +617,7 @@
       "register_core_capabilities": 454
     },
     "service/lifecycle.py": {
-      "_start_impl": 4
+      "_start_impl": 10
     },
     "service/reasoning_components.py": {
       "build_reasoning_components": 210
