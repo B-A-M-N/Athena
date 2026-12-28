@@ -58,7 +58,12 @@ def encode_frame(event: Any) -> str:
     """
     payload = _event_to_dict(event)
     event_type = payload.get("type")
-    event_id = payload.get("id") or payload.get("sequence")
+    # The SSE id doubles as the replay cursor: _open_stream int()s it into
+    # stream_events(after_sequence=...). An opaque evt_* id cannot be
+    # replayed (int() fails and there is no opaque lookup), which made a
+    # reconnect re-deliver from 0. The per-task numeric sequence is the
+    # cursor the protocol actually supports, so it IS the id (AVI-02).
+    event_id = payload.get("sequence") if payload.get("sequence") is not None else payload.get("id")
     lines = []
     if event_type:
         lines.append(f"event: {event_type}")
