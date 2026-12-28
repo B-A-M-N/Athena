@@ -86,7 +86,7 @@
     "causal/fork.py": 306,
     "cli/activity.py": 15,
     "cli/animation.py": 180,
-    "cli/app.py": 2453,
+    "cli/app.py": 2480,
     "cli/chat.py": 554,
     "cli/code_view.py": 10,
     "cli/dual_pane.py": 1227,
@@ -99,9 +99,9 @@
     "cli/native_bridge.py": 13,
     "cli/native_session.py": 504,
     "cli/oi_stream.py": 350,
-    "cli/operator_cli.py": 1070,
+    "cli/operator_cli.py": 1075,
     "cli/operator_commands.py": 557,
-    "cli/operator_handlers.py": 227,
+    "cli/operator_handlers.py": 228,
     "cli/projection.py": 10,
     "cli/render/ansi.py": 5,
     "cli/render/dotmatrix.py": 126,
@@ -320,19 +320,19 @@
     "service/lifecycle.py": 359,
     "service/mcp_runtime.py": 291,
     "service/observations.py": 92,
-    "service/operational_matrix.py": 84,
+    "service/operational_matrix.py": 87,
     "service/operator_query.py": 521,
-    "service/provider_recovery.py": 422,
+    "service/provider_recovery.py": 432,
     "service/provider_runtime.py": 192,
     "service/readiness.py": 301,
     "service/reasoning_components.py": 226,
     "service/records.py": 95,
     "service/recovery.py": 208,
     "service/resource_finalizer.py": 604,
-    "service/self_host.py": 308,
+    "service/self_host.py": 361,
     "service/service.py": 1729,
     "service/stop_sequence.py": 44,
-    "service/task_api.py": 388,
+    "service/task_api.py": 409,
     "service/task_intake.py": 248,
     "service/watchers.py": 114,
     "service/work_classification.py": 10,
@@ -358,7 +358,7 @@
     "state/failure_memory.py": 171,
     "state/input_requests.py": 199,
     "state/messages.py": 467,
-    "state/model_responses.py": 766,
+    "state/model_responses.py": 892,
     "state/mutation_manager.py": 77,
     "state/mutations.py": 252,
     "state/pack_hooks.py": 206,
@@ -367,7 +367,7 @@
     "state/rollback.py": 239,
     "state/runtime_sessions.py": 223,
     "state/schedules.py": 462,
-    "state/self_host.py": 163,
+    "state/self_host.py": 176,
     "state/sessions.py": 479,
     "state/steering.py": 81,
     "state/task_finalizations.py": 292,
@@ -384,7 +384,7 @@
     "synthesis/runtime.py": 302,
     "synthesis/validation.py": 148,
     "synthesis/verifier.py": 41,
-    "tasks/budgets.py": 1068,
+    "tasks/budgets.py": 1177,
     "tasks/cancellation.py": 319,
     "tasks/delegation.py": 737,
     "tasks/manager.py": 1038,
@@ -480,13 +480,13 @@
       "CandidateService": 742
     },
     "service/lifecycle.py": {
-      "ServiceLifecycle": 300
+      "ServiceLifecycle": 303
     },
     "service/self_host.py": {
-      "SelfHostService": 268
+      "SelfHostService": 317
     },
     "service/service.py": {
-      "AthenaService": 1540
+      "AthenaService": 1549
     },
     "shadow/engine.py": {
       "ShadowEngine": 901
@@ -495,7 +495,7 @@
       "Database": 664
     },
     "state/model_responses.py": {
-      "ModelResponseStore": 693
+      "ModelResponseStore": 820
     },
     "synthesis/engine.py": {
       "SynthesisEngine": 431
@@ -504,7 +504,7 @@
       "Validator": 117
     },
     "tasks/budgets.py": {
-      "BudgetTracker": 785
+      "BudgetTracker": 893
     },
     "tasks/manager.py": {
       "TaskManager": 535
@@ -563,15 +563,15 @@
       "invoke": 291
     },
     "cli/app.py": {
-      "_arg_parse": 217,
+      "_arg_parse": 218,
       "_click_cli": 421
     },
     "cli/dual_pane.py": {
       "observe": 211
     },
     "cli/operator_cli.py": {
-      "register_argparse_commands": 202,
-      "register_operator_commands": 698
+      "register_argparse_commands": 203,
+      "register_operator_commands": 701
     },
     "cli/operator_commands.py": {
       "dispatch": 473

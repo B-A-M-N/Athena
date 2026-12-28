@@ -1,3 +1,74 @@
 {
-  "waivers": []
+  "waivers": [
+    {
+      "family": "python",
+      "path": "cli/app.py",
+      "old_budget": 2453,
+      "new_budget": 2480,
+      "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    },
+    {
+      "family": "python",
+      "path": "cli/operator_cli.py",
+      "old_budget": 1070,
+      "new_budget": 1075,
+      "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    },
+    {
+      "family": "python",
+      "path": "cli/operator_handlers.py",
+      "old_budget": 227,
+      "new_budget": 228,
+      "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    },
+    {
+      "family": "python",
+      "path": "service/operational_matrix.py",
+      "old_budget": 84,
+      "new_budget": 87,
+      "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    },
+    {
+      "family": "python",
+      "path": "service/provider_recovery.py",
+      "old_budget": 422,
+      "new_budget": 432,
+      "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    },
+    {
+      "family": "python",
+      "path": "service/self_host.py",
+      "old_budget": 308,
+      "new_budget": 361,
+      "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    },
+    {
+      "family": "python",
+      "path": "service/task_api.py",
+      "old_budget": 388,
+      "new_budget": 409,
+      "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    },
+    {
+      "family": "python",
+      "path": "state/model_responses.py",
+      "old_budget": 766,
+      "new_budget": 892,
+      "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    },
+    {
+      "family": "python",
+      "path": "state/self_host.py",
+      "old_budget": 163,
+      "new_budget": 176,
+      "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    },
+    {
+      "family": "python",
+      "path": "tasks/budgets.py",
+      "old_budget": 1068,
+      "new_budget": 1177,
+      "rationale": "provider-liability hardening merged from beta-remediation/beta-hardening (PR #4/#5) grew operator/recovery surfaces; decomposition scheduled in the next size-budget pass"
+    }
+  ]
 }
