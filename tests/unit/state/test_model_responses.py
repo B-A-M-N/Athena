@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from decimal import Decimal
 import json
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 
 import pytest
 
@@ -989,15 +989,22 @@ async def test_reservation_release_replay_does_not_consume_sibling_after_crash(t
         await first_budgets.reserve_model_cost(task_id, amount, reservation_id=attempt_id)
         await first_store.mark_reservation_applied(attempt_id=attempt_id)
         await first_store.mark_provider_outcome_unknown(attempt_id=attempt_id)
-    await first_store.resolve_provider_outcome(
-        attempt_id=attempts[0],
-        resolution="confirmed_failed",
-        note="provider confirmed attempt A failed",
-    )
+        if suffix == "a":
+            # Resolve A before B: the cross-fingerprint guard in prepare()
+            # refuses a second unresolved receipt on the same
+            # (task, provider, model), so B must be prepared after A is
+            # reconciled out of the unknown state.
+            await first_store.resolve_provider_outcome(
+                attempt_id=attempt_id,
+                resolution="confirmed_failed",
+                note="provider confirmed attempt A failed",
+            )
 
     service = SimpleNamespace(_model_response_store=first_store, _budgets=first_budgets)
+    service._provider_recovery_runtime = ProviderOutcomeRecoveryAPI.compose(service)
     service._release_provider_reservation = MethodType(
-        AthenaService._release_provider_reservation, service
+        type(service._provider_recovery_runtime)._release_provider_reservation,
+        service._provider_recovery_runtime,
     )
 
     def inject(name: str) -> None:
@@ -1025,11 +1032,14 @@ async def test_reservation_release_replay_does_not_consume_sibling_after_crash(t
         _store_tasks=None,
         _task_manager=None,
     )
+    restarted._provider_recovery_runtime = ProviderOutcomeRecoveryAPI.compose(restarted)
     restarted._release_provider_reservation = MethodType(
-        AthenaService._release_provider_reservation, restarted
+        type(restarted._provider_recovery_runtime)._release_provider_reservation,
+        restarted._provider_recovery_runtime,
     )
     restarted._finalize_provider_outcome = MethodType(
-        AthenaService._finalize_provider_outcome, restarted
+        type(restarted._provider_recovery_runtime)._finalize_provider_outcome,
+        restarted._provider_recovery_runtime,
     )
     replay = await AthenaService.reconcile_provider_outcomes(restarted)
     assert replay == {"replayed": 1, "failed": 0}
