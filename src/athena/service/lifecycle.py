@@ -56,12 +56,16 @@ class ServiceLifecycle:
         self.ports = ports or LifecyclePorts(service)
         self._authority_composer = AuthorityComposer(ports=AuthorityCompositionPorts(service))
 
-    async def start(self) -> None:
+    async def start(self, *, activate_runtime: bool = True) -> None:
         if self.ports.started:
+            if activate_runtime and not self._runtime_active():
+                await self.activate_runtime()
             return
 
         try:
             await self.ports.start_impl()
+            if activate_runtime:
+                await self.activate_runtime()
         except BaseException:
             self.ports.startup_health = {
                 **self.ports.startup_health,
@@ -196,7 +200,6 @@ class ServiceLifecycle:
             workspace=workspace,
             task_manager=task_manager,
         )
-
     def _bind_pack_lifecycle(
         self,
         *,

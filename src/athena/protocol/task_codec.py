@@ -294,6 +294,11 @@ def encode_context_refs(refs: tuple[ContextRef, ...] | None) -> str:
                 "summary": ref.summary,
                 "mime_type": ref.mime_type,
                 "required": ref.required,
+                "hash": ref.hash,
+                "size": ref.size,
+                "storage_path": ref.storage_path,
+                "producer": ref.producer,
+                "metadata": dict(ref.metadata),
             }
             for ref in (refs or ())
         ],
@@ -314,6 +319,11 @@ def decode_context_refs(raw: Any) -> tuple[ContextRef, ...]:
                 summary=item.get("summary"),
                 mime_type=item.get("mime_type"),
                 required=bool(item.get("required", True)),
+                hash=item.get("hash"),
+                size=item.get("size"),
+                storage_path=item.get("storage_path"),
+                producer=item.get("producer"),
+                metadata=dict(item.get("metadata") or {}),
             )
         )
     return tuple(result)

@@ -1,16 +1,17 @@
-.PHONY: format format-check static-critical lint typecheck compile test full-test check critical-contracts perf performance scenarios arch-lint outcome-regression live-outcome endurance native-build native-check native-test native-fmt native-clippy native-smoke native-package release-check
+.PHONY: format format-check static-critical lint typecheck typecheck-ratchet compile test full-test check critical-contracts perf performance scenarios arch-lint outcome-regression live-outcome endurance native-build native-check native-test native-fmt native-clippy native-smoke native-package release-check demo support-matrix-check migration-baseline
 
 UV ?= uv
-UV_RUN_DEV := $(UV) run --extra dev
+UV_RUN_DEV := $(UV) run --frozen --extra dev
 RUFF := $(UV_RUN_DEV) ruff
 MYPY := $(UV_RUN_DEV) mypy
 PYTHON := $(UV_RUN_DEV) python
-PYTEST := $(UV) run --extra dev --extra anthropic pytest
+PYTEST := $(UV) run --frozen --extra dev --extra anthropic pytest
 ORACLE_COMMAND ?= python tests/competitive/oracle.py
 LIVE_OUTCOME_OUTPUT ?= evidence/live-outcome-baseline.json
 BENCHMARK_SYSTEMS ?= athena
 BENCHMARK_REPLICATES ?= 1
 BENCHMARK_CONFIGURATIONS ?= all
+CHECK_ARTIFACT_DIR ?= .artifacts/check
 
 format:
 	$(RUFF) format src tests
@@ -51,6 +52,11 @@ test:
 scenarios:
 	$(PYTHON) scripts/scenarios --output scenarios-manifest.json
 
+# Regenerate the published terminal demo intentionally.  This is not part of
+# the read-only merge gate because it updates the canonical GIF artifact.
+demo:
+	scripts/render-demo
+
 arch-lint:
 	$(PYTHON) scripts/architecture-lint
 
@@ -61,6 +67,12 @@ endurance:
 
 native-build:
 	cargo build --manifest-path native/Cargo.toml --locked --offline
+
+support-matrix-check:
+	$(PYTHON) scripts/support-matrix-check
+
+migration-baseline:
+	$(PYTHON) scripts/verify-migration-baseline
 
 native-check:
 	cargo check --manifest-path native/Cargo.toml --locked --offline
@@ -140,7 +152,20 @@ live-outcome:
 full-test: format-check static-critical lint typecheck compile native-fmt native-clippy
 	$(PYTEST) -q
 
-check: lint typecheck-ratchet compile
+check: format-check lint typecheck-ratchet compile static-critical support-matrix-check migration-baseline
+	@set -eu; \
+	check_before="$$(git status --porcelain --untracked-files=no)"; \
+	check_status() { \
+		check_after="$$(git status --porcelain --untracked-files=no)"; \
+		if [ "$$check_before" != "$$check_after" ]; then \
+			echo "make check modified tracked files" >&2; \
+			echo "before:" >&2; echo "$$check_before" >&2; \
+			echo "after:" >&2; echo "$$check_after" >&2; \
+			return 1; \
+		fi; \
+	}; \
+	trap 'check_status_code=$$?; if ! check_status; then check_status_code=1; fi; exit "$$check_status_code"' EXIT; \
+	mkdir -p "$(CHECK_ARTIFACT_DIR)"; \
 	$(PYTEST) -q \
 		tests/unit/affordances/test_validation.py \
 		tests/unit/capabilities/test_synthesis_capability.py \
@@ -148,6 +173,6 @@ check: lint typecheck-ratchet compile
 		tests/unit/models/test_compat_kernel.py \
 		tests/unit/models/test_openai_compat.py \
 		tests/unit/models/test_anthropic.py \
-		tests/unit/capabilities/test_dispatch_many_preflight.py
-	$(PYTHON) scripts/scenarios --output /tmp/athena-check-scenarios.json
+		tests/unit/capabilities/test_dispatch_many_preflight.py; \
+	$(PYTHON) scripts/scenarios --exclude-family VHS --output "$(CHECK_ARTIFACT_DIR)/scenarios-manifest.json"; \
 	$(PYTHON) scripts/architecture-lint

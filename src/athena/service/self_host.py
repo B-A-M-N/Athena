@@ -11,7 +11,10 @@ surface; it creates no new authority and changes no decision boundary.
 
 from __future__ import annotations
 
+import inspect
+import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
@@ -21,6 +24,7 @@ from athena.protocol.tasks import (
     AutonomyLevel,
     ResourceBudget,
     TaskSpec,
+    TaskStatus,
     WorkspaceSpec,
 )
 from athena.self_host.controller import SelfHostMissionController
@@ -58,6 +62,18 @@ class SelfHostService:
             plan_next=self.plan_next_self_host_item,
             verify_completion=self.verify_self_host_completion,
         )
+        self._fault_injector: Any = None
+
+    def set_fault_injector(self, injector: Any = None) -> None:
+        """Install a test fault injector at the self-host intake boundary."""
+        self._fault_injector = injector
+
+    async def _fault_point(self, name: str) -> None:
+        if self._fault_injector is None:
+            return
+        result = self._fault_injector(name)
+        if inspect.isawaitable(result):
+            await result
 
     def preflight(self, *, workspace_root: str | None = None) -> dict[str, Any]:
         return preflight_record(workspace_root)
@@ -85,6 +101,9 @@ class SelfHostService:
         tm = self._ports.require_task_manager()
         root = str(Path(workspace_root or os.getcwd()).resolve())
         planned_task_id = task_id or new_id("task")
+        # Allocate the mission identity before its Task row so recovery never
+        # has to infer which mission owns a CREATED self-host task.
+        mission_id = mission_id or new_id("mission")
         bundle = SelfHostGateBundle.capture(root, allow_dirty=_allow_known_dirty)
         # Bind the task-local context cache and execution provenance to the
         # source revision that the self-host authority actually captured.
@@ -169,34 +188,50 @@ class SelfHostService:
             trusted_gate_bundle=bundle.to_record(),
             trusted_mission_plan=plan,
         )
-        created = await tm.create(spec)
-        budgets = getattr(tm, "budgets", None)
-        persist_budget = getattr(budgets, "_persist_usage", None)
-        if callable(persist_budget):
-            await persist_budget(created.id)
         missions = self._ports.self_host_missions
         if missions is None:
             raise RuntimeError("self-host mission store is not started")
         bundle_record = bundle.to_record()
-        if mission_id is None:
-            await missions.create(
-                project_root=root,
-                objective=str(objective),
-                task_id=created.id,
-                base_revision=str(bundle_record.get("source_revision") or ""),
-                design_bundle_hash=str(bundle_record.get("design_bundle_hash") or ""),
-                gate_bundle_hash=str(bundle_record.get("gate_bundle_hash") or ""),
-                current_base_fingerprint=base_fingerprint,
-                current_git_revision=str(bundle_record.get("source_revision") or ""),
-                current_design_bundle_hash=str(bundle_record.get("design_bundle_hash") or ""),
-                current_gate_bundle_hash=str(bundle_record.get("gate_bundle_hash") or ""),
-                plan=plan,
-            )
+        mission_identity = {
+            "mission_id": mission_id,
+            "project_root": root,
+            "objective": str(objective),
+            "task_id": planned_task_id,
+            "base_revision": str(bundle_record.get("source_revision") or ""),
+            "design_bundle_hash": str(bundle_record.get("design_bundle_hash") or ""),
+            "gate_bundle_hash": str(bundle_record.get("gate_bundle_hash") or ""),
+            "current_base_fingerprint": base_fingerprint,
+            "current_git_revision": str(bundle_record.get("source_revision") or ""),
+            "current_design_bundle_hash": str(bundle_record.get("design_bundle_hash") or ""),
+            "current_gate_bundle_hash": str(bundle_record.get("gate_bundle_hash") or ""),
+            "plan": plan,
+        }
+        spec = replace(
+            spec,
+            metadata={
+                **dict(spec.metadata),
+                "_intake_owner": "self_host",
+                "_self_host_mission_id": mission_id,
+                # Service-created metadata used only for trusted intake
+                # recovery if an older database has no mission row.
+                "_self_host_intake": mission_identity,
+                "_intake_phase": "task_created",
+            },
+        )
+        # Persist the recovery anchor before creating the Task row. Explicit
+        # IDs make retries safe and prevent a missionless CREATED task.
+        existing_mission = await missions.get(mission_id)
+        if existing_mission is None:
+            await missions.create(**mission_identity)
+        elif existing_mission.get("project_root") != root or existing_mission.get(
+            "objective"
+        ) != str(objective):
+            raise ValueError(f"self-host mission id {mission_id!r} identifies different work")
         else:
             await missions.update(
                 mission_id,
                 status="active",
-                current_task_id=created.id,
+                current_task_id=planned_task_id,
                 last_error=None,
                 current_base_fingerprint=base_fingerprint,
                 current_git_revision=str(bundle_record.get("source_revision") or ""),
@@ -204,13 +239,31 @@ class SelfHostService:
                 current_gate_bundle_hash=str(bundle_record.get("gate_bundle_hash") or ""),
                 plan=plan,
             )
+        await self._fault_point("self-host-mission-persisted")
+        created = await tm.create(spec)
+        await self._fault_point("self-host-task-created")
+        budgets = getattr(tm, "budgets", None)
+        persist_budget = getattr(budgets, "_persist_usage", None)
+        if callable(persist_budget):
+            await persist_budget(created.id)
+        await self._mark_intake_phase(created.id, "task_created")
         # Self-host plans are still user-initiated task turns. Persist their
         # canonical service-owned prompt before the worker can observe them.
         await self._ports.record_canonical_user_turn(request, created)
+        await self._fault_point("self-host-canonical-user-turn-persisted")
+        await self._mark_intake_phase(created.id, "canonical_user_turn_persisted")
         await tm.enqueue(created.id)
+        await self._fault_point("self-host-enqueued")
+        await self._mark_intake_phase(created.id, "enqueued")
         if wait:
             await self._ports.wait_for(created.id)
         return created
+
+    async def _mark_intake_phase(self, task_id: str, phase: str) -> None:
+        store = self._ports.store_tasks
+        update = getattr(store, "update_metadata", None)
+        if callable(update):
+            await update(str(task_id), {"_intake_phase": phase})
 
     async def plan_next_self_host_item(
         self,

@@ -69,5 +69,6 @@
   "069_outcome_event_publication.sql": "3b3f508016ddc70086d3040c146a0bf3e8f7705f82d0556056dbb21a0ac8a330",
   "070_execution_proposals.sql": "8081ea72d6b60156c618597d5cb5814ec9dfdc19c1d463ae952d2c9e5e28096d",
   "071_execution_outcome_transitions.sql": "2934476c34811de7ea1a4bf24da2f48ea3ecf0f20ed145e3825280aa60f26d70",
-  "072_task_submission_claim_state.sql": "fe494dae1d25c853073309b17576430c82fb22ec85660ef5ec593453efa7cab8"
+  "072_task_submission_claim_state.sql": "fe494dae1d25c853073309b17576430c82fb22ec85660ef5ec593453efa7cab8",
+  "073_provider_retry_liability.sql": "7d4e2d256deb8cbdac204a3466c0504a0b53c24c344f1410da20bfa4adb827e6"
 }

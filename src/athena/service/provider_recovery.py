@@ -333,8 +333,16 @@ class ProviderOutcomeRecoveryService:
     async def _provider_resolution_view(self, resolved: dict[str, Any]) -> dict[str, Any]:
         view = dict(resolved)
         resolution = str(view.get("provider_outcome_status") or "")
-        if resolution in PROVIDER_OUTCOME_CONTRACT:
-            view["disposition_contract"] = dict(PROVIDER_OUTCOME_CONTRACT[resolution])
+        recovery_action = (
+            "retry_authorized"
+            if resolution == "unknown"
+            and view.get("retry_authorized_at")
+            and view.get("reservation_released_at") is None
+            else resolution
+        )
+        view["recovery_action"] = recovery_action
+        if recovery_action in PROVIDER_OUTCOME_CONTRACT:
+            view["disposition_contract"] = dict(PROVIDER_OUTCOME_CONTRACT[recovery_action])
         task_id = str(view.get("task_id") or "")
         tasks = self._ports.tasks()
         if tasks is not None and task_id:
@@ -347,7 +355,9 @@ class ProviderOutcomeRecoveryService:
             view.get("actual_cost") if resolution == "confirmed_succeeded" else "0"
         )
         view["next_actions"] = (
-            ["manually close provider liability"]
+            ["reconcile original provider outcome or explicitly close provider liability"]
+            if resolution == "unknown" and view.get("reservation_released_at") is None
+            else ["manually close provider liability"]
             if resolution == "abandoned_with_liability"
             else []
         )
