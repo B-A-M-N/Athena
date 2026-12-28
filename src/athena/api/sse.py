@@ -9,9 +9,7 @@ frames serialize :class:`~athena.protocol.events.Event` objects from
 
     ...
 
-Each frame carries an ``id`` (the event sequence / event id) so that a
-reconnecting client may supply ``Last-Event-ID`` and the stream resumes from
-that cursor when the event store supports replay (best effort).
+Each frame carries an ``id`` (the event sequence) for ``Last-Event-ID`` resume when replay is supported.
 """
 
 from __future__ import annotations
@@ -58,11 +56,9 @@ def encode_frame(event: Any) -> str:
     """
     payload = _event_to_dict(event)
     event_type = payload.get("type")
-    # The SSE id doubles as the replay cursor: _open_stream int()s it into
-    # stream_events(after_sequence=...). An opaque evt_* id cannot be
-    # replayed (int() fails and there is no opaque lookup), which made a
-    # reconnect re-deliver from 0. The per-task numeric sequence is the
-    # cursor the protocol actually supports, so it IS the id (AVI-02).
+    # The SSE id doubles as the replay cursor (_open_stream int()s it into
+    # after_sequence=...): an opaque evt_* id cannot be replayed, so the
+    # numeric sequence IS the id (AVI-02).
     event_id = payload.get("sequence") if payload.get("sequence") is not None else payload.get("id")
     lines = []
     if event_type:
@@ -103,10 +99,9 @@ def _event_to_dict(event: Any) -> dict[str, Any]:
 def _open_stream(service: Any, task_id: str, last_event_id: str | None) -> Any:
     """Open ``service.stream_events`` with best-effort replay cursor support.
 
-    ``Last-Event-ID`` is forwarded to the service (INV-007 — we never replay
-    events ourselves). AthenaService's ``stream_events`` takes
-    ``after_sequence``; other services may expose ``cursor``. We try both and
-    finally fall back to the plain call so the handler stays framework-neutral.
+    INV-007: we never replay events ourselves. ``stream_events`` takes
+    ``after_sequence``; other services may expose ``cursor``; the plain
+    call is the final fallback so the handler stays framework-neutral.
     """
     if last_event_id is None or last_event_id in ("", "done"):
         return service.stream_events(task_id)
